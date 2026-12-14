@@ -146,6 +146,16 @@ def cmd_labels(a):
             tb = truth.get((mvt, part))
             fill = PR.FILL.get((mvt, part))
             time_ = movements.get(str(mvt), {}).get("time")
+            if a.time_from_fill and fill and tb is not None:
+                # one movement holding a whole work (Haydn: the Breitkopf parts line): the unit's metre
+                # from its truth bars' length, the most common among them (3 quarters -> 3/4, never 6/8)
+                ql = Counter(Fraction(fill[b["truth_bar"]]) for b in (rows[u["unit"]].get(rb) for rb in pu["read_bars"])
+                             if b and b.get("truth_bar") is not None and 0 <= b["truth_bar"] < len(fill)
+                             and fill[b["truth_bar"]] is not None)
+                if ql:
+                    q = ql.most_common(1)[0][0]
+                    time_ = f"{q.numerator}/4" if q.denominator == 1 else f"{(2 * q).numerator}/8" \
+                        if (2 * q).denominator == 1 else None
             if tb is None or not isinstance(time_, str) or "/" not in time_:
                 stat["units_no_truth_or_metre"] += 1
                 continue
@@ -154,6 +164,9 @@ def cmd_labels(a):
             prefix = [T.TOK.get(f"ctx:{time_}", T.TOK["ctx:?"])] if v2 else None
             r = E.read_strip(model, xin, "cpu", prefix=prefix)
             clef, rkey, rbars = E.staff_bars(r)
+            if clef is None:
+                stat["units_reader_no_clef"] += 1
+                continue
             key = written_key(movements, mvt, t, rkey)
             meas, _tied = T.to_measures([b[0] for b in rbars], clef, key, bar_q, None)
             rkeys = [tuple(sorted({(Fraction(e[0]), e[1], Fraction(e[2])) for e in mm
@@ -198,7 +211,7 @@ def cmd_labels(a):
                        and tuple((o, p + shift, d) for o, p, d in rkeys[mi])
                        == tuple(sorted(template[bi])))
             ntg = sum(1 for x in targets if x is not None)
-            if same < max(2, 0.5 * ntg):
+            if same < max(a.min_same, a.min_same_frac * ntg):
                 stat["units_free_reading_differs"] += 1
                 continue
             stat["bars_free_reading_right"] += same
@@ -252,6 +265,12 @@ def main():
     ap.add_argument("--model", required=True)
     ap.add_argument("--out", default="", help="default: --strips (where finetune finds the strips)")
     ap.add_argument("--exclude-mvts", default="1,5,12,23,14,21,28,46")
+    ap.add_argument("--min-same-frac", type=float, default=0.5,
+                    help="share of target bars the free reading must already get right (the strip is the unit's "
+                         "staff); lower it only where the staff's place is known independently")
+    ap.add_argument("--min-same", type=int, default=2)
+    ap.add_argument("--time-from-fill", action="store_true",
+                    help="metre per unit from its truth bars' length (a movement without one time signature)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--shard", default="0/1")
     a = ap.parse_args()
