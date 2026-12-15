@@ -523,7 +523,11 @@ def decorate(ev, rng, beams, opts):
             e["ferm"] = True
             e["post"] += "\\fermata"
         if rng.random() < opts["dyn"]:
-            if MARKS:
+            if MARKS_DYN:
+                d = pick_dyn(rng)
+                e["dyn"] = d
+                e["post"] += dyn_ink(d, rng)
+            elif MARKS:
                 d = rng.choice(T.DYNS)
                 e["dyn"] = d
                 e["post"] += rng.choice(["", "", "^", "_"]) + "\\" + d
@@ -532,6 +536,23 @@ def decorate(ev, rng, beams, opts):
         if rng.random() < opts["text"]:
             e["post"] += "^\\markup { \\italic \"%s\" }" % rng.choice(
                 ["solo", "tutti", "dolce", "cresc.", "Viol.", "ten."])
+
+
+def pick_dyn(rng):
+    """--marks-dyn: sf or fz for half of the dynamics."""
+    return rng.choice(DYN_SF if rng.random() < 0.5 else DYN_OTHER)
+
+
+def dyn_ink(d, rng, voice=0):
+    """LilyPond post-event drawing dynamic d (--marks-dyn); voice 1 / 2 of a
+    two-voice staff keep their side (above / below)."""
+    side = {1: "^", 2: "_"}.get(voice) or rng.choice(["", "_", "_", "^"])
+    if d in DYN_SF and rng.random() < 0.4:
+        txt = rng.choice([d, d, d + "."])
+        font = rng.choice(["\\italic \\bold", "\\italic", "\\italic \\bold"])
+        size = rng.choice(["", "\\small ", "\\large "])
+        return (side or "_") + '\\markup { %s%s "%s" }' % (size, font, txt)
+    return side + "\\" + d
 
 
 SMALL_ON = ("\\tiny \\temporary \\override NoteHead.font-size = #-3 "
@@ -898,7 +919,11 @@ def ly_music2(ev, bar_q, rng, opts):
             if MARKS:
                 e["art"] = [ART_OF[x]]
         if rng.random() < opts["dyn"] and e["voice"] != 2:
-            if MARKS:
+            if MARKS_DYN:
+                d = pick_dyn(rng)
+                e["dyn"] = d
+                post += dyn_ink(d, rng, voice=e["voice"])
+            elif MARKS:
                 d = rng.choice(T.DYNS)
                 e["dyn"] = d
                 post += "\\" + d
@@ -975,6 +1000,8 @@ def build_staff2(rng, k, size):
     opts = {"artic": rng.choice([0, 0, 0.05, 0.15]),
             "dyn": rng.choice([0, 0.03]),
             "ferm": rng.choice([0, 0.02, 0.04])}
+    if MARKS_DYN:
+        opts["dyn"] = rng.choice([0.04, 0.1])
     for e in ev:
         if e["kind"] == "note" and rng.random() < opts["ferm"]:
             e["ferm"] = True
@@ -1088,6 +1115,15 @@ MARKS = False
 # staves as ink the labels ignore (M1 read figures as dots).  Off: the
 # random draws and the pages are as before.
 MARKS_RUNS = False
+# --marks-dyn (15 Dec 2026, reader round M5; implies --marks-runs): more
+# dynamics, half of them sf / fz, where M3 failed: it found 1 of 46 printed fz
+# on the Peters held-out pages (Peters prints fz where Breitkopf has sf).
+# sf / fz are drawn as LilyPond's dynamic glyphs or as typeset italic letters
+# (bold or not, the look of 19th-century engravings), mostly below the note;
+# other dynamics as with --marks.  Off: no extra random draws, pages as before.
+MARKS_DYN = False
+DYN_SF = ["sf", "fz"]
+DYN_OTHER = [d for d in T.DYNS if d not in DYN_SF]
 ORN_STYLE = ["\\trill", "\\mordent", "\\prall"]
 FIGURES = ["6", "7", "5", "4", "3", "2", "9", "8", "6 5", "6 4", "4 3", "7 5",
            "9 8", "6 4 2", "5 3"]
@@ -1160,6 +1196,8 @@ def build_staff(rng, k, size):
         opts.update(artic=rng.choice([0.05, 0.15, 0.3]),
                     orn=rng.choice([0, 0.03, 0.08]),
                     dyn=rng.choice([0.03, 0.08]))
+    if MARKS_DYN:
+        opts.update(dyn=rng.choice([0.06, 0.12, 0.2]))
     decorate(ev, rng, beams, opts)
     if MARKS_RUNS:
         add_runs(ev, clef, rng)
@@ -1672,9 +1710,11 @@ def degrade_page(gray, var, rng):
 
 def cmd_gen(a):
     global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
+    global MARKS_DYN
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
-    MARKS = a.marks or a.marks_runs
-    MARKS_RUNS = a.marks_runs
+    MARKS_DYN = a.marks_dyn
+    MARKS = a.marks or a.marks_runs or a.marks_dyn
+    MARKS_RUNS = a.marks_runs or a.marks_dyn
     if MARKS_RUNS:
         ORN_STYLE = ["\\trill"] * 3 + ["\\mordent", "\\prall"]
     k, n = (int(x) for x in a.shard.split("/"))
@@ -1813,6 +1853,9 @@ def main():
     ap.add_argument("--marks-runs", action="store_true",
                     help="gen: --marks with staccato runs, trills mostly as "
                     "tr, continuo figures on bass staves (reader round M3)")
+    ap.add_argument("--marks-dyn", action="store_true",
+                    help="gen: --marks-runs with more dynamics, half sf / fz, "
+                    "also as typeset italic letters (reader round M5)")
     ap.add_argument("--old19", type=float, default=0.0,
                     help="gen: share of one-voice staves with 19th-c. rhythm "
                     "notation (stem tremolo, old quarter rest, straight flags)")
