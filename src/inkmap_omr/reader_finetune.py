@@ -29,6 +29,10 @@ of the softmax for them, so they neither teach nor punish marks.  Real rows
 with "marks" set (reader_lymarks.py apply: marks from the checked text) are
 trained marks-aware like --synth2.  Without
 mark tokens in the model the loss is exactly the old one.
+Flags (vocabulary v6, 15 Dec 2026: ?clef ?key ?mr ?rep ?tup, "cannot read
+this"): taught only by --synth2 with --synth2-flags (reader_data gen
+--flags); every other row (real rows without "flags", the first synthetic
+set) leaves the flag tokens out of the softmax.
 
 Usage:
   reader_finetune.py --init reader.pt --real DIR --synth DIR --out DIR
@@ -174,17 +178,18 @@ def _build(job):
         r, ids, w = sets[si][0][idx]
         z = np.load(R.strip_file(r["_real"], r["id"]))
         maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng, False)
-        out.append((maps, grey, ids, w, 1, 0 if r.get("marks") else 1))
+        out.append((maps, grey, ids, w, 1, agn_of(r)))
     while synth2 and len(out) < a.real_n + a.synth2_n:
         path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
         z = np.load(path)
         maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
-        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0, 0))
+        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0,
+                    0 if a.synth2_flags else 2))
     while len(out) < a.real_n + a.synth_n + (a.synth2_n if synth2 else 0):
         path, j, _page, _src, ids, _w = synth[rng.randrange(len(synth))]
         z = np.load(path)
         maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
-        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0, 1))
+        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0, 3))
     return step, out
 
 
@@ -215,13 +220,30 @@ def grow_vocab(model, ck):
     return m
 
 
-def masked_ce(lo, tgt, agn, mark_ids, eps=0.05):
-    """cross entropy with label smoothing eps; rows with agn True: the mark
-    tokens are left out of the softmax (and out of the smoothing)."""
+def agn_of(r):
+    """what a real row's labels do not record: bit 1 the marks (no "marks"
+    set), bit 2 the flags of vocabulary v6 (no "flags" set: the texts do not
+    record repeats, clef changes ... per bar)."""
+    return (0 if r.get("marks") else 1) | (0 if r.get("flags") else 2)
+
+
+def masked_ce(lo, tgt, agn, mark_ids, flag_ids=(), eps=0.05):
+    """cross entropy with label smoothing eps; rows with agn bit 1: the mark
+    tokens, bit 2: the flag tokens are left out of the softmax (and out of
+    the smoothing).  Without flag tokens in the model as before."""
     V = lo.shape[-1]
     mm = torch.zeros(V, dtype=torch.bool, device=lo.device)
     mm[mark_ids] = True
-    mask = agn[:, None, None] & mm[None, None, :]
+    mask = ((agn & 1).bool()[:, None, None] & mm[None, None, :])
+    if len(flag_ids):
+        fm = torch.zeros(V, dtype=torch.bool, device=lo.device)
+        fm[flag_ids] = True
+        fmask = ((agn & 2).bool()[:, None, None] & fm[None, None, :])
+        # a flag-agnostic row whose target is a flag (a set used without
+        # --synth2-flags that has them) keeps that target in the softmax
+        fmask = fmask.expand(lo.shape).clone()
+        fmask.scatter_(-1, tgt[..., None], False)
+        mask = mask | fmask
     lo = lo.float().masked_fill(mask, -1e9)
     lp = F.log_softmax(lo, -1)
     nll = -lp.gather(-1, tgt[..., None])[..., 0]
@@ -238,6 +260,10 @@ def main():
     ap.add_argument("--synth2", default=None,
                     help="synthetic set whose labels record the marks")
     ap.add_argument("--synth2-n", type=int, default=0)
+    ap.add_argument("--synth2-flags", action="store_true",
+                    help="--synth2 labels record the flags of vocabulary v6 "
+                    "(reader_data gen --flags); else they are left out of "
+                    "the softmax for it, as for every other set")
     ap.add_argument("--grow-vocab", action="store_true",
                     help="give the reader the current vocabulary's tokens")
     ap.add_argument("--out", required=True)
@@ -294,6 +320,7 @@ def main():
         model = grow_vocab(model, ck)
     n_voc = model.cfg["n_vocab"]
     mark_ids = [T.TOK[t] for t in T.MARK_TOKENS if T.TOK[t] < n_voc]
+    flag_ids = [T.TOK[t] for t in T.FLAG_TOKENS if T.TOK[t] < n_voc]
     model.to(a.device)
     sets, stat = [], {}
     for d, g, wt in (real_sets(a) if a.real_n else []):
@@ -418,21 +445,22 @@ def main():
             maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng,
                                  False)
             batch.append((strip_input(maps, grey, mode), ids, w, 1,
-                          0 if r.get("marks") else 1))
+                          agn_of(r)))
         while pool is None and synth2 and \
                 len(batch) < a.real_n + a.synth2_n:
             path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
             z = np.load(path)
             maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
             batch.append((strip_input(maps, grey, mode), ids,
-                          [1.0] * (len(ids) - 1), 0, 0))
+                          [1.0] * (len(ids) - 1), 0,
+                          0 if a.synth2_flags else 2))
         while pool is None and len(batch) < a.real_n + a.synth_n + \
                 (a.synth2_n if synth2 else 0):
             path, j, _page, _src, ids, _w = synth[rng.randrange(len(synth))]
             z = np.load(path)
             maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
             batch.append((strip_input(maps, grey, mode), ids,
-                          [1.0] * (len(ids) - 1), 0, 1))
+                          [1.0] * (len(ids) - 1), 0, 3))
         b = len(batch)
         wmax = (max(x.shape[2] for x, *_ in batch) + 127) // 128 * 128
         xs = torch.zeros(b, batch[0][0].shape[0], batch[0][0].shape[1], wmax)
@@ -443,9 +471,9 @@ def main():
         ts = torch.zeros(b, tmax, dtype=torch.long)
         ws = torch.zeros(b, tmax - 1)
         isreal = torch.zeros(b, tmax - 1, dtype=torch.bool)
-        agns = torch.zeros(b, dtype=torch.bool)
+        agns = torch.zeros(b, dtype=torch.long)
         for i, (x, ids, w, real, agn) in enumerate(batch):
-            agns[i] = bool(agn)
+            agns[i] = int(agn)
             xs[i, :, :, :x.shape[2]] = x
             widths[i] = x.shape[2]
             ts[i, :len(ids)] = torch.tensor(ids)
@@ -458,7 +486,8 @@ def main():
                                       isreal.to(a.device))
         lo = model(xs, widths, ts[:, :-1])
         if mark_ids:
-            ce = masked_ce(lo, ts[:, 1:], agns.to(a.device), mark_ids)
+            ce = masked_ce(lo, ts[:, 1:], agns.to(a.device), mark_ids,
+                           flag_ids)
         else:
             ce = F.cross_entropy(lo.reshape(-1, lo.shape[-1]),
                                  ts[:, 1:].reshape(-1), reduction="none",
