@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Marks on real labelled staves: free (greedy) reading of each strip
+against its marks-aware labels (reader_lymarks / reader_orchlabels rows with
+"marks" set), 15 Dec 2026.
+
+Per staff the reading is split at its barlines; a staff whose reading has a
+different number of bars than the label is counted as such and its bars are
+not compared.  Per bar with a truth reading:
+  notes_right  the events (rest / heads / value / dots / triplet) equal
+  all_right    the bar's tokens equal (notes, ties, fermatas, marks)
+Marks are compared per event (^, a:st, a:ac, a:te, a:tr, dyn:*, sm, and one
+"g" per grace) where the notes are right, so an event index means the same
+note in label and reading:
+  tp / fp / fn per mark  -> precision, recall over the aligned bars
+  missed_unaligned       label marks in bars whose notes are not right
+                         (recall over all label marks counts them as missed)
+Output OUT.json; deterministic (sorted rows, greedy decoding).
+
+Usage:
+  reader_markeval.py --labels DIR[,DIR] --model reader.pt --out OUT.json
+                     [--movements movements.json] [--shard K/N] [--threads 1]
+  reader_markeval.py --merge OUT.json PART.json ...
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+from collections import Counter
+
+from . import reader_tokens as T
+from . import reader_real as R
+
+
+def ev_marks(e):
+    out = []
+    if e.get("ferm"):
+        out.append("^")
+    out += [f"a:{x}" for x in e.get("art") or []]
+    if e.get("dyn"):
+        out.append(f"dyn:{e['dyn']}")
+    if e.get("small"):
+        out.append("sm")
+    out += ["g"] * len(e.get("graces") or [])
+    return out
+
+
+def ev_notes(e):
+    return (e["kind"], tuple(map(tuple, e.get("heads") or [])), e["value"],
+            e.get("dots", 0), e.get("tup", 0))
+
+
+def split_bars(toks):
+    bars, cur = [], []
+    for t in toks:
+        if t in ("<bos>", "<pad>") or t.startswith(("ctx:", "clef:", "key:",
+                                                    "time:")):
+            continue
+        if t == "<eos>":
+            break
+        cur.append(t)
+        if t == "|":
+            bars.append(cur)
+            cur = []
+    return bars
+
+
+def compare(lab_bars, rd_bars, truth, st):
+    if len(lab_bars) != len(rd_bars):
+        st["staves_bar_count_differs"] += 1
+        for lb, tr in zip(lab_bars, truth):
+            if tr is not None:
+                for e in T.parse(lb)[3][0] if T.parse(lb)[3] else []:
+                    for m in ev_marks(e):
+                        st[f"{m}|missed_unaligned"] += 1
+        return
+    st["staves_compared"] += 1
+    for lb, rb, tr in zip(lab_bars, rd_bars, truth):
+        if tr is None:
+            continue
+        st["bars"] += 1
+        le = (T.parse(lb)[3] or [[]])[0]
+        re_ = (T.parse(rb)[3] or [[]])[0]
+        notes_ok = [ev_notes(e) for e in le] == [ev_notes(e) for e in re_]
+        st["bars_notes_right"] += notes_ok
+        st["bars_all_right"] += lb == rb
+        if not notes_ok:
+            for e in le:
+                for m in ev_marks(e):
+                    st[f"{m}|missed_unaligned"] += 1
+            continue
+        for a, b in zip(le, re_):
+            la, rb_ = Counter(ev_marks(a)), Counter(ev_marks(b))
+            for m in set(la) | set(rb_):
+                tp = min(la[m], rb_[m])
+                st[f"{m}|tp"] += tp
+                st[f"{m}|fn"] += la[m] - tp
+                st[f"{m}|fp"] += rb_[m] - tp
+
+
+def summary(st):
+    kinds = sorted({k.split("|")[0] for k in st if "|" in k})
+    out = {}
+    for m in kinds:
+        tp, fp, fn = st[f"{m}|tp"], st[f"{m}|fp"], st[f"{m}|fn"]
+        mu = st[f"{m}|missed_unaligned"]
+        out[m] = {"tp": tp, "fp": fp, "fn": fn, "missed_unaligned": mu,
+                  "precision": round(tp / (tp + fp), 4) if tp + fp else None,
+                  "recall_aligned": round(tp / (tp + fn), 4) if tp + fn else None,
+                  "recall_all": round(tp / (tp + fn + mu), 4)
+                  if tp + fn + mu else None}
+    b = st["bars"]
+    return {"marks": out, "bars": b,
+            "notes_right": round(st["bars_notes_right"] / b, 4) if b else None,
+            "all_right": round(st["bars_all_right"] / b, 4) if b else None,
+            "counts": dict(sorted((k, v) for k, v in st.items() if "|" not in k))}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--labels")
+    ap.add_argument("--model")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--movements", default=None)
+    ap.add_argument("--shard", default="0/1")
+    ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--merge", nargs="*")
+    a = ap.parse_args()
+    if a.merge:
+        st = Counter()
+        for f in a.merge:
+            st.update(json.load(open(f))["raw"])
+        json.dump({"raw": dict(sorted(st.items())), **summary(st)},
+                  open(a.out, "w"), indent=1, sort_keys=True)
+        print(json.dumps(summary(st), indent=1, sort_keys=True))
+        return
+    import torch
+    from .reader_model import load, strip_input
+    from .reader_eval import read_strip
+    torch.set_num_threads(a.threads)
+    torch.set_grad_enabled(False)
+    model, ck = load(a.model, "cpu")
+    mode_in = ck.get("input", "maps")
+    movements = json.load(open(a.movements)) if a.movements else {}
+    k, n = (int(x) for x in a.shard.split("/"))
+    rows = []
+    for d in a.labels.split(","):
+        for f in sorted(glob.glob(os.path.join(d, "labels-*of*.jsonl"))):
+            for line in open(f):
+                r = json.loads(line)
+                if r.get("marks"):
+                    r["_dir"] = d
+                    rows.append(r)
+    rows.sort(key=lambda r: (r["id"], r["j"]))
+    st = Counter()
+    import numpy as np
+    for i, r in enumerate(rows):
+        if i % n != k:
+            continue
+        z = np.load(R.strip_file(r["_dir"], r["id"]))
+        x = strip_input(z[f"m{r['j']}"], z[f"g{r['j']}"], mode_in)
+        prefix = R.ctx_prefix(model, movements, r["mvt"]) if movements \
+            else None
+        rd = read_strip(model, x, "cpu", prefix=prefix)
+        n_v = model.cfg.get("n_vocab", len(T.VOCAB))
+        rt = [T.VOCAB[t] for t in rd["ids"] if t < n_v]
+        s = r["sets"]["truth"]
+        lt = [T.VOCAB[t] for t in s["ids"]]
+        lab_bars = [lt[lo:hi + 1] for lo, hi in s["spans"]]
+        compare(lab_bars, split_bars(rt), [b["truth"] for b in r["bars"]], st)
+    json.dump({"raw": dict(sorted(st.items())), **summary(st)},
+              open(a.out, "w"), indent=1, sort_keys=True)
+    print(json.dumps(summary(st), sort_keys=True))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

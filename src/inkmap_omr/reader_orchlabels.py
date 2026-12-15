@@ -32,6 +32,7 @@ Usage:
   reader_orchlabels.py --map staves.jsonl --truth truth.jsonl
       --orchestra orchestra.json --movements movements.json
       --strips DIR --model reader.pt --out DIR [--shard K/N] [--threads 1]
+      [--heldout]   (only movements 1, 5, 12, 23: the evaluation set)
 """
 import argparse
 import json
@@ -80,6 +81,8 @@ def main():
         ap.add_argument(f"--{k}", required=True)
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--heldout", action="store_true",
+                    help="label only the held-out movements (evaluation set)")
     a = ap.parse_args()
 
     import torch
@@ -97,7 +100,7 @@ def main():
     k, n = (int(x) for x in a.shard.split("/"))
     rows = [json.loads(l) for l in open(a.map)]
     rows = [r for r in rows if r["status"] == "ok" and not r["vocal"]
-            and r["mvt"] not in HELDOUT]
+            and (r["mvt"] in HELDOUT) == a.heldout]
     rows.sort(key=lambda r: (r["mvt"], r["src"], r["page"], r["k"], r["j"]))
     os.makedirs(a.out, exist_ok=True)
     out = open(os.path.join(a.out, f"labels-{k}of{n}.jsonl"), "w")
