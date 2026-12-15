@@ -9,6 +9,10 @@ not compared.  Per bar with a truth reading that is trained (forced; a
 non-forced bar keeps the label model's own reading):
   notes_right  the events (rest / heads / value / dots / triplet) equal
   all_right    the bar's tokens equal (notes, ties, fermatas, marks)
+Flags (vocabulary v6: ?clef ?key ?mr ?rep ?tup, "cannot read this") count
+per bar in every compared bar, aligned notes or not (a real label without
+flags makes every flag the reader writes a false positive: an upper bound
+where the text does not record them).
 Marks are compared per event (^, a:st, a:ac, a:te, a:tr, dyn:*, sm, and one
 "g" per grace; sf and fz are one class, "dyn:sf/fz", in the marks and in
 all_right: editions print the same accent either way, Peters fz where
@@ -51,6 +55,11 @@ def norm_bar(toks):
     """bar tokens with sf/fz merged (for all_right)."""
     return [f"dyn:{dyn_class(t[4:])}" if t.startswith("dyn:") else t
             for t in toks]
+
+
+def bar_flags(toks):
+    """the "?" flags (vocabulary v6) among a bar's tokens, e.g. "?clef"."""
+    return [t for t in toks if t in T.FLAG_TOKENS]
 
 
 def ev_marks(e):
@@ -105,6 +114,12 @@ def compare(lab_bars, rd_bars, truth, st):
         notes_ok = [ev_notes(e) for e in le] == [ev_notes(e) for e in re_]
         st["bars_notes_right"] += notes_ok
         st["bars_all_right"] += norm_bar(lb) == norm_bar(rb)
+        lf, rf = Counter(bar_flags(lb)), Counter(bar_flags(rb))
+        for m in set(lf) | set(rf):            # flags count per bar
+            tp = min(lf[m], rf[m])
+            st[f"{m}|tp"] += tp
+            st[f"{m}|fn"] += lf[m] - tp
+            st[f"{m}|fp"] += rf[m] - tp
         if not notes_ok:
             for e in le:
                 for m in ev_marks(e):
