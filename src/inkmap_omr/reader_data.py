@@ -405,6 +405,8 @@ def est_width(ev, lyrics):
     for e in ev:
         if e["kind"] == "bar":
             w += 1.5
+        elif e["kind"] in ("clef", "key"):
+            w += 3.0
         elif e.get("full"):
             w += 6
         else:
@@ -434,6 +436,13 @@ def set_accidentals(ev, key, clef, courtesy, rng):
     for e in ev:
         if e["kind"] == "bar":
             prev, state = state, {}
+            continue
+        if e["kind"] == "clef":            # --flags: clef change
+            bottom = T.CLEF_BOTTOM[e["clef"]]
+            continue
+        if e["kind"] == "key":             # --flags: key change (bar start)
+            kalt = T.key_alter(e["key"])
+            prev = {}
             continue
         if e["kind"] != "note":
             continue
@@ -536,6 +545,82 @@ def decorate(ev, rng, beams, opts):
         if rng.random() < opts["text"]:
             e["post"] += "^\\markup { \\italic \"%s\" }" % rng.choice(
                 ["solo", "tutti", "dolce", "cresc.", "Viol.", "ten."])
+
+
+def add_flag_features(ev, clef, key, time, rng):
+    """--flags: put one or two flagged features into a one-voice staff's
+    events (before fix_ties / set_accidentals); returns the bars added."""
+    kinds = sorted(set(rng.choices(FLAG_KINDS, FLAG_W,
+                                   k=rng.choice([1, 1, 2]))))
+    added = 0
+    for kind in kinds:
+        bars = [i for i, e in enumerate(ev) if e["kind"] == "bar"]
+        starts = [b + 1 for b in bars[:-1]]          # bar starts after bar 1
+        notes = [i for i, e in enumerate(ev) if i > 0 and e["kind"] == "note"
+                 and not e.get("tup")]
+        if kind == "clef" and (starts or notes):
+            at = rng.choice(starts) if starts and (
+                rng.random() < 0.6 or not notes) else rng.choice(notes)
+            c2 = rng.choice(CLEF_NEAR[clef])
+            ev.insert(at, {"kind": "clef", "clef": c2})
+            later = [b + 1 for b in bars[:-1] if b + 1 > at + 1]
+            if later and rng.random() < 0.4:
+                ev.insert(rng.choice(later) + 1, {"kind": "clef",
+                                                  "clef": clef})
+        elif kind == "key" and starts:
+            at = rng.choice(starts)
+            k2 = rng.choice([x for x in range(-6, 7)
+                             if x != key and abs(x - key) <= 3])
+            k0, k1 = T.key_alter(key), T.key_alter(k2)
+            for e in ev[at:]:
+                if e["kind"] == "note":
+                    l = T.LETTERS[e["d"] % 7]
+                    if e["alter"] == k0[l]:
+                        e["alter"] = k1[l]
+            ev.insert(at, {"kind": "key", "key": k2})
+        elif kind == "mr":
+            at = rng.choice([0] + starts + [len(ev)])
+            ev[at:at] = [{"kind": "rest", "value": 1, "full": True,
+                          "mr": rng.choice(MR_N)}, {"kind": "bar"}]
+            added += 1
+        elif kind == "rep" and bars:
+            b = rng.choice(bars)
+            typ = rng.choice([":|.", ":|.", ".|:", ":..:", "volta"])
+            if typ in (".|:", "volta") and b == bars[-1]:
+                typ = ":|."
+            ev[b]["rep"] = typ
+            if typ == "volta":
+                ev[b]["volta"] = rng.choice(["1.", "1.", "2."])
+                nxt = bars[bars.index(b) + 1]
+                ev[nxt]["rep"] = rng.choice([":|.", "volta_end"])
+        elif kind == "tup":
+            compound = time in ("6/8", "9/8", "12/8")
+            cand = [i for i, e in enumerate(ev) if e["kind"] == "note"
+                    and not e.get("tup") and not e.get("tie")
+                    and not e.get("cont") and (
+                        (e["value"] in (4, 8) and not e.get("dots"))
+                        or (compound and e["value"] == 4
+                            and e.get("dots") == 1))]
+            if not cand:
+                continue
+            i = rng.choice(cand)
+            e = ev[i]
+            if e.get("dots"):
+                n, val, ratio = 2, 8, "2/3"
+            else:
+                n = rng.choice([5, 6, 6, 7])
+                val, ratio = 4 * e["value"], "%d/4" % n
+            kalt = T.key_alter(key)
+            d, grp = e["d"], []
+            for j in range(n):
+                if j:
+                    d += rng.choice([-2, -1, -1, 1, 1, 2])
+                grp.append({"kind": "note", "d": d,
+                            "alter": kalt[T.LETTERS[d % 7]], "value": val,
+                            "dots": 0, "tup": 1, "xtup": True, "tie": False})
+            grp[0]["xtup_n"], grp[0]["xtup_r"] = n, ratio
+            ev[i:i + 1] = grp
+    return added
 
 
 def pick_dyn(rng):
@@ -642,10 +727,35 @@ def add_runs(ev, clef, rng):
 def ly_music(ev, bar_q):
     out = []
     i = 0
+    volta = False
     while i < len(ev):
         e = ev[i]
         if e["kind"] == "bar":
+            r = e.get("rep")
+            if r in (":|.", ".|:", ":..:"):
+                out.append('\\bar "%s"' % r)
             out.append("|")
+            if volta:
+                out.append("\\set Score.repeatCommands = #'((volta #f))")
+                volta = False
+            if r == "volta":
+                out.append("\\set Score.repeatCommands = #'((volta \"%s\"))"
+                           % e["volta"])
+                volta = True
+            i += 1
+            continue
+        if e["kind"] == "clef":
+            out.append('\\clef "%s"' % e["clef"])
+            i += 1
+            continue
+        if e["kind"] == "key":
+            out.append("\\key %s \\major" % MAJOR[e["key"]])
+            i += 1
+            continue
+        if e.get("mr"):
+            f = bar_q * e["mr"]
+            out.append("\\compressMMRests { R1*%d/%d }"
+                       % (f.numerator, 4 * f.denominator))
             i += 1
             continue
         if e.get("full"):
@@ -667,7 +777,12 @@ def ly_music(ev, bar_q):
             trem = ":%d" % e["trem"] if e.get("trem") else ""
             return (pre + p + ("!" if e["acc"] is not None else "") + dur
                     + trem + e.get("post", "") + ("~" if e.get("tie") else ""))
-        if e.get("tup"):
+        if e.get("xtup_n"):
+            n = e["xtup_n"]
+            out.append("\\tuplet %s { %s }" % (e["xtup_r"], " ".join(
+                one(x) for x in ev[i:i + n])))
+            i += n
+        elif e.get("tup"):
             out.append("\\tuplet 3/2 { %s }" % " ".join(
                 one(x) for x in ev[i:i + 3]))
             i += 3
@@ -1122,6 +1237,28 @@ MARKS_RUNS = False
 # (bold or not, the look of 19th-century engravings), mostly below the note;
 # other dynamics as with --marks.  Off: no extra random draws, pages as before.
 MARKS_DYN = False
+# --flags S (15 Dec 2026, reader round M5): this share of the one-voice staves
+# gets one or two things the reader does not spell out but marks with a "?"
+# flag token (reader_tokens v6) so a more capable reader takes the bar over:
+# a clef change inside the staff (at a bar start or before a note; 40 %
+# change back later), a key change at a bar start (the notes after it follow
+# the new key), a multi-bar rest (2-48 bars; LilyPond draws church rests up to
+# 10), a repeat barline or a 1st/2nd-ending bracket, a quintuplet / sextuplet
+# / septuplet (or a duplet in compound time).  The Haydn prints have them
+# (homr on bmw1, featcount.json): Breitkopf parts 1,224 multi-bar rests for
+# ~8,000 bars, ~400 clef changes after a staff's start (bassoon, trombone,
+# horn, cello), Peters 41 inside a system.  0: no random draw, pages as before.
+FLAGS_SHARE = 0.0
+FLAG_KINDS = ["clef", "key", "mr", "rep", "tup"]
+FLAG_W = [3, 2, 3, 2, 2]
+# (no treble <-> bass: 12 steps apart, positions would leave the token range)
+CLEF_NEAR = {"treble": ["soprano", "alto", "treble_8"],
+             "soprano": ["treble", "alto"],
+             "alto": ["treble", "tenor", "soprano"],
+             "tenor": ["bass", "alto", "treble"],
+             "bass": ["tenor", "alto", "treble_8"],
+             "treble_8": ["treble", "bass", "tenor"]}
+MR_N = [2, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48]
 DYN_SF = ["sf", "fz"]
 DYN_OTHER = [d for d in T.DYNS if d not in DYN_SF]
 ORN_STYLE = ["\\trill", "\\mordent", "\\prall"]
@@ -1181,6 +1318,8 @@ def build_staff(rng, k, size):
         nb += 1
     if nb == 0:
         return None
+    if FLAGS_SHARE and rng.random() < FLAGS_SHARE:
+        nb += add_flag_features(ev, clef, key, time, rng)
     fix_ties(ev)
     last = [e for e in ev if e["kind"] != "bar"][-1]
     if last.get("tie"):
@@ -1710,8 +1849,9 @@ def degrade_page(gray, var, rng):
 
 def cmd_gen(a):
     global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
-    global MARKS_DYN
+    global MARKS_DYN, FLAGS_SHARE
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
+    FLAGS_SHARE = a.flags
     MARKS_DYN = a.marks_dyn
     MARKS = a.marks or a.marks_runs or a.marks_dyn
     MARKS_RUNS = a.marks_runs or a.marks_dyn
@@ -1856,6 +1996,10 @@ def main():
     ap.add_argument("--marks-dyn", action="store_true",
                     help="gen: --marks-runs with more dynamics, half sf / fz, "
                     "also as typeset italic letters (reader round M5)")
+    ap.add_argument("--flags", type=float, default=0.0,
+                    help="gen: share of one-voice staves with a flagged "
+                    "feature (clef / key change, multi-bar rest, repeat, "
+                    "tuplet other than 3; vocabulary v6)")
     ap.add_argument("--old19", type=float, default=0.0,
                     help="gen: share of one-voice staves with 19th-c. rhythm "
                     "notation (stem tremolo, old quarter rest, straight flags)")

@@ -78,6 +78,19 @@ DYNS = ["pp", "p", "mf", "f", "ff", "fz", "sf"]
 MARK_TOKENS = [f"a:{x}" for x in ARTS] + [f"dyn:{x}" for x in DYNS] \
     + ["sm", "g"]
 VOCAB += MARK_TOKENS
+N_VOCAB_V5 = len(VOCAB)                    # 116: marks rounds M1-M4
+# v6 (15 Dec 2026): "cannot read this" flags.  The reader does not spell these
+# out; it marks the bar so a more capable reader takes it over:
+#   ?clef  a clef change inside the staff (positions after it are written
+#          positions in the new clef; pitches need that clef)
+#   ?key   a key change inside the staff
+#   ?mr    a multi-bar rest (one drawn bar for several bars of the text)
+#   ?rep   a repeat barline (end: in the bar it closes; start: in the bar it
+#          opens) or the start of a 1st/2nd-ending bracket
+#   ?tup   a tuplet other than a triplet (its notes carry their written values)
+FLAGS = ["clef", "key", "mr", "rep", "tup"]
+FLAG_TOKENS = [f"?{x}" for x in FLAGS]
+VOCAB += FLAG_TOKENS
 BREVE = 0                                  # the value of a breve in events
 TOK = {t: i for i, t in enumerate(VOCAB)}
 PAD, BOS, EOS = 0, 1, 2
@@ -115,8 +128,17 @@ def quarters(value, dots=0, tup=0):
 def event_tokens(e):
     """One event dict (see reader_data) -> its tokens."""
     if e["kind"] == "bar":
+        r = e.get("rep")
+        if r in (":|.", ":..:"):
+            return ["?rep", "|"]
+        if r in (".|:", "volta"):
+            return ["|", "?rep"]
         return ["|"]
-    out = []
+    if e["kind"] in ("clef", "key"):
+        return ["?" + e["kind"]]
+    if e.get("mr"):
+        return ["?mr"]
+    out = ["?tup"] if e.get("xtup_n") else []
     for g in e.get("graces") or []:
         out += ["g"] + ([ACC_TOK[g["acc"]]] if g.get("acc") is not None
                         else []) + ["p%d" % max(POS_MIN, min(POS_MAX, g["pos"])),
@@ -138,7 +160,7 @@ def event_tokens(e):
     out.append("d%d" % e["value"])
     if e.get("dots"):
         out.append("." if e["dots"] == 1 else "..")
-    if e.get("tup"):
+    if e.get("tup") and not e.get("xtup"):
         out.append("t3")
     if e["kind"] == "note":
         if e.get("tie"):
@@ -280,6 +302,23 @@ def parse(tokens):
     if cur:
         bars.append(cur)
     return clef, key, time, bars
+
+
+def bar_flags(tokens):
+    """Token strings -> per bar (as parse splits them) the sorted list of
+    its "?" flags (FLAGS without the "?")."""
+    out, cur = [], []
+    for t in tokens:
+        if t == "<eos>":
+            break
+        if t == "|":
+            out.append(sorted(cur))
+            cur = []
+        elif t in FLAG_TOKENS:
+            cur.append(t[1:])
+    if cur:
+        out.append(sorted(cur))
+    return out
 
 
 def is_full_rest(bar):
