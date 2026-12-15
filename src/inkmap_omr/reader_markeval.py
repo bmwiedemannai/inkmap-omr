@@ -10,7 +10,9 @@ non-forced bar keeps the label model's own reading):
   notes_right  the events (rest / heads / value / dots / triplet) equal
   all_right    the bar's tokens equal (notes, ties, fermatas, marks)
 Marks are compared per event (^, a:st, a:ac, a:te, a:tr, dyn:*, sm, and one
-"g" per grace) where the notes are right, so an event index means the same
+"g" per grace; sf and fz are one class, "dyn:sf/fz", in the marks and in
+all_right: editions print the same accent either way, Peters fz where
+Breitkopf has sf) where the notes are right, so an event index means the same
 note in label and reading:
   tp / fp / fn per mark  -> precision, recall over the aligned bars
   missed_unaligned       label marks in bars whose notes are not right
@@ -38,13 +40,26 @@ from . import reader_tokens as T
 from . import reader_real as R
 
 
+DYN_CLASS = {"sf": "sf/fz", "fz": "sf/fz"}
+
+
+def dyn_class(d):
+    return DYN_CLASS.get(d, d)
+
+
+def norm_bar(toks):
+    """bar tokens with sf/fz merged (for all_right)."""
+    return [f"dyn:{dyn_class(t[4:])}" if t.startswith("dyn:") else t
+            for t in toks]
+
+
 def ev_marks(e):
     out = []
     if e.get("ferm"):
         out.append("^")
     out += [f"a:{x}" for x in e.get("art") or []]
     if e.get("dyn"):
-        out.append(f"dyn:{e['dyn']}")
+        out.append(f"dyn:{dyn_class(e['dyn'])}")
     if e.get("small"):
         out.append("sm")
     out += ["g"] * len(e.get("graces") or [])
@@ -89,7 +104,7 @@ def compare(lab_bars, rd_bars, truth, st):
         re_ = (T.parse(rb)[3] or [[]])[0]
         notes_ok = [ev_notes(e) for e in le] == [ev_notes(e) for e in re_]
         st["bars_notes_right"] += notes_ok
-        st["bars_all_right"] += lb == rb
+        st["bars_all_right"] += norm_bar(lb) == norm_bar(rb)
         if not notes_ok:
             for e in le:
                 for m in ev_marks(e):
