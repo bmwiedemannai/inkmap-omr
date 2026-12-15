@@ -19,6 +19,15 @@ fixed thread count.  --save-every N writes OUT/resume.pt (model, optimizer,
 step, the real sets' epoch positions); --resume continues from it with the
 same batches the uninterrupted run would have drawn.
 
+Marks (vocabulary v5, 15 Dec 2026): --grow-vocab gives a reader of an older
+vocabulary the new tokens (embeddings: the mean of the old ones; output rows
+start at bias -3).  --synth2 DIR is a second synthetic set whose labels
+record the marks (reader_data gen --marks); --synth2-n of its strips go into
+every batch.  Labels that do not record marks (the real sets, the first
+synthetic set) are trained "marks-agnostic": the mark tokens are left out
+of the softmax for them, so they neither teach nor punish marks.  Without
+mark tokens in the model the loss is exactly the old one.
+
 Usage:
   reader_finetune.py --init reader.pt --real DIR --synth DIR --out DIR
       [--gold truth] [--src nba,bga] [--max-bars N] [--real-n 6 --synth-n 6]
@@ -147,19 +156,67 @@ def _build(job):
     """--workers: the staves of one step, loaded and augmented (uint8)."""
     step, picks = job
     a, sets, synth = _W["a"], _W["sets"], _W["synth"]
+    synth2 = _W.get("synth2") or []
     rng = random.Random(f"{a.seed}/s/{step}")
     out = []
     for si, idx in picks:
         r, ids, w = sets[si][0][idx]
         z = np.load(R.strip_file(r["_real"], r["id"]))
         maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng, False)
-        out.append((maps, grey, ids, w, 1))
-    while len(out) < a.real_n + a.synth_n:
+        out.append((maps, grey, ids, w, 1, 1))
+    while synth2 and len(out) < a.real_n + a.synth2_n:
+        path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
+        z = np.load(path)
+        maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
+        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0, 0))
+    while len(out) < a.real_n + a.synth_n + (a.synth2_n if synth2 else 0):
         path, j, _page, _src, ids, _w = synth[rng.randrange(len(synth))]
         z = np.load(path)
         maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
-        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0))
+        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0, 1))
     return step, out
+
+
+def grow_vocab(model, ck):
+    """A Reader with the current vocabulary, old weights copied."""
+    n0, n1 = ck["cfg"].get("n_vocab", T.N_VOCAB_V1), len(T.VOCAB)
+    if n0 >= n1:
+        return model
+    cfg = dict(ck["cfg"], n_vocab=n1)
+    m = Reader(**cfg)
+    sd = model.state_dict()
+    new = m.state_dict()
+    for k, v in sd.items():
+        if new[k].shape == v.shape:
+            new[k] = v
+        elif k == "emb.weight":
+            new[k][:n0] = v
+            new[k][n0:] = v[3:].mean(0, keepdim=True)
+        elif k == "out.weight":
+            new[k][:n0] = v
+            new[k][n0:] = v[3:].mean(0, keepdim=True)
+        elif k == "out.bias":
+            new[k][:n0] = v
+            new[k][n0:] = v[3:].mean() - 3.0
+        else:
+            raise SystemExit(f"grow_vocab: unexpected shape change {k}")
+    m.load_state_dict(new)
+    return m
+
+
+def masked_ce(lo, tgt, agn, mark_ids, eps=0.05):
+    """cross entropy with label smoothing eps; rows with agn True: the mark
+    tokens are left out of the softmax (and out of the smoothing)."""
+    V = lo.shape[-1]
+    mm = torch.zeros(V, dtype=torch.bool, device=lo.device)
+    mm[mark_ids] = True
+    mask = agn[:, None, None] & mm[None, None, :]
+    lo = lo.float().masked_fill(mask, -1e9)
+    lp = F.log_softmax(lo, -1)
+    nll = -lp.gather(-1, tgt[..., None])[..., 0]
+    allowed = (~mask).float()
+    smooth = -(lp * allowed).sum(-1) / allowed.sum(-1)
+    return (1 - eps) * nll + eps * smooth
 
 
 def main():
@@ -167,6 +224,11 @@ def main():
     ap.add_argument("--init", required=True)
     ap.add_argument("--real", required=True)
     ap.add_argument("--synth", required=True)
+    ap.add_argument("--synth2", default=None,
+                    help="synthetic set whose labels record the marks")
+    ap.add_argument("--synth2-n", type=int, default=0)
+    ap.add_argument("--grow-vocab", action="store_true",
+                    help="give the reader the current vocabulary's tokens")
     ap.add_argument("--out", required=True)
     ap.add_argument("--gold", default="truth",
                     choices=["truth", "cons", "agree", "homr1", "scan",
@@ -214,6 +276,10 @@ def main():
     mode = ck.get("input", "maps")
     model = Reader(**ck["cfg"])
     model.load_state_dict(ck["model"])
+    if a.grow_vocab:
+        model = grow_vocab(model, ck)
+    n_voc = model.cfg["n_vocab"]
+    mark_ids = [T.TOK[t] for t in T.MARK_TOKENS if T.TOK[t] < n_voc]
     model.to(a.device)
     sets, stat = [], {}
     for d, g, wt in (real_sets(a) if a.real_n else []):
@@ -232,6 +298,12 @@ def main():
     rs = random.Random(f"{a.seed}/pool")
     rs.shuffle(synth)
     synth = synth[:a.synth_pool]
+    synth2 = []
+    if a.synth2:
+        synth2 = [it for it in TR.load_index(a.synth2, a.max_tok, workers=4)
+                  if it[2] % 20 != 0]
+        say(f"marks synthetic set {a.synth2}: {len(synth2)} strips, "
+            f"{a.synth2_n} per batch")
     say(f"synthetic pool {len(synth)}; batch {a.real_n} real + "
         f"{a.synth_n} synthetic; {a.steps} steps; lr {a.lr}; gold {a.gold}; "
         f"src {a.src}; threads {a.threads}")
@@ -270,7 +342,7 @@ def main():
         import collections
         import copy
         import multiprocessing as mp
-        _W.update(a=a, sets=sets, synth=synth)
+        _W.update(a=a, sets=sets, synth=synth, synth2=synth2)
         pool = mp.get_context("fork").Pool(a.workers)
         snaps = {}
 
@@ -306,8 +378,8 @@ def main():
             if nxt < a.steps:
                 queue.append(pool.apply_async(_build, (plan(nxt),)))
                 nxt += 1
-            batch = [(strip_input(m_, g_, mode), ids, w, real)
-                     for m_, g_, ids, w, real in items]
+            batch = [(strip_input(m_, g_, mode), ids, w, real, agn)
+                     for m_, g_, ids, w, real, agn in items]
         else:
             batch = []
         rng = random.Random(f"{a.seed}/s/{step}")
@@ -331,24 +403,34 @@ def main():
             z = np.load(strip_file(r))
             maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng,
                                  False)
-            batch.append((strip_input(maps, grey, mode), ids, w, 1))
-        while pool is None and len(batch) < a.real_n + a.synth_n:
+            batch.append((strip_input(maps, grey, mode), ids, w, 1, 1))
+        while pool is None and synth2 and \
+                len(batch) < a.real_n + a.synth2_n:
+            path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
+            z = np.load(path)
+            maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
+            batch.append((strip_input(maps, grey, mode), ids,
+                          [1.0] * (len(ids) - 1), 0, 0))
+        while pool is None and len(batch) < a.real_n + a.synth_n + \
+                (a.synth2_n if synth2 else 0):
             path, j, _page, _src, ids, _w = synth[rng.randrange(len(synth))]
             z = np.load(path)
             maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
             batch.append((strip_input(maps, grey, mode), ids,
-                          [1.0] * (len(ids) - 1), 0))
+                          [1.0] * (len(ids) - 1), 0, 1))
         b = len(batch)
         wmax = (max(x.shape[2] for x, *_ in batch) + 127) // 128 * 128
         xs = torch.zeros(b, batch[0][0].shape[0], batch[0][0].shape[1], wmax)
         if mode in ("maps", "both"):
             xs[:, 0] = 1.0
         widths = torch.zeros(b, dtype=torch.long)
-        tmax = max(len(ids) for _x, ids, _w, _r in batch)
+        tmax = max(len(ids) for _x, ids, _w, _r, _a in batch)
         ts = torch.zeros(b, tmax, dtype=torch.long)
         ws = torch.zeros(b, tmax - 1)
         isreal = torch.zeros(b, tmax - 1, dtype=torch.bool)
-        for i, (x, ids, w, real) in enumerate(batch):
+        agns = torch.zeros(b, dtype=torch.bool)
+        for i, (x, ids, w, real, agn) in enumerate(batch):
+            agns[i] = bool(agn)
             xs[i, :, :, :x.shape[2]] = x
             widths[i] = x.shape[2]
             ts[i, :len(ids)] = torch.tensor(ids)
@@ -360,9 +442,12 @@ def main():
                                       ts.to(a.device), ws.to(a.device),
                                       isreal.to(a.device))
         lo = model(xs, widths, ts[:, :-1])
-        ce = F.cross_entropy(lo.reshape(-1, lo.shape[-1]),
-                             ts[:, 1:].reshape(-1), reduction="none",
-                             label_smoothing=0.05).reshape(b, tmax - 1)
+        if mark_ids:
+            ce = masked_ce(lo, ts[:, 1:], agns.to(a.device), mark_ids)
+        else:
+            ce = F.cross_entropy(lo.reshape(-1, lo.shape[-1]),
+                                 ts[:, 1:].reshape(-1), reduction="none",
+                                 label_smoothing=0.05).reshape(b, tmax - 1)
         loss = (ce * ws).sum() / ws.sum().clamp(min=1)
         opt.zero_grad(set_to_none=True)
         loss.backward()

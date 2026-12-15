@@ -509,17 +509,76 @@ def decorate(ev, rng, beams, opts):
             e["post"] += "("
             open_slur = rng.randint(1, 3)
         if rng.random() < opts["artic"]:
-            e["post"] += rng.choice(["-.", "->", "--", "\\staccato"])
+            x = rng.choice(["-.", "->", "--", "\\staccato"]
+                           + (["-!"] if MARKS else []))
+            e["post"] += x
+            if MARKS:
+                e.setdefault("art", []).append(ART_OF[x])
         if rng.random() < opts["orn"]:
-            e["post"] += rng.choice(["\\trill", "\\mordent", "\\prall"])
+            x = rng.choice(["\\trill", "\\mordent", "\\prall"])
+            e["post"] += x
+            if MARKS:
+                e.setdefault("art", []).append(ART_OF[x])
         if e.get("ferm") or rng.random() < opts["ferm"]:
             e["ferm"] = True
             e["post"] += "\\fermata"
         if rng.random() < opts["dyn"]:
-            e["post"] += rng.choice(["\\pp", "\\p", "\\mf", "\\f", "\\ff"])
+            if MARKS:
+                d = rng.choice(T.DYNS)
+                e["dyn"] = d
+                e["post"] += rng.choice(["", "", "^", "_"]) + "\\" + d
+            else:
+                e["post"] += rng.choice(["\\pp", "\\p", "\\mf", "\\f", "\\ff"])
         if rng.random() < opts["text"]:
             e["post"] += "^\\markup { \\italic \"%s\" }" % rng.choice(
                 ["solo", "tutti", "dolce", "cresc.", "Viol.", "ten."])
+
+
+SMALL_ON = ("\\tiny \\temporary \\override NoteHead.font-size = #-3 "
+            "\\temporary \\override Staff.Accidental.font-size = #-3")
+SMALL_OFF = ("\\normalsize \\revert NoteHead.font-size "
+             "\\revert Staff.Accidental.font-size")
+
+
+def add_graces_small(ev, key, rng):
+    """--marks: grace notes before some notes (no accidental printed, so the
+    label's head is exact) and one run of small (\\tiny) notes."""
+    kalt = T.key_alter(key)
+    gp = rng.choice([0, 0.03, 0.08])
+    for e in ev:
+        if e["kind"] != "note" or e.get("tup") or rng.random() >= gp:
+            continue
+        n = 1 if rng.random() < 0.75 else 2
+        style = rng.choice(["\\acciaccatura", "\\appoggiatura"]) \
+            if n == 1 else "\\grace"
+        val = (8 if style == "\\acciaccatura" else 16) if n == 1 else 32 \
+            if rng.random() < 0.3 else 16
+        gs = []
+        for j in range(n):
+            dl = rng.choice([-2, -1, 1, 2]) if j == 0 else \
+                gs[-1]["dl"] + rng.choice([-1, 1])
+            d = e["d"] + dl
+            gs.append({"dl": dl, "d": d, "pos": e["pos"] + dl, "acc": None,
+                       "alter": kalt[T.LETTERS[d % 7]], "value": val})
+        e["graces"], e["gstyle"] = gs, style
+    if rng.random() < 0.25:
+        idx = [i for i, e in enumerate(ev) if e["kind"] in ("note", "rest")
+               and not e.get("tup") and not e.get("full")]
+        if len(idx) >= 4:
+            i = idx[rng.randrange(len(idx) - 2)]
+            want, run = rng.randint(3, 10), []
+            while i < len(ev) and len(run) < want:
+                e = ev[i]
+                if e["kind"] in ("note", "rest"):
+                    if e.get("tup") or e.get("full"):
+                        break
+                    run.append(i)
+                i += 1
+            if len(run) >= 2:
+                for i in run:
+                    ev[i]["small"] = True
+                ev[run[0]]["sm_start"] = True
+                ev[run[-1]]["sm_end"] = True
 
 
 def ly_music(ev, bar_q):
@@ -542,6 +601,11 @@ def ly_music(ev, bar_q):
                 return "r" + dur
             p = ly_pitch(e["d"], e["alter"])
             pre = "" if e["acc"] is not None else "\\once \\omit Accidental "
+            if e.get("graces"):
+                gs = " ".join("\\tweak Accidental.stencil ##f %s%d"
+                              % (ly_pitch(g["d"], g["alter"]), g["value"])
+                              for g in e["graces"])
+                pre = "%s { %s } %s" % (e["gstyle"], gs, pre)
             trem = ":%d" % e["trem"] if e.get("trem") else ""
             return (pre + p + ("!" if e["acc"] is not None else "") + dur
                     + trem + e.get("post", "") + ("~" if e.get("tie") else ""))
@@ -550,7 +614,13 @@ def ly_music(ev, bar_q):
                 one(x) for x in ev[i:i + 3]))
             i += 3
         else:
+            if e.get("sm_start"):
+                # \\tiny alone loses against the style's NoteHead.font-size
+                # and Staff.Accidental.font-size: temporary overrides, reverted
+                out.append(SMALL_ON)
             out.append(one(e))
+            if e.get("sm_end"):
+                out.append(SMALL_OFF)
             i += 1
     return " ".join(out)
 
@@ -786,9 +856,17 @@ def ly_music2(ev, bar_q, rng, opts):
         if e.get("ferm"):
             post += "\\fermata"
         if rng.random() < opts["artic"]:
-            post += rng.choice(["-.", "->", "--"])
+            x = rng.choice(["-.", "->", "--"])
+            post += x
+            if MARKS:
+                e["art"] = [ART_OF[x]]
         if rng.random() < opts["dyn"] and e["voice"] != 2:
-            post += rng.choice(["\\pp", "\\p", "\\mf", "\\f", "\\ff"])
+            if MARKS:
+                d = rng.choice(T.DYNS)
+                e["dyn"] = d
+                post += "\\" + d
+            else:
+                post += rng.choice(["\\pp", "\\p", "\\mf", "\\f", "\\ff"])
         return body + dur + post + ("~" if e.get("tie") else "")
 
     for e in ev:
@@ -959,6 +1037,14 @@ BREVE_SHARE = 0.0
 # 0 for every set up to reader v4: then no random number is drawn for it and
 # the pages are the same bytes as before.
 OLD19_SHARE = 0.0
+# --marks (15 Dec 2026): labels record the marks drawn on the page
+# (reader_tokens vocabulary v5: articulations, dynamics incl. fz/sf, grace
+# notes, small cue-size runs); also more of them and two kinds the default
+# pages never draw (grace notes, small notes).  Off: pages and labels exactly
+# as before.
+MARKS = False
+ART_OF = {"-.": "st", "\\staccato": "st", "-!": "st", "->": "ac",
+          "--": "te", "\\trill": "tr", "\\mordent": "tr", "\\prall": "tr"}
 TREM_OF = {8: [16, 16, 32], 4: [8, 16, 16, 16, 32], 2: [8, 16, 16, 16, 32],
            1: [8, 16, 16, 32]}
 
@@ -1022,7 +1108,13 @@ def build_staff(rng, k, size):
             "orn": rng.choice([0, 0.03]),
             "ferm": rng.choice([0, 0.02, 0.04]),
             "dyn": rng.choice([0, 0.03]), "text": rng.choice([0, 0.02])}
+    if MARKS:
+        opts.update(artic=rng.choice([0.05, 0.15, 0.3]),
+                    orn=rng.choice([0, 0.03, 0.08]),
+                    dyn=rng.choice([0.03, 0.08]))
     decorate(ev, rng, beams, opts)
+    if MARKS:
+        add_graces_small(ev, key, rng)
     old_ov, n_trem = "", None
     if OLD19_SHARE and rng.random() < OLD19_SHARE:
         old_ov, n_trem = old19(ev, rng)
@@ -1529,8 +1621,9 @@ def degrade_page(gray, var, rng):
 
 
 def cmd_gen(a):
-    global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE
+    global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
+    MARKS = a.marks
     k, n = (int(x) for x in a.shard.split("/"))
     pdir = os.path.join(a.out, "pages")
     os.makedirs(pdir, exist_ok=True)
@@ -1661,6 +1754,9 @@ def main():
                     help="gen: share of staves in 4/2 with breves")
     ap.add_argument("--wide", type=float, default=0.0,
                     help="gen: share of staves with vocal-score spacing")
+    ap.add_argument("--marks", action="store_true",
+                    help="gen: labels record the marks (articulations, "
+                    "dynamics, grace and small notes; vocabulary v5)")
     ap.add_argument("--old19", type=float, default=0.0,
                     help="gen: share of one-voice staves with 19th-c. rhythm "
                     "notation (stem tremolo, old quarter rest, straight flags)")
