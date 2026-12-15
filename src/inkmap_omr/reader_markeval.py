@@ -5,7 +5,8 @@ against its marks-aware labels (reader_lymarks / reader_orchlabels rows with
 
 Per staff the reading is split at its barlines; a staff whose reading has a
 different number of bars than the label is counted as such and its bars are
-not compared.  Per bar with a truth reading:
+not compared.  Per bar with a truth reading that is trained (forced; a
+non-forced bar keeps the label model's own reading):
   notes_right  the events (rest / heads / value / dots / triplet) equal
   all_right    the bar's tokens equal (notes, ties, fermatas, marks)
 Marks are compared per event (^, a:st, a:ac, a:te, a:tr, dyn:*, sm, and one
@@ -184,8 +185,11 @@ def main():
 def label_bars(r):
     s = r["sets"]["truth"]
     lt = [T.VOCAB[t] for t in s["ids"]]
+    fo = s.get("forced") or [True] * len(s["spans"])
+    # a bar is scored only where it is trained (reader_real.bar_weight): a
+    # non-forced bar keeps the label model's own reading, not a text
     return ([lt[lo:hi + 1] for lo, hi in s["spans"]],
-            [b["truth"] for b in r["bars"]])
+            [b["truth"] if f else None for b, f in zip(r["bars"], fo)])
 
 
 def load_rows(labels):

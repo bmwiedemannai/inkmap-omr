@@ -7,7 +7,8 @@ repeated notes miscounted by homr in both prints, so the witnesses agree on
 the error).  This check does not depend on homr: per staff the reference
 length is the most common length of its label bars (a strict majority over
 the next length, at least two bars; a bar that is a single rest counts as
-full and is not used for the reference).  A trained bar (truth set) is
+full and is not used for the reference).  A trained bar (truth set and
+forced, as reader_real.bar_weight) is
   ok           its events add up to the reference
   edge_short   first or last bar of the strip and shorter (pickup / split bar)
   unchecked    voices or an unknown value: the check cannot tell
@@ -72,7 +73,9 @@ def check_row(r, st):
     bars = [toks[lo:hi + 1] for lo, hi in s["spans"]]
     lens = [bar_len(b) for b in bars]
     ref = reference(lens)
-    trained = [i for i, b in enumerate(r["bars"]) if b["truth"] is not None]
+    fo = s.get("forced") or [True] * len(bars)
+    trained = [i for i, b in enumerate(r["bars"])
+               if b["truth"] is not None and fo[i]]
     if ref is None:
         st["rows_no_ref"] += 1
         st["bar:no_ref"] += len(trained)
