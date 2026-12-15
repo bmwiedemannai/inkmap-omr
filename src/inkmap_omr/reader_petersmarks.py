@@ -21,7 +21,12 @@ Known bars get the marks written into their tokens (reader_lymarks.rewrite_bar);
 marks-aware row get truth None (no loss; the strip is still read through them).  A row with no known bar
 stays as it was (marks-agnostic).  Rows: "marks": "peters"; per bar "marks_why" = known | the reason.
 
-usage: reader_petersmarks.py LABELS_DIR MARKS_DIR OUT_DIR [--reads STAVES.jsonl]
+--print bk (Breitkopf score staves, same text): a bar's marks are the score's own homr marks (its glyphs: sf
+where Peters prints fz), known only where the score bar was read, its marks equal the Peters marks (kind,
+onset; dynamics sf = fz) and the parts witness shows no other mark kind; the reader check as above.
+
+usage: reader_petersmarks.py LABELS_DIR MARKS_DIR OUT_DIR [--reads STAVES.jsonl] [--print bk]
+       (MARKS_DIR: marks.jsonl, witness-only.jsonl, and rows.jsonl for --print bk)
 Deterministic (sorted files and keys).
 """
 import argparse
@@ -89,14 +94,73 @@ def bar_marks(ms, wk):
     return out, None
 
 
+DYN_SAME = {"sf": "fz", "sfz": "fz", "fz": "fz", "sffz": "fz"}
+
+
+def load_rows_bk(md):
+    """(part, text bar) -> the marks layer's row (Peters marks, witness marks per bar)."""
+    out = {}
+    for line in open(os.path.join(md, "rows.jsonl")):
+        r = json.loads(line)
+        out[(r["part"], r["bar"])] = r
+    return out
+
+
+def bar_marks_bk(row):
+    """--print bk: the Breitkopf score's own marks of the bar, known only where homr read the score bar and its
+    marks equal the Peters marks (kind and onset; dynamics as marks.py compares them, sf = fz) and the parts
+    witness has no mark kind the score lacks -> ([[onset, kind]], None) or (None, reason)."""
+    if row is None or row.get("peters") is None:
+        return None, "no_peters_row"
+    w0 = row["wit"]["0"]
+    sc = w0.get("score")
+    if sc is None:
+        return None, "score_not_read"
+
+    def sig(m):
+        if m["k"] in IGNORE or m["k"] == "hairpin":
+            return None
+        if m["k"] == "dynamic":
+            return ("dynamic", str(m.get("o")), DYN_SAME.get(m.get("v"), m.get("v")))
+        return (m["k"], str(m.get("o")))
+    ps = Counter(x for x in map(sig, row["peters"]) if x)
+    ss = Counter(x for x in map(sig, sc) if x)
+    if ps != ss:
+        return None, "score_differs"
+    pa = w0.get("parts")
+    if pa is not None:
+        extra = sorted({m["k"] for m in pa if sig(m)} - {m["k"] for m in sc})
+        if extra:
+            return None, f"parts_extra:{extra[0]}"
+    out, seen = [], set()
+    for m in sorted(sc, key=lambda m: (m["k"], str(m.get("o")), str(m.get("v")))):
+        if not sig(m):
+            continue
+        if m["k"] == "dynamic":
+            if m.get("v") not in T.DYNS:
+                return None, f"dyn_no_token:{m.get('v')}"
+            kk = f"dyn:{m['v']}"
+        elif m["k"] in KIND:
+            kk = KIND[m["k"]]
+        else:
+            return None, f"no_token:{m['k']}"
+        if (str(m["o"]), kk) not in seen:
+            seen.add((str(m["o"]), kk))
+            out.append([str(m["o"]), kk])
+    return out, None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("labels")
     ap.add_argument("marks")
     ap.add_argument("out")
     ap.add_argument("--reads", default=None)
+    ap.add_argument("--print", dest="prt", default="pfs", choices=["pfs", "bk"],
+                    help="bk: Breitkopf score staves, marks from the score's own reading (bar_marks_bk)")
     a = ap.parse_args()
     marks, wit = load_marks(a.marks)
+    bkrows = load_rows_bk(a.marks) if a.prt == "bk" else None
     reads = {}
     if a.reads:
         for line in open(a.reads):
@@ -134,8 +198,11 @@ def main():
                 if b["truth"] is None or not s["forced"][bi]:
                     why = "no_truth"          # context only (reader_real.bar_weight trains forced bars)
                 else:
-                    key = (r["voice"], b["bar"] - 1, unit0(r["unit"]))
-                    ml, why = bar_marks(marks.get(key, []), wit.get(key, []))
+                    if bkrows is not None:
+                        ml, why = bar_marks_bk(bkrows.get((r["voice"], b["bar"] - 1)))
+                    else:
+                        key = (r["voice"], b["bar"] - 1, unit0(r["unit"]))
+                        ml, why = bar_marks(marks.get(key, []), wit.get(key, []))
                     if why is None:
                         nb = rewrite_bar(bt, ml)
                         if nb is None:
