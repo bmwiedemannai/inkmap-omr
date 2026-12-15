@@ -150,6 +150,10 @@ def bar_marks_bk(row):
     return out, None
 
 
+def dyn_kind(m):
+    return "dyn" if m.startswith("dyn:") else m
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("labels")
@@ -211,8 +215,10 @@ def main():
                         rb = rd_bars[bi]
                         le = (T.parse(nb)[3] or [[]])[0]
                         re_ = (T.parse(rb)[3] or [[]])[0]
-                        lc = Counter(m for e in le for m in ev_marks(e))
-                        rc = Counter(m for e in re_ for m in ev_marks(e))
+                        # a dynamic counts by presence: the reader reading sf as p/f is its
+                        # own error, not a mark the label lacks
+                        lc = Counter(dyn_kind(m) for e in le for m in ev_marks(e))
+                        rc = Counter(dyn_kind(m) for e in re_ for m in ev_marks(e))
                         extra = sorted(m for m in rc if rc[m] > lc[m])
                         if extra:
                             nb, why = bt, "reader_extra:" + extra[0]
