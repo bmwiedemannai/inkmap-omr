@@ -515,7 +515,7 @@ def decorate(ev, rng, beams, opts):
             if MARKS:
                 e.setdefault("art", []).append(ART_OF[x])
         if rng.random() < opts["orn"]:
-            x = rng.choice(["\\trill", "\\mordent", "\\prall"])
+            x = rng.choice(ORN_STYLE)
             e["post"] += x
             if MARKS:
                 e.setdefault("art", []).append(ART_OF[x])
@@ -579,6 +579,43 @@ def add_graces_small(ev, key, rng):
                     ev[i]["small"] = True
                 ev[run[0]]["sm_start"] = True
                 ev[run[-1]]["sm_end"] = True
+
+
+def add_runs(ev, clef, rng):
+    """--marks-runs: staccato over runs of consecutive notes (rests between
+    them allowed), and, on bass staves, continuo figures over some notes."""
+    p = rng.choice([0.1, 0.25, 0.5])
+    wedge = rng.random() < 0.15
+    i = 0
+    while i < len(ev):
+        e = ev[i]
+        if e["kind"] != "note" or e.get("tup") or e.get("slurred") or \
+                e.get("value") not in (4, 8, 16) or rng.random() >= p:
+            i += 1
+            continue
+        want, got, j = rng.randint(2, 8), 0, i
+        while j < len(ev) and got < want:
+            f = ev[j]
+            if f["kind"] == "bar" or f["kind"] == "rest":
+                j += 1
+                continue
+            if f["kind"] != "note" or f.get("tup") or f.get("slurred"):
+                break
+            if not f.get("art"):
+                f["post"] += "-!" if wedge else "-."
+                f.setdefault("art", []).append("st")
+            got += 1
+            j += 1
+        i = j + 1
+    if clef in ("bass", "varbaritone", "tenor") and rng.random() < 0.5:
+        q = rng.choice([0.2, 0.45])
+        up = rng.random() < 0.7
+        for e in ev:
+            if e["kind"] == "note" and rng.random() < q:
+                fig = rng.choice(FIGURES).split()
+                e["post"] += ("^" if up else "_") + (
+                    '\\markup \\small \\column { %s }'
+                    % " ".join('"%s"' % x for x in fig))
 
 
 def ly_music(ev, bar_q):
@@ -1043,6 +1080,17 @@ OLD19_SHARE = 0.0
 # pages never draw (grace notes, small notes).  Off: pages and labels exactly
 # as before.
 MARKS = False
+# --marks-runs (15 Dec 2026, reader round M3; implies --marks): marks as the
+# Bach and Haydn full scores print them, where reader M1 failed: staccato on
+# runs of consecutive notes (M1 read one dot per run), trills mostly as the
+# "tr" sign (M1 read the NBA's "tr" as a dot; \mordent and \prall were two
+# thirds of its trills), and continuo figures (digits) over or under bass
+# staves as ink the labels ignore (M1 read figures as dots).  Off: the
+# random draws and the pages are as before.
+MARKS_RUNS = False
+ORN_STYLE = ["\\trill", "\\mordent", "\\prall"]
+FIGURES = ["6", "7", "5", "4", "3", "2", "9", "8", "6 5", "6 4", "4 3", "7 5",
+           "9 8", "6 4 2", "5 3"]
 ART_OF = {"-.": "st", "\\staccato": "st", "-!": "st", "->": "ac",
           "--": "te", "\\trill": "tr", "\\mordent": "tr", "\\prall": "tr"}
 TREM_OF = {8: [16, 16, 32], 4: [8, 16, 16, 16, 32], 2: [8, 16, 16, 16, 32],
@@ -1113,6 +1161,8 @@ def build_staff(rng, k, size):
                     orn=rng.choice([0, 0.03, 0.08]),
                     dyn=rng.choice([0.03, 0.08]))
     decorate(ev, rng, beams, opts)
+    if MARKS_RUNS:
+        add_runs(ev, clef, rng)
     if MARKS:
         add_graces_small(ev, key, rng)
     old_ov, n_trem = "", None
@@ -1621,9 +1671,12 @@ def degrade_page(gray, var, rng):
 
 
 def cmd_gen(a):
-    global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS
+    global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
-    MARKS = a.marks
+    MARKS = a.marks or a.marks_runs
+    MARKS_RUNS = a.marks_runs
+    if MARKS_RUNS:
+        ORN_STYLE = ["\\trill"] * 3 + ["\\mordent", "\\prall"]
     k, n = (int(x) for x in a.shard.split("/"))
     pdir = os.path.join(a.out, "pages")
     os.makedirs(pdir, exist_ok=True)
@@ -1757,6 +1810,9 @@ def main():
     ap.add_argument("--marks", action="store_true",
                     help="gen: labels record the marks (articulations, "
                     "dynamics, grace and small notes; vocabulary v5)")
+    ap.add_argument("--marks-runs", action="store_true",
+                    help="gen: --marks with staccato runs, trills mostly as "
+                    "tr, continuo figures on bass staves (reader round M3)")
     ap.add_argument("--old19", type=float, default=0.0,
                     help="gen: share of one-voice staves with 19th-c. rhythm "
                     "notation (stem tremolo, old quarter rest, straight flags)")
