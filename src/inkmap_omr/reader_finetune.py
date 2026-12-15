@@ -108,6 +108,15 @@ def real_items(a, real=None, gold=None):
             stat["labels_wrong"] += not right
         if not nb:
             continue
+        # --eos-real: the staff ends after its last bar (the label covers the
+        # strip), so the end token is trained where that bar is (M2: readers
+        # trained on real staves learned the end only from synthetic strips
+        # and added a bar at the end of ~110 of 900 held-out NBA staves)
+        if a.eos_real and w[s["spans"][-1][1]] and \
+                s["spans"][-1][1] + 1 < len(s["ids"]) and \
+                s["ids"][s["spans"][-1][1] + 1] == T.EOS:
+            w[s["spans"][-1][1] + 1] = 1.0
+            stat["eos"] = stat.get("eos", 0) + 1
         stat["staves"] += 1
         stat["bars"] += nb
         r["_real"] = real
@@ -238,6 +247,9 @@ def main():
     ap.add_argument("--src", default="nba,bga")
     ap.add_argument("--mvts", default=None)
     ap.add_argument("--max-bars", type=int, default=0)
+    ap.add_argument("--eos-real", action="store_true",
+                    help="train the end token of a real staff whose last bar "
+                    "is trained (off: as before, the end only from synthetic)")
     ap.add_argument("--keep-recur", action="store_true",
                     help="also train on bars whose figure occurs in the "
                          "held-out movements")
