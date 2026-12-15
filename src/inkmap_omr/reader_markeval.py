@@ -15,11 +15,16 @@ note in label and reading:
   missed_unaligned       label marks in bars whose notes are not right
                          (recall over all label marks counts them as missed)
 Output OUT.json; deterministic (sorted rows, greedy decoding).
+--staves S.jsonl also writes each staff's reading (id, j, bar counts, tokens),
+so models can be compared on the same staves (--pair).
 
 Usage:
   reader_markeval.py --labels DIR[,DIR] --model reader.pt --out OUT.json
                      [--movements movements.json] [--shard K/N] [--threads 1]
   reader_markeval.py --merge OUT.json PART.json ...
+  reader_markeval.py --pair --labels DIR --out OUT.json A.jsonl B.jsonl ...
+      (scores every model only on staves where all readings have the label's
+       bar count)
 """
 import argparse
 import glob
@@ -126,7 +131,11 @@ def main():
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--merge", nargs="*")
+    ap.add_argument("--staves", default=None)
+    ap.add_argument("--pair", nargs="*")
     a = ap.parse_args()
+    if a.pair:
+        return pair(a)
     if a.merge:
         st = Counter()
         for f in a.merge:
@@ -144,16 +153,9 @@ def main():
     mode_in = ck.get("input", "maps")
     movements = json.load(open(a.movements)) if a.movements else {}
     k, n = (int(x) for x in a.shard.split("/"))
-    rows = []
-    for d in a.labels.split(","):
-        for f in sorted(glob.glob(os.path.join(d, "labels-*of*.jsonl"))):
-            for line in open(f):
-                r = json.loads(line)
-                if r.get("marks"):
-                    r["_dir"] = d
-                    rows.append(r)
-    rows.sort(key=lambda r: (r["id"], r["j"]))
+    rows = load_rows(a.labels)
     st = Counter()
+    sf = open(a.staves, "w") if a.staves else None
     import numpy as np
     for i, r in enumerate(rows):
         if i % n != k:
@@ -165,13 +167,67 @@ def main():
         rd = read_strip(model, x, "cpu", prefix=prefix)
         n_v = model.cfg.get("n_vocab", len(T.VOCAB))
         rt = [T.VOCAB[t] for t in rd["ids"] if t < n_v]
-        s = r["sets"]["truth"]
-        lt = [T.VOCAB[t] for t in s["ids"]]
-        lab_bars = [lt[lo:hi + 1] for lo, hi in s["spans"]]
-        compare(lab_bars, split_bars(rt), [b["truth"] for b in r["bars"]], st)
+        lab_bars, truth = label_bars(r)
+        rb = split_bars(rt)
+        compare(lab_bars, rb, truth, st)
+        if sf:
+            sf.write(json.dumps({"id": r["id"], "j": r["j"],
+                                 "n_lab": len(lab_bars), "n_rd": len(rb),
+                                 "rd": rt}) + "\n")
+    if sf:
+        sf.close()
     json.dump({"raw": dict(sorted(st.items())), **summary(st)},
               open(a.out, "w"), indent=1, sort_keys=True)
     print(json.dumps(summary(st), sort_keys=True))
+
+
+def label_bars(r):
+    s = r["sets"]["truth"]
+    lt = [T.VOCAB[t] for t in s["ids"]]
+    return ([lt[lo:hi + 1] for lo, hi in s["spans"]],
+            [b["truth"] for b in r["bars"]])
+
+
+def load_rows(labels):
+    rows = []
+    for d in labels.split(","):
+        for f in sorted(glob.glob(os.path.join(d, "labels-*of*.jsonl"))):
+            for line in open(f):
+                r = json.loads(line)
+                if r.get("marks"):
+                    r["_dir"] = d
+                    rows.append(r)
+    rows.sort(key=lambda r: (r["id"], r["j"]))
+    return rows
+
+
+def pair(a):
+    """Score each model's staves file on the staves every model reads with
+    the label's bar count (same bars for all)."""
+    rows = {(r["id"], r["j"]): r for r in load_rows(a.labels)}
+    reads = []
+    for f in a.pair:
+        d = {}
+        for line in open(f):
+            x = json.loads(line)
+            d[(x["id"], x["j"])] = x
+        reads.append(d)
+    keys = sorted(k for k in rows
+                  if all(k in d and d[k]["n_rd"] == d[k]["n_lab"]
+                         for d in reads))
+    out = {"staves_common": len(keys),
+           "staves_all": len(rows),
+           "bar_count_differs": {f: sum(1 for x in d.values()
+                                        if x["n_rd"] != x["n_lab"])
+                                 for f, d in zip(a.pair, reads)}}
+    for f, d in zip(a.pair, reads):
+        st = Counter()
+        for k in keys:
+            lb, tr = label_bars(rows[k])
+            compare(lb, split_bars(d[k]["rd"]), tr, st)
+        out[f] = summary(st)
+    json.dump(out, open(a.out, "w"), indent=1, sort_keys=True)
+    print(json.dumps(out, indent=1, sort_keys=True))
 
 
 if __name__ == "__main__":
