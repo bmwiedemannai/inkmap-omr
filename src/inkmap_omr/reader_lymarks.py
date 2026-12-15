@@ -159,26 +159,56 @@ def ev_onsets(bar_toks):
 DROP = {"^"} | set(T.MARK_TOKENS)
 
 
-def rewrite_bar(toks, marks):
-    """toks: one bar's tokens (ending with |); marks [[onset, kind]] ->
-    new tokens, or None when a mark onset hits no event."""
+def grace_tokens(g, clef, key):
+    """"g:VALUE:PITCH" (PITCH as A4, C#5, B-4) -> the grace's tokens.  The
+    printed accidental is the one the key signature does not give (the
+    carry of an earlier accidental in the bar is not modelled: a grace
+    after a sharpened note of its letter gets its sign again)."""
+    _g, value, pitch = g.split(":")[:3]
+    m = re.fullmatch(r"([A-G])(#{1,2}|-{1,2}|b{1,2})?(-?\d)", pitch)
+    acc = m.group(2) or ""
+    alt = acc.count("#") - acc.count("-") - acc.count("b")
+    d = int(m.group(3)) * 7 + T.LETTERS.index(m.group(1))
+    out = ["g"]
+    if alt != T.key_alter(key)[m.group(1)]:
+        out.append(T.ACC_TOK[alt])
+    pos = max(T.POS_MIN, min(T.POS_MAX, d - T.CLEF_BOTTOM[clef]))
+    return out + [f"p{pos}", f"d{int(value)}"]
+
+
+def rewrite_bar(toks, marks, clef=None, key=None):
+    """toks: one bar's tokens (ending with |); marks [[onset, kind]] with
+    kind ferm | tr | st | ac | te | dyn:X | g:VALUE:PITCH (graces need clef
+    and key) -> new tokens in event_tokens' order (graces before the event,
+    then ^, a:st a:ac a:te a:tr, dyn), or None when a mark onset hits no
+    event."""
     evs = ev_onsets(toks)
     if evs is None:
         return None
-    want = defaultdict(set)
+    want = defaultdict(list)
     for o, k in marks:
-        want[Fraction(o)].add(k)
+        if k not in want[Fraction(o)]:
+            want[Fraction(o)].append(k)
     if not set(want) <= {o for o, _s, _e in evs}:
         return None
     out = list(toks[:evs[0][1]]) if evs else []
     for o, s, e in evs:
+        ks = want.pop(o, [])        # a tied pair: the first piece only
         body = [t for t in toks[s:e] if t not in DROP]
-        if "ferm" in want.get(o, ()):
+        pre = []
+        for k in ks:
+            if k.startswith("g:"):
+                pre += grace_tokens(k, clef, key)
+        if "ferm" in ks:
             body.append("^")
-        if "tr" in want.get(o, ()):
-            body.append("a:tr")
-        want.pop(o, None)           # a tied pair: the first piece only
-        out += body
+        for x in T.ARTS:
+            if x in ks:
+                body.append(f"a:{x}")
+        for k in ks:
+            if k.startswith("dyn:"):
+                body.append(k)
+                break
+        out += pre + body
     return out + ["|"]
 
 
