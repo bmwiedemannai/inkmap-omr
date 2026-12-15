@@ -25,7 +25,9 @@ start at bias -3).  --synth2 DIR is a second synthetic set whose labels
 record the marks (reader_data gen --marks); --synth2-n of its strips go into
 every batch.  Labels that do not record marks (the real sets, the first
 synthetic set) are trained "marks-agnostic": the mark tokens are left out
-of the softmax for them, so they neither teach nor punish marks.  Without
+of the softmax for them, so they neither teach nor punish marks.  Real rows
+with "marks" set (reader_lymarks.py apply: marks from the checked text) are
+trained marks-aware like --synth2.  Without
 mark tokens in the model the loss is exactly the old one.
 
 Usage:
@@ -163,7 +165,7 @@ def _build(job):
         r, ids, w = sets[si][0][idx]
         z = np.load(R.strip_file(r["_real"], r["id"]))
         maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng, False)
-        out.append((maps, grey, ids, w, 1, 1))
+        out.append((maps, grey, ids, w, 1, 0 if r.get("marks") else 1))
     while synth2 and len(out) < a.real_n + a.synth2_n:
         path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
         z = np.load(path)
@@ -403,7 +405,8 @@ def main():
             z = np.load(strip_file(r))
             maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng,
                                  False)
-            batch.append((strip_input(maps, grey, mode), ids, w, 1, 1))
+            batch.append((strip_input(maps, grey, mode), ids, w, 1,
+                          0 if r.get("marks") else 1))
         while pool is None and synth2 and \
                 len(batch) < a.real_n + a.synth2_n:
             path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
