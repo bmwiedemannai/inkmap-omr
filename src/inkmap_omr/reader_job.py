@@ -46,6 +46,8 @@ Output (--out): {"version": 1, "model": path, "model_sha256": ...,
                             "confirm_missing" (only where it unset agrees)}},
  "confirm_model", "confirm_model_sha256" (the second reader; --confirm none: these
  three keys are absent and the output is the first reader's alone),
+ "ledger_check": true (--ledger-check on: an agreed bar with a ledger-line mismatch
+ has agrees false and why "ledger"; --ledger-check off: the key is absent),
  "pages": [{"image", "staves_found", "staves_used", "bars", "bars_placed",
             "bars_aligned", "staves_layout", "missing": [bbox], "extra": [bbox]}]}
 A bar without an entry has no reader opinion (no staff found near it, a
@@ -167,6 +169,58 @@ def align(reading, template, gap=0.7):
     return idx
 
 
+def ledger_mismatch(bar, cls, found, sp):
+    """--ledger-check: does a note of the reading's bar stand off the staff with
+    another number of ledger lines than the detector shows?  Per note with a
+    pitch off the staff (staff position p > 8 or < 0 in the bar's clef; 0 = bottom
+    line): needed lines (p - 8) // 2 above, -p // 2 below; seen = runs of ledger
+    pixels (class 17) in the rows between the staff edge and the head, beside the
+    head (0.45-1 space left or right of its centre: a line through the head is
+    head pixels).  Measured 16 Dec 2026 on agreed bars: BWV held-out 16 of 1,048
+    flagged, 2 of the 3 wrong (a head just above the staff and one on a ledger
+    line, both read one step high by homr and both readers); Ricordi m. 1/2/12
+    2 of 547 (none wrong left there)."""
+    clef = CLEF.get(bar.get("clef"))
+    if clef is None or not found:
+        return False
+    led = cls == 17
+    for n in bar["notes"]:
+        if n.get("rest") or not n.get("step") or n.get("x") is None:
+            continue
+        p = n["octave"] * 7 + "CDEFGAB".index(n["step"]) - T.CLEF_BOTTOM[clef]
+        if 0 <= p <= 8:
+            continue
+        need = (p - 8) // 2 if p >= 10 else ((-p) // 2 if p <= -2 else 0)
+        x, y = n["x"], n["y"]
+        k = int(np.argmin([abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
+                           else float("inf") for st in found]))
+        c = staff_y(found[k], x)
+        ya, yb = (int(y - 0.3 * sp), int(c - 2.5 * sp)) if p > 8 else \
+            (int(c + 2.5 * sp), int(y + 0.3 * sp))
+        rows = led[max(0, ya):min(cls.shape[0], yb + 1)]
+        lft = rows[:, max(0, int(x - sp)):max(1, int(x - 0.45 * sp))]
+        rgt = rows[:, int(x + 0.45 * sp):int(x + sp) + 1]
+        seen, prev = 0, False
+        if lft.size and rgt.size:
+            for v in (lft.sum(1) >= 3) | (rgt.sum(1) >= 3):
+                seen += bool(v) and not prev
+                prev = bool(v)
+        if seen != need:
+            return True
+    return False
+
+
+def shift_rows(xin, dy):
+    """the strip input moved dy rows down (up for dy < 0); the rows moved in are
+    paper (map channel 0 = paper, every other channel 0)."""
+    import torch
+    out = torch.roll(xin, dy, 1)
+    sl = slice(0, dy) if dy > 0 else slice(dy, None)
+    out[:, sl] = 0
+    out[0, sl] = 1.0
+    return out
+
+
 def staff_y(st, x):
     return float(np.interp(x, st[2], st[3]))
 
@@ -222,6 +276,13 @@ def main():
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--shift-check", type=int, default=0,
+                    help="read every strip again moved N pixels up and down (a staff "
+                         "space is 8); an agreed bar whose notes change is not agreed "
+                         "(why shift; default 0: off)")
+    ap.add_argument("--ledger-check", choices=("on", "off"), default="on",
+                    help="an agreed bar with a note whose ledger lines the detector does "
+                         "not see as its pitch needs is not agreed (why ledger; default on)")
     ap.add_argument("--confirm", default=CONFIRM_MODEL,
                     help="second reader: a bar agrees only when it agrees with homr too "
                          "(default reader v4; 'none': the first reader alone)")
@@ -306,6 +367,7 @@ def main():
         man = json.load(f)
     base = os.path.dirname(os.path.abspath(a.manifest))
     maps_memo = {}                      # image -> class maps, shared by both readers
+    ledger_bad = {}                     # bar id -> a ledger-line mismatch (--ledger-check)
     info = {}
 
     def read_with(model_path, t0):
@@ -375,6 +437,9 @@ def main():
             staff = cls == 1
             sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
             found = D.find_staves(staff, sp)
+            if a.ledger_check == "on":
+                for b in page["bars"]:
+                    ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp)
             # every bar to the found staff nearest to its notes
             placed = defaultdict(list)            # staff index -> bars
             n_placed = 0
@@ -421,9 +486,24 @@ def main():
                 if n_dec != a.threads:
                     torch.set_num_threads(a.threads)
                 own_clef, own_key, rb = staff_bars(r)
+                rbs = []
+                if a.shift_check and model_path == a.model:
+                    # --shift-check: the same strip moved up and down; a bar whose
+                    # notes change is near a decision edge (a head between a line
+                    # and a space, a ledger line seen or not)
+                    if n_dec != a.threads:
+                        torch.set_num_threads(n_dec)
+                    for dy in (a.shift_check, -a.shift_check):
+                        r2 = read_strip(model, shift_rows(xin, dy), "cpu", prefix=prefix)
+                        if lens:
+                            repair_fill(model, r2, lens)
+                        rbs.append(staff_bars(r2)[2])
+                    if n_dec != a.threads:
+                        torch.set_num_threads(a.threads)
+                    t0 = tick("shift", t0)
                 staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
-                               "mine": mine, "lens": lens, "page": len(pages)})
+                               "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages)})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
                      "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
@@ -477,8 +557,15 @@ def main():
                 same = sum(1 for tk, i in zip(template, idx)
                            if i is not None and tk != ("R",) and keys[i] == tk)
                 if best is None or same > best[0]:
-                    best = (same, keys, idx)
-            _same, rkeys, idx = best
+                    best = (same, keys, idx, shift)
+            _same, rkeys, idx, oct_shift = best
+            moved = []                     # per shifted reading: its keys, or None
+            for rb2 in st["rbs"]:
+                if len(rb2) != len(rb):
+                    moved.append(None)     # another bar count: every bar unstable
+                else:
+                    mm2, _t2 = T.to_voices([x[0] for x in rb2], clef, key)
+                    moved.append([reader_keys(m, oct_shift) for m in mm2])
             for n, tk, i in zip(numbers, template, idx):
                 if n not in mine or i is None:
                     continue
@@ -487,6 +574,9 @@ def main():
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
+                if st["rbs"]:
+                    result[mine[n]["id"]]["shift_ok"] = all(
+                        mv is not None and mv[i] == rkeys[i] for mv in moved)
                 pages[st["page"]]["bars_aligned"] += 1
         out = {"version": 1, "model": os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
@@ -501,6 +591,16 @@ def main():
         # the second reader confirms the agreement (reader_confirm.py)
         second, t0 = read_with(a.confirm, t0)
         out = confirm(out, second)
+    if a.ledger_check == "on":
+        for k, b in out["bars"].items():
+            if b["agrees"] and ledger_bad.get(k):
+                out["bars"][k] = dict(b, agrees=False, why="ledger")
+        out["ledger_check"] = True
+    if a.shift_check:
+        for k, b in out["bars"].items():
+            if b["agrees"] and b.get("shift_ok") is False:
+                out["bars"][k] = dict(b, agrees=False, why="shift")
+        out["shift_check"] = a.shift_check
     tick("staves", t0)
     # the time per phase, on stderr only (the output stays byte-identical)
     print("reader_job time: " + ", ".join(
