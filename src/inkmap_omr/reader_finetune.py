@@ -318,6 +318,10 @@ def main():
                     help="synthetic set(s) whose labels record the marks: DIR or "
                          "DIR,DIR,... (pooled)")
     ap.add_argument("--synth2-n", type=int, default=0)
+    ap.add_argument("--real-ledger", type=float, default=0.0,
+                    help="share of the real picks drawn from the real staves with "
+                         "3+ notes beyond the first ledger line (reader round M8; 0: "
+                         "as before)")
     ap.add_argument("--synth2-flags", action="store_true",
                     help="--synth2 labels record the flags of vocabulary v6 "
                     "(reader_data gen --flags); else they are left out of "
@@ -402,6 +406,19 @@ def main():
             sets.append((items, wt))
     if len(stat) == 1:              # one set: the old meta format
         stat = next(iter(stat.values()))
+    # --real-ledger: the real staves with 3+ notes beyond the first ledger line
+    # (position >= 11 or <= -3; 0 = bottom line, 8 = top line), as (set, index):
+    # 1,554 of the 14,093 staves of the M7 mix (half of all staves have some note
+    # on a first ledger line, so that would oversample little)
+    ledger = []
+    if a.real_ledger > 0:
+        far = {T.TOK[t] for t in T.VOCAB if t.startswith("p") and
+               t[1:].lstrip("-").isdigit() and (int(t[1:]) >= 11 or int(t[1:]) <= -3)}
+        ledger = [(si, k) for si, (items, _wt) in enumerate(sets)
+                  for k, (_r, ids, _w) in enumerate(items)
+                  if sum(1 for i in ids if i in far) >= 3]
+        say(f"real staves with ledger-line notes: {len(ledger)} of "
+            f"{sum(len(i) for i, _w in sets)}; share {a.real_ledger} of the real picks")
     reals = [it for items, _wt in sets for it in items]
     synth = [it for it in TR.load_index(a.synth, a.max_tok, workers=4)
              if it[2] % 20 != 0]
@@ -468,6 +485,9 @@ def main():
             prng = random.Random(f"{a.seed}/pick/{step}")
             picks = []
             for _ in range(a.real_n if reals else 0):
+                if ledger and prng.random() < a.real_ledger:
+                    picks.append(ledger[prng.randrange(len(ledger))])
+                    continue
                 si = 0
                 if len(sets) > 1:
                     x_, acc = prng.random() * wsum, 0.0
@@ -502,22 +522,26 @@ def main():
             batch = []
         rng = random.Random(f"{a.seed}/s/{step}")
         for _ in range(a.real_n if reals and pool is None else 0):
-            si = 0
-            if len(sets) > 1:
-                x_, acc = rng.random() * wsum, 0.0
-                for si, (_i, wt) in enumerate(sets):
-                    acc += wt
-                    if x_ < acc:
-                        break
-            items = sets[si][0]
-            order, pos = orders[si]
-            if pos >= len(order):
-                order = list(range(len(items)))
-                random.Random(f"{a.seed}/e/{step}" if si == 0 else
-                              f"{a.seed}/e{si}/{step}").shuffle(order)
-                pos = 0
-            r, ids, w = items[order[pos]]
-            orders[si] = [order, pos + 1]
+            if ledger and rng.random() < a.real_ledger:
+                si, k = ledger[rng.randrange(len(ledger))]
+                r, ids, w = sets[si][0][k]
+            else:
+                si = 0
+                if len(sets) > 1:
+                    x_, acc = rng.random() * wsum, 0.0
+                    for si, (_i, wt) in enumerate(sets):
+                        acc += wt
+                        if x_ < acc:
+                            break
+                items = sets[si][0]
+                order, pos = orders[si]
+                if pos >= len(order):
+                    order = list(range(len(items)))
+                    random.Random(f"{a.seed}/e/{step}" if si == 0 else
+                                  f"{a.seed}/e{si}/{step}").shuffle(order)
+                    pos = 0
+                r, ids, w = items[order[pos]]
+                orders[si] = [order, pos + 1]
             z = np.load(strip_file(r))
             maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng,
                                  False)
