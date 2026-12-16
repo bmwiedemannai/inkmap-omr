@@ -31,6 +31,7 @@ COMMANDS = {
     "reader-finetune": ("reader_finetune", "fine-tune the reader on real bars"),
     "reader-eval": ("reader_eval", "score the reader (synthetic, real, timing, job)"),
     "reader-real": ("reader_real", "real-scan labels from a project's checked text"),
+    "reader-confirm": ("reader_confirm", "a second reader confirms the agreement with homr"),
     "reader-jobreal": ("reader_jobreal", "real-scan labels from a job's readings"),
     "reader-n9": ("reader_n9", "real-scan labels from the N9 print registration"),
     "reader-real-report": ("reader_real_report", "summary of real-label files"),

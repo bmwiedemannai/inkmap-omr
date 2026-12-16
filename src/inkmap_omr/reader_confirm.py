@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""A second reader confirms the first one's agreement with homr (16 Dec 2026).
+
+The reading and confidence stay the first reader's; a bar counts as agreed only
+when the second reader, run on the same manifest and maps, agrees with homr as
+well.  Errors the first reader shares with homr (one note or a rhythm slip
+both make, a bar read a clef off) are caught where the second reader, trained
+differently, does not make them too.
+
+Measured (m7s0 first, reader v4 second, detector v9gen2):
+  BWV 248 held-out (bga + sibley, m. 1/5/12/23): wrong among agreed
+    m7 9/1113, v4 5/1086, confirmed 3/1064
+  Vivaldi Gloria, Ricordi m. 1/2/12 (checked text, not used to make the
+    rule): m7 5/595, v4 3/571, confirmed 2/553
+  Both sets: 0.82 / 0.48 / 0.31 % wrong among agreed; the price is more
+    review: homr-right bars marked m7 97, v4 137, confirmed 179 (of 1,791)
+Every bar carries "confirm": the second reader's agrees (None where it has no
+reading of the bar: then the bar is not agreed, reason "confirm_missing").
+Deterministic: a pure function of the two files.
+
+Usage: reader_confirm.py FIRST.json SECOND.json --out OUT.json
+"""
+import argparse
+import json
+import os
+
+
+def confirm(first, second):
+    """first, second: reader_job outputs -> the first with confirmed agrees."""
+    sb = second["bars"]
+    bars = {}
+    for k, b in first["bars"].items():
+        s = sb.get(k)
+        c = None if s is None else bool(s["agrees"])
+        nb = dict(b, confirm=c)
+        if b["agrees"] and not c:
+            nb["agrees"] = False
+            nb["why"] = "confirm_missing" if c is None else "confirm_differs"
+        bars[k] = nb
+    out = dict(first, bars=dict(sorted(bars.items())))
+    out["confirm_model"] = second.get("model")
+    out["confirm_model_sha256"] = second.get("model_sha256")
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("first")
+    ap.add_argument("second")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    with open(a.first, encoding="utf-8") as f:
+        first = json.load(f)
+    with open(a.second, encoding="utf-8") as f:
+        second = json.load(f)
+    out = confirm(first, second)
+    tmp = a.out + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1, sort_keys=True)
+    os.replace(tmp, a.out)
+
+
+if __name__ == "__main__":
+    main()
