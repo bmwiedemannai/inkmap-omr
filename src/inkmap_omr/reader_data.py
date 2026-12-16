@@ -724,6 +724,55 @@ def add_runs(ev, clef, rng):
                     % " ".join('"%s"' % x for x in fig))
 
 
+def add_rep_runs(ev, key, rng):
+    """--rep-runs: repeated-note runs or 32nd figures (reader round M8), the
+    two kinds of bar reader M7 reads worst on the NBA held-out pages (runs of
+    4+ equal notes 49.7 % right, bars with 32nds 88.2 %, other bars 98.2 %).
+    rep: quarters and eighths split into sixteenths (or a quarter into two
+    eighths) of the same pitch, and stretches of 4-8 notes set to one pitch;
+    b32: undotted eighths into four, quarters into eight stepwise 32nds.
+    Bar lengths are kept; ties stay on the last note of a split."""
+    kalt = T.key_alter(key)
+    mode = rng.choice(["rep", "rep", "b32"])
+
+    def note(e, d, v, tie):
+        return {"kind": "note", "d": d, "alter": kalt[T.LETTERS[d % 7]]
+                if d != e["d"] else e["alter"], "value": v, "dots": 0,
+                "tup": 0, "tie": tie}
+    out = []
+    p = rng.choice([0.3, 0.6, 0.9])
+    for e in ev:
+        ok = e["kind"] == "note" and not e.get("tup") and not e.get("dots") \
+            and "chord" not in e and rng.random() < p
+        if ok and mode == "rep" and e["value"] in (4, 8):
+            n, v = (4, 16) if e["value"] == 4 and rng.random() < 0.75 else \
+                ((2, 8) if e["value"] == 4 else (2, 16))
+            out += [note(e, e["d"], v, e["tie"] and i == n - 1) for i in range(n)]
+        elif ok and mode == "b32" and e["value"] in (4, 8):
+            n = 8 if e["value"] == 4 else 4
+            up = rng.choice([-1, 1])
+            shape = rng.choice(["scale", "turn"])
+            ds = [e["d"] + (up * i if shape == "scale" else [0, 1, 0, -1][i % 4] * up)
+                  for i in range(n)]
+            out += [note(e, d, 32, e["tie"] and i == n - 1) for i, d in enumerate(ds)]
+        else:
+            out.append(e)
+    if mode == "rep":
+        # stretches of equal pitch (as the NBA's repeated sixteenths)
+        i = 0
+        while i < len(out):
+            if out[i]["kind"] == "note" and not out[i].get("tup") and rng.random() < 0.6:
+                want, j = rng.randint(4, 8), i + 1
+                while j < len(out) and j - i < want and out[j]["kind"] == "note" \
+                        and not out[j].get("tup") and "chord" not in out[j]:
+                    out[j]["d"], out[j]["alter"] = out[i]["d"], out[i]["alter"]
+                    j += 1
+                i = j
+            else:
+                i += 1
+    ev[:] = out
+
+
 def ly_music(ev, bar_q):
     out = []
     i = 0
@@ -1249,6 +1298,10 @@ MARKS_DYN = False
 # ~8,000 bars, ~400 clef changes after a staff's start (bassoon, trombone,
 # horn, cello), Peters 41 inside a system.  0: no random draw, pages as before.
 FLAGS_SHARE = 0.0
+# --rep-runs S (16 Dec 2026, reader round M8): this share of the one-voice
+# staves gets repeated-note runs or 32nd figures (add_rep_runs).  0: no extra
+# random draw, pages and labels as before.
+REP_SHARE = 0.0
 FLAG_KINDS = ["clef", "key", "mr", "rep", "tup"]
 FLAG_W = [3, 2, 3, 2, 2]
 # (no treble <-> bass: 12 steps apart, positions would leave the token range)
@@ -1318,6 +1371,8 @@ def build_staff(rng, k, size):
         nb += 1
     if nb == 0:
         return None
+    if REP_SHARE and rng.random() < REP_SHARE:
+        add_rep_runs(ev, key, rng)
     if FLAGS_SHARE and rng.random() < FLAGS_SHARE:
         nb += add_flag_features(ev, clef, key, time, rng)
     fix_ties(ev)
@@ -1849,9 +1904,10 @@ def degrade_page(gray, var, rng):
 
 def cmd_gen(a):
     global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
-    global MARKS_DYN, FLAGS_SHARE
+    global MARKS_DYN, FLAGS_SHARE, REP_SHARE
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
     FLAGS_SHARE = a.flags
+    REP_SHARE = a.rep_runs
     MARKS_DYN = a.marks_dyn
     MARKS = a.marks or a.marks_runs or a.marks_dyn
     MARKS_RUNS = a.marks_runs or a.marks_dyn
@@ -1996,6 +2052,9 @@ def main():
     ap.add_argument("--marks-dyn", action="store_true",
                     help="gen: --marks-runs with more dynamics, half sf / fz, "
                     "also as typeset italic letters (reader round M5)")
+    ap.add_argument("--rep-runs", type=float, default=0.0,
+                    help="gen: share of one-voice staves with repeated-note "
+                    "runs or 32nd figures (reader round M8)")
     ap.add_argument("--flags", type=float, default=0.0,
                     help="gen: share of one-voice staves with a flagged "
                     "feature (clef / key change, multi-bar rest, repeat, "
