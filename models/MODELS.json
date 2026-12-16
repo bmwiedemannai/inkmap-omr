@@ -62,8 +62,8 @@
    "in_git": false,
    "bytes": 62815651,
    "sha256": "36bde2a7b217202f4a5e28263206f595d444e6463c954cd7ee88aa6f5c2d2991",
-   "what": "Map reader M7 (15.7 M parameters, vocabulary v6: notes plus articulations, fermatas, dynamics and '?' flags for clef/key changes, multi-bar rests, repeats and unusual tuplets), reads the maps of unet_det_N_v9gen2. Default of read, confirmed by reader v4 (reader_job --confirm). Not in git (62.8 MB); no download url yet.",
-   "url": "",
+   "what": "Map reader M7 (15.7 M parameters, vocabulary v6: notes plus articulations, fermatas, dynamics and '?' flags for clef/key changes, multi-bar rests, repeats and unusual tuplets), reads the maps of unet_det_N_v9gen2. Default of read, confirmed by reader v4 (reader_job --confirm). Not in git (62.8 MB): download it from url and put it at this path.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m7/reader.pt",
    "trained_on": "Reader v4 fine-tuned in eight rounds (round A, marks rounds M1-M7, 2,000-4,000 steps each) on real and synthetic staves. Real staves: Bach, Weihnachtsoratorium BWV 248, from scans of several printed editions (Neue Bach-Ausgabe, Bach-Gesellschaft and others; labels from a hand-checked text, marks from the Neue Bach-Ausgabe), held-out movements 1, 5, 12, 23 left out; Haydn, Die Schoepfung, from scans of the Peters full score (IMSLP 834036) and the Breitkopf & Haertel score, labels from a cross-edition text and their marks; Vivaldi, Gloria RV 589, and Mozart, Requiem, as reader v4. Synthetic staves: LilyPond renders with marks, dynamics, clef/key changes, multi-bar rests, repeats and tuplets, cut before their final barline and with show-through. The checkpoint holds the weights and the fine-tuning statistics, no image."
   },
   {

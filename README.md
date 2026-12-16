@@ -107,13 +107,15 @@ on.
 | `synth/e11c/model_m7/reader.pt` | map reader M7 (15.7 M parameters; notes, marks, dynamics, flags), the default of `read` | reader v4 fine-tuned further on real and synthetic staves, see below |
 | `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters); confirms M7 in `read`, default of `survey` and `adapt` | renders, then fine-tuned on real staves, see below |
 
-The reader weights (62.8 MB) are not in git; download them:
+The reader weights (62.8 MB each) are not in git; download them (`read` needs both):
 
 ```sh
-mkdir -p models/synth/e11c/model_v4
+mkdir -p models/synth/e11c/model_v4 models/synth/e11c/model_m7
 curl -L -o models/synth/e11c/model_v4/reader.pt \
     https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/reader.pt
-sha256sum models/synth/e11c/model_v4/reader.pt    # compare with models/MODELS.json
+curl -L -o models/synth/e11c/model_m7/reader.pt \
+    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m7/reader.pt
+sha256sum models/synth/e11c/model_*/reader.pt     # compare with models/MODELS.json
 ```
 
 Reader v4 was fine-tuned on staves cut from real page images: 18,607 bars of Bach's
@@ -129,8 +131,7 @@ Schöpfung and on LilyPond renders with marks, dynamics and flags; it reads more
 right than v4 but agrees with homr on more of homr's errors, so `read` accepts a bar
 only when v4 agrees too (`--confirm`, default v4; `--confirm none` for M7 alone).
 Wrong among agreed bars on held-out BWV 248 and Vivaldi Gloria pages: M7 alone
-0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 %. M7 has no download yet: `read`
-needs both files, or `--model` with v4 and `--confirm none` for the old behaviour.
+0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 %.
 
 Checkpoints (`.pt`) are Python pickles: load only files you trust. The ONNX exports
 give the same class maps bit for bit.
