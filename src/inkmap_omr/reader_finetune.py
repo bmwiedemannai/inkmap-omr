@@ -315,7 +315,8 @@ def main():
     ap.add_argument("--real", required=True)
     ap.add_argument("--synth", required=True)
     ap.add_argument("--synth2", default=None,
-                    help="synthetic set whose labels record the marks")
+                    help="synthetic set(s) whose labels record the marks: DIR or "
+                         "DIR,DIR,... (pooled)")
     ap.add_argument("--synth2-n", type=int, default=0)
     ap.add_argument("--synth2-flags", action="store_true",
                     help="--synth2 labels record the flags of vocabulary v6 "
@@ -409,7 +410,9 @@ def main():
     synth = synth[:a.synth_pool]
     synth2 = []
     if a.synth2:
-        synth2 = [it for it in TR.load_index(a.synth2, a.max_tok, workers=4)
+        # DIR[,DIR...]: several sets pooled in the order given (one DIR: as before)
+        synth2 = [it for d in a.synth2.split(",") if d
+                  for it in TR.load_index(d, a.max_tok, workers=4)
                   if it[2] % 20 != 0]
         say(f"marks synthetic set {a.synth2}: {len(synth2)} strips, "
             f"{a.synth2_n} per batch")

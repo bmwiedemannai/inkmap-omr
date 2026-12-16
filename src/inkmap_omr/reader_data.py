@@ -773,6 +773,42 @@ def add_rep_runs(ev, key, rng):
     ev[:] = out
 
 
+def add_ledger_runs(ev, clef, key, rng):
+    """--ledger-runs: stretches of 2-8 notes moved onto and between up to three
+    ledger lines above or below the staff (staff positions 9-15 / -7..-1; 0 is
+    the bottom line).  Reader M7's misreads that homr shared were notes there:
+    a head just above the top line without a ledger line read one step higher,
+    a head on top of one ledger line read one step higher (BWV 248 Sibley,
+    16 Dec 2026).  Rhythm and bar lengths are kept; pitches follow the key."""
+    bottom = T.CLEF_BOTTOM.get(clef)
+    if bottom is None:
+        return
+    kalt = T.key_alter(key)
+    side = rng.choice(["up", "down", "both"])
+    p = rng.choice([0.15, 0.3, 0.5])
+    i = 0
+    while i < len(ev):
+        e = ev[i]
+        if e["kind"] != "note" or e.get("tup") or rng.random() >= p:
+            i += 1
+            continue
+        up = side == "up" or (side == "both" and rng.random() < 0.5)
+        lo, hi = (9, 15) if up else (-7, -1)
+        pos = rng.randint(lo, hi)
+        want, j = rng.randint(2, 8), i
+        while j < len(ev) and want:
+            f = ev[j]
+            if f["kind"] == "note" and not f.get("tup"):
+                f["d"] = bottom + pos
+                f["alter"] = kalt[T.LETTERS[f["d"] % 7]]
+                want -= 1
+                pos = max(lo, min(hi, pos + rng.choice([-2, -1, -1, 0, 1, 1, 2])))
+            elif f["kind"] != "bar" and f["kind"] != "rest":
+                break
+            j += 1
+        i = j + 1
+
+
 def ly_music(ev, bar_q):
     out = []
     i = 0
@@ -1302,6 +1338,10 @@ FLAGS_SHARE = 0.0
 # staves gets repeated-note runs or 32nd figures (add_rep_runs).  0: no extra
 # random draw, pages and labels as before.
 REP_SHARE = 0.0
+# --ledger-runs S (16 Dec 2026, reader round M8): this share of the one-voice
+# staves gets note stretches on up to three ledger lines (add_ledger_runs).
+# 0: no extra random draw, pages and labels as before.
+LEDGER_SHARE = 0.0
 FLAG_KINDS = ["clef", "key", "mr", "rep", "tup"]
 FLAG_W = [3, 2, 3, 2, 2]
 # (no treble <-> bass: 12 steps apart, positions would leave the token range)
@@ -1373,6 +1413,8 @@ def build_staff(rng, k, size):
         return None
     if REP_SHARE and rng.random() < REP_SHARE:
         add_rep_runs(ev, key, rng)
+    if LEDGER_SHARE and rng.random() < LEDGER_SHARE:
+        add_ledger_runs(ev, clef, key, rng)
     if FLAGS_SHARE and rng.random() < FLAGS_SHARE:
         nb += add_flag_features(ev, clef, key, time, rng)
     fix_ties(ev)
@@ -1904,10 +1946,11 @@ def degrade_page(gray, var, rng):
 
 def cmd_gen(a):
     global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
-    global MARKS_DYN, FLAGS_SHARE, REP_SHARE
+    global MARKS_DYN, FLAGS_SHARE, REP_SHARE, LEDGER_SHARE
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
     FLAGS_SHARE = a.flags
     REP_SHARE = a.rep_runs
+    LEDGER_SHARE = a.ledger_runs
     MARKS_DYN = a.marks_dyn
     MARKS = a.marks or a.marks_runs or a.marks_dyn
     MARKS_RUNS = a.marks_runs or a.marks_dyn
@@ -2052,6 +2095,9 @@ def main():
     ap.add_argument("--marks-dyn", action="store_true",
                     help="gen: --marks-runs with more dynamics, half sf / fz, "
                     "also as typeset italic letters (reader round M5)")
+    ap.add_argument("--ledger-runs", type=float, default=0.0,
+                    help="gen: share of one-voice staves with notes on up to "
+                    "three ledger lines above or below (reader round M8)")
     ap.add_argument("--rep-runs", type=float, default=0.0,
                     help="gen: share of one-voice staves with repeated-note "
                     "runs or 32nd figures (reader round M8)")
