@@ -35,6 +35,11 @@ items on the Peters / Breitkopf Haydn held-out strips):
               within 2 spaces of a word; thin dashes more than 3.5 spaces
               from the centre (hyphens); script touching a dynamic (fz)
   tuplets     one small dynamic or script group per tuplet of the reading
+  at a note   script counts only with note ink (head, stem, beam, flag)
+              within 1 space beside and 1.5 above/below it, outside the
+              staff only on the staff's side (dots over the notes of the
+              staff below are that staff's); script wider than 2.4 spaces
+              is a line piece (hairpin, slur)
 v0 (16 Dec 2026, m5s0 readings): bars with a sign without token flagged
 19 of 24 (fp 13/17, grace 4/4, tremolo 2/2, turn 0/1); bars where the
 reading misses a labelled mark 111 of 159; bars whose marks the label
@@ -42,6 +47,14 @@ knows and the reading has, flagged: Peters 23 %, Breitkopf 9 %; NBA (marks
 not known per bar) 4 % of all bars.  An eye check of flagged scripts found
 about a quarter real (staccatos, fermatas, tremolo slashes the reading
 lacks), the rest lyrics, word pieces and hairpin fragments.
+v10 (16 Dec 2026, rule "at a note", m7s0 readings; v8 rules on the same
+readings in brackets): plain bars flagged Peters 12.8 % (23.2), Breitkopf
+6.9 % (9.5), NBA 2.5 % (4.0) of all bars; script items in plain Peters bars
+175 (599); targets 20/24 (21/24: the lost one, a grace bar, was a speck in
+the staff, not the grace note); missed-mark bars 70/123 (82/123).  An eye
+check of 24 remaining plain Peters scripts: about a third staccato dots at
+this staff's notes that the label lacks (the label is not the truth for
+staccatos), the rest clef, slur and letter pieces.
 Every item carries kind, why, box (strip pixels) and area in space units.
 Deterministic: fixed thresholds, no randomness, sorted output.
 
@@ -73,6 +86,9 @@ PAPER_SURE = 200           # paper probability >= 0.78 on ink: unclassified
 DYN_W = {"p": 1.3, "f": 1.3, "pp": 2.4, "ff": 2.4, "mf": 2.4, "mp": 2.4,
          "fz": 2.1, "sf": 2.1}
 WIDER = 1.0                # spaces beyond the token's width: dynamic_wider
+NOTE_INK = (2, 3, 13, 14, 16)   # notehead, stem, beam, flag, hollow head
+ATTACH_X, ATTACH_Y = 1.0, 1.5   # script within this of note ink (spaces)
+SCRIPT_W = 2.4             # wider script ink is a line piece
 
 
 def components(mask, sp, gap):
@@ -211,6 +227,27 @@ def ink_items(maps, grey):
             abs(cy - h / 2) > 3.5 * sp
     items = [it for it in items if it["kind"] != "script" or
              not (in_text(it["box"], dyns, 0.5) or hyphen(it))]
+    # an articulation sits at its note: note ink (head, stem, beam, flag)
+    # within ATTACH_X spaces beside and ATTACH_Y above/below the item.
+    # Script ink away from every note is lyric punctuation or word pieces
+    # the detector leaves out of text; wider than SCRIPT_W it is a line
+    # piece (hairpin, slur), not a sign
+    note = np.isin(cls, NOTE_INK) & sure
+
+    def attached(b):
+        # outside the staff only towards it: the dots over the notes of the
+        # staff below (or under those of the staff above) are that staff's
+        x0, y0, x1, y1 = b
+        lo, hi = y0 - ATTACH_Y * sp, y1 + ATTACH_Y * sp
+        if (y0 + y1) / 2 > h / 2 + 2 * sp:
+            hi = y1
+        elif (y0 + y1) / 2 < h / 2 - 2 * sp:
+            lo = y0
+        return bool(note[max(0, int(lo)):int(hi) + 1,
+                         max(0, int(x0 - ATTACH_X * sp)):
+                         int(x1 + ATTACH_X * sp) + 1].any())
+    items = [it for it in items if it["kind"] != "script" or
+             (it["w"] <= SCRIPT_W and attached(it["box"]))]
     return items, bar_edges(cls, sp), sp
 
 
