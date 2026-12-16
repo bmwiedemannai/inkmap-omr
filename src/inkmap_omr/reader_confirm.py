@@ -20,6 +20,11 @@ where it has one "confirm_fill_ok", its own fill check.  The risk model takes
 its signs from these two (omr-service risk.load_reader "risk"): the confirmed
 word as the sign left more wrong bars unmarked (Ricordi 13 vs 6 at the shipped
 threshold, log of 16 Dec 2026).
+A bar the first reader agrees on but whose own reading does not fill the metre
+is not agreed either (reason "fill_bad"): on the held-out sets 6 Ricordi bars,
+2 of them wrong (a missed augmentation dot, a breve read as a whole note, which
+homr and both readers shared), and 16 BWV bars, none wrong (spot check of 16 Dec
+2026).
 Deterministic: a pure function of the two files.
 
 Usage: reader_confirm.py FIRST.json SECOND.json --out OUT.json
@@ -42,6 +47,11 @@ def confirm(first, second):
         if b["agrees"] and not c:
             nb["agrees"] = False
             nb["why"] = "confirm_missing" if c is None else "confirm_differs"
+        elif b["agrees"] and b.get("fill_ok") is False:
+            # the readers agree with homr on a bar that does not fill the metre: a
+            # length all three got wrong (a missed dot, a breve as a whole note)
+            nb["agrees"] = False
+            nb["why"] = "fill_bad"
         bars[k] = nb
     out = dict(first, bars=dict(sorted(bars.items())))
     out["confirm_model"] = second.get("model")
