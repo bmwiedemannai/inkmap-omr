@@ -32,7 +32,10 @@ mark tokens in the model the loss is exactly the old one.
 Flags (vocabulary v6, 15 Dec 2026: ?clef ?key ?mr ?rep ?tup, "cannot read
 this"): taught only by --synth2 with --synth2-flags (reader_data gen
 --flags); every other row (real rows without "flags", the first synthetic
-set) leaves the flag tokens out of the softmax.
+set) leaves the flag tokens out of the softmax.  --synth2-flagged F draws a
+share F of the --synth2 strips from those with a flag, --flag-weight W
+weights the flag targets W in the loss (round M6, 16 Dec 2026: M5 learned
+the flags barely at 2 strips per batch, 30 % of the pages flagged).
 
 Usage:
   reader_finetune.py --init reader.pt --real DIR --synth DIR --out DIR
@@ -180,10 +183,12 @@ def _build(job):
         maps, grey = augment(z[f"m{r['j']}"], z[f"g{r['j']}"], rng, False)
         out.append((maps, grey, ids, w, 1, agn_of(r)))
     while synth2 and len(out) < a.real_n + a.synth2_n:
-        path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
+        path, j, _page, _src, ids, _w = pick_synth2(a, synth2,
+                                                    _W.get("flagged"), rng)
         z = np.load(path)
         maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
-        out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0,
+        out.append((maps, grey, ids, synth2_weights(a, ids,
+                                                    _W.get("flag_ids")), 0,
                     0 if a.synth2_flags else 2))
     while len(out) < a.real_n + a.synth_n + (a.synth2_n if synth2 else 0):
         path, j, _page, _src, ids, _w = synth[rng.randrange(len(synth))]
@@ -227,6 +232,24 @@ def agn_of(r):
     return (0 if r.get("marks") else 1) | (0 if r.get("flags") else 2)
 
 
+def pick_synth2(a, synth2, flagged, rng):
+    """one --synth2 strip; with --synth2-flagged F a share F of the picks
+    comes from the strips whose label has a flag (no extra draw at F 0, so
+    runs without it are unchanged)."""
+    if a.synth2_flagged > 0 and flagged and rng.random() < a.synth2_flagged:
+        return flagged[rng.randrange(len(flagged))]
+    return synth2[rng.randrange(len(synth2))]
+
+
+def synth2_weights(a, ids, flag_ids):
+    """per-target loss weights of a --synth2 strip: --flag-weight on the
+    flag tokens, 1 elsewhere."""
+    if a.flag_weight == 1.0 or not flag_ids:
+        return [1.0] * (len(ids) - 1)
+    fs = set(flag_ids)
+    return [a.flag_weight if t in fs else 1.0 for t in ids[1:]]
+
+
 def masked_ce(lo, tgt, agn, mark_ids, flag_ids=(), eps=0.05):
     """cross entropy with label smoothing eps; rows with agn bit 1: the mark
     tokens, bit 2: the flag tokens are left out of the softmax (and out of
@@ -264,6 +287,11 @@ def main():
                     help="--synth2 labels record the flags of vocabulary v6 "
                     "(reader_data gen --flags); else they are left out of "
                     "the softmax for it, as for every other set")
+    ap.add_argument("--synth2-flagged", type=float, default=0.0,
+                    help="share of the --synth2 picks drawn from its strips "
+                    "with a flag (oversampling; 0 = uniform)")
+    ap.add_argument("--flag-weight", type=float, default=1.0,
+                    help="loss weight of the flag tokens in --synth2 strips")
     ap.add_argument("--grow-vocab", action="store_true",
                     help="give the reader the current vocabulary's tokens")
     ap.add_argument("--out", required=True)
@@ -345,6 +373,11 @@ def main():
                   if it[2] % 20 != 0]
         say(f"marks synthetic set {a.synth2}: {len(synth2)} strips, "
             f"{a.synth2_n} per batch")
+    fset = set(flag_ids)
+    flagged = [it for it in synth2 if fset.intersection(it[4])]
+    if a.synth2_flagged > 0:
+        say(f"  {len(flagged)} strips with a flag, {a.synth2_flagged:.0%} of "
+            f"the picks; flag weight {a.flag_weight}")
     say(f"synthetic pool {len(synth)}; batch {a.real_n} real + "
         f"{a.synth_n} synthetic; {a.steps} steps; lr {a.lr}; gold {a.gold}; "
         f"src {a.src}; threads {a.threads}")
@@ -383,7 +416,8 @@ def main():
         import collections
         import copy
         import multiprocessing as mp
-        _W.update(a=a, sets=sets, synth=synth, synth2=synth2)
+        _W.update(a=a, sets=sets, synth=synth, synth2=synth2,
+                  flagged=flagged, flag_ids=flag_ids)
         pool = mp.get_context("fork").Pool(a.workers)
         snaps = {}
 
@@ -448,11 +482,12 @@ def main():
                           agn_of(r)))
         while pool is None and synth2 and \
                 len(batch) < a.real_n + a.synth2_n:
-            path, j, _page, _src, ids, _w = synth2[rng.randrange(len(synth2))]
+            path, j, _page, _src, ids, _w = pick_synth2(a, synth2, flagged,
+                                                        rng)
             z = np.load(path)
             maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
             batch.append((strip_input(maps, grey, mode), ids,
-                          [1.0] * (len(ids) - 1), 0,
+                          synth2_weights(a, ids, flag_ids), 0,
                           0 if a.synth2_flags else 2))
         while pool is None and len(batch) < a.real_n + a.synth_n + \
                 (a.synth2_n if synth2 else 0):
