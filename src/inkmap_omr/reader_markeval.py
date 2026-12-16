@@ -164,6 +164,10 @@ def main():
     ap.add_argument("--merge", nargs="*")
     ap.add_argument("--staves", default=None)
     ap.add_argument("--pair", nargs="*")
+    ap.add_argument("--no-flags", action="store_true",
+                    help="decode with the flag tokens of vocabulary v6 "
+                    "switched off (output bias -1e9): the notes and marks "
+                    "a flag-trained reader reads without its flags")
     a = ap.parse_args()
     if a.pair:
         return pair(a)
@@ -182,6 +186,10 @@ def main():
     torch.set_grad_enabled(False)
     model, ck = load(a.model, "cpu")
     mode_in = ck.get("input", "maps")
+    if a.no_flags:
+        fid = [T.TOK[t] for t in T.FLAG_TOKENS
+               if T.TOK[t] < model.out.bias.shape[0]]
+        model.out.bias[fid] = -1e9
     movements = json.load(open(a.movements)) if a.movements else {}
     k, n = (int(x) for x in a.shard.split("/"))
     rows = load_rows(a.labels)
