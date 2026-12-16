@@ -187,6 +187,7 @@ def _build(job):
                                                     _W.get("flagged"), rng)
         z = np.load(path)
         maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
+        maps, grey = synth_look(maps, grey, rng, a)
         out.append((maps, grey, ids, synth2_weights(a, ids,
                                                     _W.get("flag_ids")), 0,
                     0 if a.synth2_flags else 2))
@@ -194,6 +195,7 @@ def _build(job):
         path, j, _page, _src, ids, _w = synth[rng.randrange(len(synth))]
         z = np.load(path)
         maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
+        maps, grey = synth_look(maps, grey, rng, a)
         out.append((maps, grey, ids, [1.0] * (len(ids) - 1), 0, 3))
     return step, out
 
@@ -230,6 +232,38 @@ def agn_of(r):
     set), bit 2 the flags of vocabulary v6 (no "flags" set: the texts do not
     record repeats, clef changes ... per bar)."""
     return (0 if r.get("marks") else 1) | (0 if r.get("flags") else 2)
+
+
+def synth_look(maps, grey, rng, a):
+    """--synth-cut P: with probability P a synthetic strip loses its final
+    barline (cut just before it; the label keeps its last "|"): real strips
+    end at the cut edge of the staff, synthetic ones at a final barline, and
+    M6 invented a bar after the last one on 36 NBA/NBA2 staves.
+    --synth-ghost P: with probability P a faint mirrored copy of the strip's
+    own maps is blended in (show-through of the back page as the detector
+    sees it; NBA2).  Without the options no draw is made."""
+    if a.synth_cut > 0 and rng.random() < a.synth_cut:
+        h, w = maps.shape[1], maps.shape[2]
+        c, half = h // 2, h // 8
+        bl = 26 if maps.shape[0] > 17 else 10
+        col = maps[bl, c - half:c + half].astype(np.float32).mean(0) / 255
+        on = np.flatnonzero(col >= 0.3)
+        if len(on) and on[-1] >= w - 48:
+            x = int(on[-1])
+            while x > 0 and col[x - 1] >= 0.3:
+                x -= 1
+            x -= rng.randint(1, 6)
+            if x >= 64:
+                maps, grey = maps[:, :, :x], grey[:, :x]
+    if a.synth_ghost > 0 and rng.random() < a.synth_ghost:
+        g = maps[:, ::-1, ::-1] if rng.random() < 0.5 else maps[:, :, ::-1]
+        g = np.roll(g, rng.randint(-6, 6), 1).astype(np.float32)
+        al = rng.uniform(0.1, 0.35)
+        m = maps.astype(np.float32)
+        m[1:] = np.maximum(m[1:], al * g[1:])
+        m[0] = np.minimum(m[0], 255 - al * (255 - g[0]))
+        maps = np.clip(m + 0.5, 0, 255).astype(np.uint8)
+    return maps, grey
 
 
 def pick_synth2(a, synth2, flagged, rng):
@@ -292,6 +326,12 @@ def main():
                     "with a flag (oversampling; 0 = uniform)")
     ap.add_argument("--flag-weight", type=float, default=1.0,
                     help="loss weight of the flag tokens in --synth2 strips")
+    ap.add_argument("--synth-cut", type=float, default=0.0,
+                    help="share of the synthetic strips cut before their "
+                    "final barline (real strips end at the cut edge)")
+    ap.add_argument("--synth-ghost", type=float, default=0.0,
+                    help="share of the synthetic strips with a faint "
+                    "mirrored copy of their maps (show-through)")
     ap.add_argument("--grow-vocab", action="store_true",
                     help="give the reader the current vocabulary's tokens")
     ap.add_argument("--out", required=True)
@@ -486,6 +526,7 @@ def main():
                                                         rng)
             z = np.load(path)
             maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
+            maps, grey = synth_look(maps, grey, rng, a)
             batch.append((strip_input(maps, grey, mode), ids,
                           synth2_weights(a, ids, flag_ids), 0,
                           0 if a.synth2_flags else 2))
@@ -494,6 +535,7 @@ def main():
             path, j, _page, _src, ids, _w = synth[rng.randrange(len(synth))]
             z = np.load(path)
             maps, grey = augment(z[f"m{j}"], z[f"g{j}"], rng, True)
+            maps, grey = synth_look(maps, grey, rng, a)
             batch.append((strip_input(maps, grey, mode), ids,
                           [1.0] * (len(ids) - 1), 0, 3))
         b = len(batch)
