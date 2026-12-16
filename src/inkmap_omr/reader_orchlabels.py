@@ -95,6 +95,9 @@ def main():
     orch = json.load(open(a.orchestra))
     movements = json.load(open(a.movements))
     tr = load_truth(a.truth)
+    last_bar = defaultdict(int)          # movement -> its last bar in the truth
+    for (m_, _p, b_) in tr:
+        last_bar[m_] = max(last_bar[m_], b_)
     sig_h = {R.signature(r["fmt"]) for (m, _p, _b), r in tr.items()
              if m in HELDOUT} - {None}
     k, n = (int(x) for x in a.shard.split("/"))
@@ -120,6 +123,12 @@ def main():
         bars = list(range(r["first"], r["last"] + 1))
         tb = [staff_truth(tr, mvt, parts, b) for b in bars]
         targets = [R.fmt_key(f) if f is not None else None for f, _m in tb]
+        # a whole-bar rest in the movement's last bar gets no target: the NBA
+        # adds a fermata there when another staff has one, and writes the rest
+        # by the metre in a shortened last bar (ly_book final_rest); neither is
+        # in the truth (labels audit, 16 Dec 2026)
+        targets = [None if t == ("R",) and b == last_bar[mvt] else t
+                   for t, b in zip(targets, bars)]
         if not any(t is not None for t in targets):
             stat["staves_no_target"] += 1
             continue
@@ -145,7 +154,8 @@ def main():
         for _try in range(5):
             au = R.Auto(clef, key, 0, bar_q, tg,
                         prev_last=edge(r["first"] - 1, True),
-                        next_first=edge(r["last"] + 1, False))
+                        next_first=edge(r["last"] + 1, False),
+                        whole_rest=True)
             res = R.constrained(model, mem, mmask, au, prefix=prefix)
             if res is not None:
                 break

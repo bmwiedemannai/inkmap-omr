@@ -311,7 +311,12 @@ class Auto:
     gives the token ids that may come next, push() takes the chosen one."""
 
     def __init__(self, clef, key, shift, bar_q, bars, prev_last=None,
-                 next_first=None):
+                 next_first=None, whole_rest=False):
+        # whole_rest: a whole-bar rest target ("R") is the whole rest only
+        # ("r d1 |"), not rest pieces that fill the bar (reader_orchlabels: the
+        # NBA prints one whole rest; free pieces let the label model write
+        # r d4. r d32 r d64 ... there, 16 Dec 2026)
+        self.whole_rest = whole_rest
         self.bottom = T.CLEF_BOTTOM[clef]
         self.kalt = T.key_alter(key)
         self.clef, self.key, self.shift = clef, key, shift
@@ -478,6 +483,8 @@ class Auto:
                        if T.quarters(v) <= rem]
             if self.whole_ok and T.TOK["d1"] not in out:
                 out.append(T.TOK["d1"])
+            if self.whole_ok and self.whole_rest:
+                return [T.TOK["d1"]]
             return out
         if s == "rtup":
             return [T.TOK["t3"]]
@@ -492,6 +499,8 @@ class Auto:
                     self._start_set(self.ei + 1)
             if self.whole_ok and self.rv == 1 and T.TOK["|"] not in out:
                 out.append(T.TOK["|"])         # full-bar rest
+            if self.whole_ok and self.whole_rest and self.rv == 1:
+                return [T.TOK["|"]]
             return out
         raise RuntimeError(s)
 
