@@ -15,7 +15,11 @@ Measured (m7s0 first, reader v4 second, detector v9gen2):
   Both sets: 0.82 / 0.48 / 0.31 % wrong among agreed; the price is more
     review: homr-right bars marked m7 97, v4 137, confirmed 179 (of 1,791)
 Every bar carries "confirm": the second reader's agrees (None where it has no
-reading of the bar: then the bar is not agreed, reason "confirm_missing").
+reading of the bar: then the bar is not agreed, reason "confirm_missing"), and
+where it has one "confirm_fill_ok", its own fill check.  The risk model takes
+its signs from these two (omr-service risk.load_reader "risk"): the confirmed
+word as the sign left more wrong bars unmarked (Ricordi 13 vs 6 at the shipped
+threshold, log of 16 Dec 2026).
 Deterministic: a pure function of the two files.
 
 Usage: reader_confirm.py FIRST.json SECOND.json --out OUT.json
@@ -33,6 +37,8 @@ def confirm(first, second):
         s = sb.get(k)
         c = None if s is None else bool(s["agrees"])
         nb = dict(b, confirm=c)
+        if s is not None:
+            nb["confirm_fill_ok"] = s.get("fill_ok")   # the second reader's own fill check
         if b["agrees"] and not c:
             nb["agrees"] = False
             nb["why"] = "confirm_missing" if c is None else "confirm_differs"
