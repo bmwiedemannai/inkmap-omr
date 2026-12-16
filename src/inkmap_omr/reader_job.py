@@ -41,7 +41,11 @@ of a system it cut short); a homr staff none of the found ones matches is
 
 Output (--out): {"version": 1, "model": path, "model_sha256": ...,
  "bars": {manifest bar id: {"agrees": bool, "reading": text,
-                            "fill_ok": bool, "conf": float}},
+                            "fill_ok": bool, "conf": float,
+                            "confirm": bool | None, "why": "confirm_differs" |
+                            "confirm_missing" (only where it unset agrees)}},
+ "confirm_model", "confirm_model_sha256" (the second reader; --confirm none: these
+ three keys are absent and the output is the first reader's alone),
  "pages": [{"image", "staves_found", "staves_used", "bars", "bars_placed",
             "bars_aligned", "staves_layout", "missing": [bbox], "extra": [bbox]}]}
 A bar without an entry has no reader opinion (no staff found near it, a
@@ -67,9 +71,14 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
+from .reader_confirm import confirm  # noqa: E402
 
-# reader v4 (1 Dec 2026): v3 fine-tuned on v9gen2 maps with real BWV, Gloria and Requiem bars
-DEFAULT_MODEL = D.paths.model("synth", "e11c", "model_v4", "reader.pt")
+# reader M7 (16 Dec 2026): v4 -> round A -> marks rounds M1-M7 (vocabulary v6: marks,
+# dynamics, "?" flags), confirmed by reader v4 (v3 fine-tuned on v9gen2 maps with real
+# BWV, Gloria and Requiem bars).  Wrong among agreed on BWV 248 held-out + Ricordi
+# Gloria: M7 alone 0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 % (reader_confirm.py)
+DEFAULT_MODEL = D.paths.model("synth", "e11c", "model_m7", "reader.pt")
+CONFIRM_MODEL = D.paths.model("synth", "e11c", "model_v4", "reader.pt")
 CLEF = {"G2": "treble", "F4": "bass", "C1": "soprano", "C3": "alto",
         "C4": "tenor", "G2-8": "treble_8"}
 STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
@@ -213,6 +222,9 @@ def main():
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--confirm", default=CONFIRM_MODEL,
+                    help="second reader: a bar agrees only when it agrees with homr too "
+                         "(default reader v4; 'none': the first reader alone)")
     # detector v9gen2 (1 Dec 2026): one general detector (v5 + `--variants general` crops,
     # every crop its own style) instead of per-print ones; bench and BWV scans as v7old,
     # Ricordi reader right 591/676 (v7old 588/666), Requiem hollow heads 119/160 (v7old 33).
@@ -264,7 +276,7 @@ def main():
                 told[part.strip()] = CLEF[code.strip()]
     # a model named relative to the work directory (INKMAP_WORK, or the shipped models/),
     # as a work manifest names them
-    for name in ("model", "det"):
+    for name in ("model", "det") + (("confirm",) if a.confirm != "none" else ()):
         path = getattr(a, name)
         if not os.path.isabs(path) and not os.path.exists(path):
             setattr(a, name, D.paths.model(path))
@@ -293,193 +305,207 @@ def main():
     with open(a.manifest, encoding="utf-8") as f:
         man = json.load(f)
     base = os.path.dirname(os.path.abspath(a.manifest))
-    model, ck = load(a.model)
-    mode_in = ck.get("input", "maps")
-    prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
-    det = None
-    det_sha = sha256(a.det)
-    det_run, runtime = a.det, "onnx" if a.det.endswith(".onnx") else "torch"
-    if a.det_runtime == "onnx" and runtime == "torch":
-        onnx = os.path.splitext(a.det)[0] + ".onnx"
-        try:
-            with open(onnx + ".src", encoding="utf-8") as f:
-                src = f.read().split()[0]
-        except (OSError, IndexError):
-            src = None
-        try:
-            import onnxruntime  # noqa: F401
-            have_ort = True
-        except ImportError:
-            have_ort = False
-        if src == det_sha and os.path.exists(onnx) and have_ort:
-            det_run, runtime = onnx, "onnx"
-        else:
-            print(f"reader_job: no ONNX export of {os.path.basename(a.det)} with a "
-                  f"matching .onnx.src (or no onnxruntime); the detector runs in torch",
-                  file=sys.stderr)
-    # torch's maps keep the old cache names (shared with reader_adapt's label pass)
-    det_key = det_sha[:12] + ("-onnx" if runtime == "onnx" and det_run != a.det else "")
-    # the usual bar length of every part (the reading's own): the valid fill
-    lengths = defaultdict(Counter)
-    for page in man["pages"]:
-        for b in page["bars"]:
-            part = b["id"].split("/")[0]
-            lengths[part][homr_bar(b["notes"])[1]] += 1
-    usual = {p: c.most_common(1)[0][0] for p, c in lengths.items()}
-    result, pages, staves = {}, [], []
-    # the bars of rests only, per page image (omrpipe assemble lists them apart, since
-    # the checker has nothing to look at there); a page with nothing but those is read too
-    empties = {pg["image"]: pg["bars"] for pg in man.get("empty", [])}
-    order = [pg["image"] for pg in man["pages"]]
-    order += sorted(set(empties) - set(order))
-    by_image = {pg["image"]: pg for pg in man["pages"]}
-    for image in order:
-        page = by_image.get(image, {"image": image, "bars": []})
-        img = os.path.normpath(os.path.join(base, page["image"]))
-        t0 = tick("setup", t0)
-        gray = cv2.imread(img, cv2.IMREAD_GRAYSCALE)
-        cls = None
-        if a.cache:
-            os.makedirs(a.cache, exist_ok=True)
-            # the maps of this image by this detector
-            cf = os.path.join(a.cache, sha256(img)[:24] + "-" + det_key + ".npz")
-            if os.path.exists(cf):
-                cls = np.load(cf)["cls"]
-        if cls is None:
-            if det is None:
-                det = load_model(det_run, fine=True)
-            cls = D.predict_dev(det, gray)
-            if a.cache:
-                np.savez_compressed(cf, cls=cls)
-        t0 = tick("detector", t0)
-        K = 32
-        staff = cls == 1
-        sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
-        found = D.find_staves(staff, sp)
-        # every bar to the found staff nearest to its notes
-        placed = defaultdict(list)            # staff index -> bars
-        n_placed = 0
-        empty = empties.get(page["image"], [])
-        for b in page["bars"] + empty:
-            pts = [(n["x"], n["y"]) for n in b["notes"]
-                   if not n.get("rest") and n.get("x") is not None] or \
-                  [(n["x"], n["y"]) for n in b["notes"] if n.get("x") is not None]
-            if not pts or not found:
-                continue
-            x = float(np.median([p[0] for p in pts]))
-            y = float(np.median([p[1] for p in pts]))
-            d = [abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
-                 else float("inf") for st in found]
-            k = int(np.argmin(d))
-            if d[k] <= NEAR * sp:
-                placed[k].append(b)
-                n_placed += 1
-        placed_staves = 0
-        for k in sorted(placed):
-            bars = placed[k]
-            # one staff of the reading per found staff: the most frequent among the
-            # bars with notes (a bar of rests is placed by its rest, less surely)
-            voters = [b for b in bars if any(not n.get("rest") for n in b["notes"])] or bars
-            owner = Counter(b["id"].rsplit("/", 1)[0] for b in voters).most_common(1)[0][0]
-            mine = {int(b["id"].rsplit("/b", 1)[1]): b for b in bars
-                    if b["id"].rsplit("/", 1)[0] == owner}
+    maps_memo = {}                      # image -> class maps, shared by both readers
+    info = {}
+
+    def read_with(model_path, t0):
+        """the reader_job output of one reader model (and the clock)."""
+        model, ck = load(model_path)
+        mode_in = ck.get("input", "maps")
+        prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
+        det = None
+        det_sha = sha256(a.det)
+        det_run, runtime = a.det, "onnx" if a.det.endswith(".onnx") else "torch"
+        if a.det_runtime == "onnx" and runtime == "torch":
+            onnx = os.path.splitext(a.det)[0] + ".onnx"
+            try:
+                with open(onnx + ".src", encoding="utf-8") as f:
+                    src = f.read().split()[0]
+            except (OSError, IndexError):
+                src = None
+            try:
+                import onnxruntime  # noqa: F401
+                have_ort = True
+            except ImportError:
+                have_ort = False
+            if src == det_sha and os.path.exists(onnx) and have_ort:
+                det_run, runtime = onnx, "onnx"
+            else:
+                print(f"reader_job: no ONNX export of {os.path.basename(a.det)} with a "
+                      f"matching .onnx.src (or no onnxruntime); the detector runs in torch",
+                      file=sys.stderr)
+        # torch's maps keep the old cache names (shared with reader_adapt's label pass)
+        det_key = det_sha[:12] + ("-onnx" if runtime == "onnx" and det_run != a.det else "")
+        info["det_run"] = det_run
+        # the usual bar length of every part (the reading's own): the valid fill
+        lengths = defaultdict(Counter)
+        for page in man["pages"]:
+            for b in page["bars"]:
+                part = b["id"].split("/")[0]
+                lengths[part][homr_bar(b["notes"])[1]] += 1
+        usual = {p: c.most_common(1)[0][0] for p, c in lengths.items()}
+        result, pages, staves = {}, [], []
+        # the bars of rests only, per page image (omrpipe assemble lists them apart, since
+        # the checker has nothing to look at there); a page with nothing but those is read too
+        empties = {pg["image"]: pg["bars"] for pg in man.get("empty", [])}
+        order = [pg["image"] for pg in man["pages"]]
+        order += sorted(set(empties) - set(order))
+        by_image = {pg["image"]: pg for pg in man["pages"]}
+        for image in order:
+            page = by_image.get(image, {"image": image, "bars": []})
+            img = os.path.normpath(os.path.join(base, page["image"]))
+            t0 = tick("setup", t0)
+            gray = cv2.imread(img, cv2.IMREAD_GRAYSCALE)
+            cls = maps_memo.get(img)
+            if cls is None and a.cache:
+                os.makedirs(a.cache, exist_ok=True)
+                # the maps of this image by this detector
+                cf = os.path.join(a.cache, sha256(img)[:24] + "-" + det_key + ".npz")
+                if os.path.exists(cf):
+                    cls = np.load(cf)["cls"]
+            if cls is None:
+                if det is None:
+                    det = load_model(det_run, fine=True)
+                cls = D.predict_dev(det, gray)
+                if a.cache:
+                    np.savez_compressed(cf, cls=cls)
+            maps_memo[img] = cls
+            t0 = tick("detector", t0)
+            K = 32
+            staff = cls == 1
+            sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
+            found = D.find_staves(staff, sp)
+            # every bar to the found staff nearest to its notes
+            placed = defaultdict(list)            # staff index -> bars
+            n_placed = 0
+            empty = empties.get(page["image"], [])
+            for b in page["bars"] + empty:
+                pts = [(n["x"], n["y"]) for n in b["notes"]
+                       if not n.get("rest") and n.get("x") is not None] or \
+                      [(n["x"], n["y"]) for n in b["notes"] if n.get("x") is not None]
+                if not pts or not found:
+                    continue
+                x = float(np.median([p[0] for p in pts]))
+                y = float(np.median([p[1] for p in pts]))
+                d = [abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
+                     else float("inf") for st in found]
+                k = int(np.argmin(d))
+                if d[k] <= NEAR * sp:
+                    placed[k].append(b)
+                    n_placed += 1
+            placed_staves = 0
+            for k in sorted(placed):
+                bars = placed[k]
+                # one staff of the reading per found staff: the most frequent among the
+                # bars with notes (a bar of rests is placed by its rest, less surely)
+                voters = [b for b in bars if any(not n.get("rest") for n in b["notes"])] or bars
+                owner = Counter(b["id"].rsplit("/", 1)[0] for b in voters).most_common(1)[0][0]
+                mine = {int(b["id"].rsplit("/b", 1)[1]): b for b in bars
+                        if b["id"].rsplit("/", 1)[0] == owner}
+                first = mine[min(mine)]
+                clef = CLEF.get(first["clef"])
+                part = owner.split("/")[0]
+                if clef is None and a.clef == "reading" and part not in told:
+                    continue
+                lens = {usual[part]} if usual.get(part) else None
+                maps, grey = D.strip(cls, gray, found[k], sp, K=K)
+                xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
+                t0 = tick("staves", t0)
+                if n_dec != a.threads:
+                    torch.set_num_threads(n_dec)
+                r = read_strip(model, xin, "cpu", prefix=prefix)
+                t0 = tick("read", t0)
+                if lens:
+                    repair_fill(model, r, lens)
+                t0 = tick("repair", t0)
+                if n_dec != a.threads:
+                    torch.set_num_threads(a.threads)
+                own_clef, own_key, rb = staff_bars(r)
+                staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
+                               in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
+                               "mine": mine, "lens": lens, "page": len(pages)})
+                placed_staves += 1
+            entry = {"image": page["image"], "staves_found": len(found),
+                     "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
+                     "bars_placed": n_placed, "bars_aligned": 0}
+            homr = layout_staves(os.path.splitext(img)[0] + ".layout.json")
+            if homr is not None:
+                missing, extra = match_staves(found, homr, sp, set(placed))
+                entry.update({"staves_layout": len(homr), "missing": missing, "extra": extra})
+            pages.append(entry)
+            print(f"{page['image']}: {len(found)} staves found, {placed_staves} read",
+                  flush=True)
+        # the key: the one the reader reads most often on the part's staves (one misread
+        # signature does not decide; homr misreads some), the reading's with --key reading
+        # The clef likewise: the one the reader reads most often on the part's staves, so
+        # that a clef the reading got wrong is not copied (homr reads C clefs badly) and one
+        # the reader misread on one staff does not count
+        keys_of, clefs_of = defaultdict(Counter), defaultdict(Counter)
+        for st in staves:
+            if st["own_key"] is not None:
+                keys_of[st["part"]][st["own_key"]] += 1
+            if st["own_clef"] is not None:
+                clefs_of[st["part"]][st["own_clef"]] += 1
+        for st in staves:
+            mine, rb, lens = st["mine"], st["rb"], st["lens"]
             first = mine[min(mine)]
-            clef = CLEF.get(first["clef"])
-            part = owner.split("/")[0]
-            if clef is None and a.clef == "reading" and part not in told:
-                continue
-            lens = {usual[part]} if usual.get(part) else None
-            maps, grey = D.strip(cls, gray, found[k], sp, K=K)
-            xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
-            t0 = tick("staves", t0)
-            if n_dec != a.threads:
-                torch.set_num_threads(n_dec)
-            r = read_strip(model, xin, "cpu", prefix=prefix)
-            t0 = tick("read", t0)
-            if lens:
-                repair_fill(model, r, lens)
-            t0 = tick("repair", t0)
-            if n_dec != a.threads:
-                torch.set_num_threads(a.threads)
-            own_clef, own_key, rb = staff_bars(r)
-            staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
-                           in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
-                           "mine": mine, "lens": lens, "page": len(pages)})
-            placed_staves += 1
-        entry = {"image": page["image"], "staves_found": len(found),
-                 "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
-                 "bars_placed": n_placed, "bars_aligned": 0}
-        homr = layout_staves(os.path.splitext(img)[0] + ".layout.json")
-        if homr is not None:
-            missing, extra = match_staves(found, homr, sp, set(placed))
-            entry.update({"staves_layout": len(homr), "missing": missing, "extra": extra})
-        pages.append(entry)
-        print(f"{page['image']}: {len(found)} staves found, {placed_staves} read",
-              flush=True)
-    # the key: the one the reader reads most often on the part's staves (one misread
-    # signature does not decide; homr misreads some), the reading's with --key reading
-    # The clef likewise: the one the reader reads most often on the part's staves, so
-    # that a clef the reading got wrong is not copied (homr reads C clefs badly) and one
-    # the reader misread on one staff does not count
-    keys_of, clefs_of = defaultdict(Counter), defaultdict(Counter)
-    for st in staves:
-        if st["own_key"] is not None:
-            keys_of[st["part"]][st["own_key"]] += 1
-        if st["own_clef"] is not None:
-            clefs_of[st["part"]][st["own_clef"]] += 1
-    for st in staves:
-        mine, rb, lens = st["mine"], st["rb"], st["lens"]
-        first = mine[min(mine)]
-        if a.key.lstrip("-").isdigit():
-            key = int(a.key)
-        elif a.key == "own" and keys_of[st["part"]]:
-            key = keys_of[st["part"]].most_common(1)[0][0]
-        else:
-            key = first["key"]
-        if st["part"] in told:
-            clef = told[st["part"]]           # the manifest's clef for the part
-        elif a.clef == "own" and clefs_of[st["part"]]:
-            clef = clefs_of[st["part"]].most_common(1)[0][0]
-        else:
-            clef = st["clef"]
-        if clef is None:
-            continue                      # a clef the reader cannot write
-        mm, _tied = T.to_voices([x[0] for x in rb], clef, key)
-        numbers = list(range(min(mine), max(mine) + 1))
-        template = [homr_bar(mine[n]["notes"])[0] if n in mine else ("R",)
-                    for n in numbers]
-        # an octave clef (tenor: treble or treble_8) is not a misreading worth a
-        # mark on every bar: the whole staff is moved by the octave that makes
-        # most bars agree
-        best = None
-        for shift in (0, -12, 12):
-            keys = [reader_keys(m, shift) for m in mm]
-            idx = align(keys, template)
-            same = sum(1 for tk, i in zip(template, idx)
-                       if i is not None and tk != ("R",) and keys[i] == tk)
-            if best is None or same > best[0]:
-                best = (same, keys, idx)
-        _same, rkeys, idx = best
-        for n, tk, i in zip(numbers, template, idx):
-            if n not in mine or i is None:
-                continue
-            fill = T.bar_fill(rb[i][0])
-            result[mine[n]["id"]] = {
-                "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
-                "fill_ok": fill is None or not lens or fill in lens,
-                "conf": round(float(rb[i][1]), 4)}
-            pages[st["page"]]["bars_aligned"] += 1
-    out = {"version": 1, "model": os.path.basename(os.path.dirname(a.model)) + "/"
-           + os.path.basename(a.model), "model_sha256": sha256(a.model),
-           "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
-           "detector_runtime": runtime,
-           "clef": a.clef, **({"part_clefs": dict(sorted(told.items()))} if told else {}),
-           "key": a.key, "bars": dict(sorted(result.items())), "pages": pages}
+            if a.key.lstrip("-").isdigit():
+                key = int(a.key)
+            elif a.key == "own" and keys_of[st["part"]]:
+                key = keys_of[st["part"]].most_common(1)[0][0]
+            else:
+                key = first["key"]
+            if st["part"] in told:
+                clef = told[st["part"]]           # the manifest's clef for the part
+            elif a.clef == "own" and clefs_of[st["part"]]:
+                clef = clefs_of[st["part"]].most_common(1)[0][0]
+            else:
+                clef = st["clef"]
+            if clef is None:
+                continue                      # a clef the reader cannot write
+            mm, _tied = T.to_voices([x[0] for x in rb], clef, key)
+            numbers = list(range(min(mine), max(mine) + 1))
+            template = [homr_bar(mine[n]["notes"])[0] if n in mine else ("R",)
+                        for n in numbers]
+            # an octave clef (tenor: treble or treble_8) is not a misreading worth a
+            # mark on every bar: the whole staff is moved by the octave that makes
+            # most bars agree
+            best = None
+            for shift in (0, -12, 12):
+                keys = [reader_keys(m, shift) for m in mm]
+                idx = align(keys, template)
+                same = sum(1 for tk, i in zip(template, idx)
+                           if i is not None and tk != ("R",) and keys[i] == tk)
+                if best is None or same > best[0]:
+                    best = (same, keys, idx)
+            _same, rkeys, idx = best
+            for n, tk, i in zip(numbers, template, idx):
+                if n not in mine or i is None:
+                    continue
+                fill = T.bar_fill(rb[i][0])
+                result[mine[n]["id"]] = {
+                    "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
+                    "fill_ok": fill is None or not lens or fill in lens,
+                    "conf": round(float(rb[i][1]), 4)}
+                pages[st["page"]]["bars_aligned"] += 1
+        out = {"version": 1, "model": os.path.basename(os.path.dirname(model_path)) + "/"
+               + os.path.basename(model_path), "model_sha256": sha256(model_path),
+               "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
+               "detector_runtime": runtime,
+               "clef": a.clef, **({"part_clefs": dict(sorted(told.items()))} if told else {}),
+               "key": a.key, "bars": dict(sorted(result.items())), "pages": pages}
+        return out, t0
+
+    out, t0 = read_with(a.model, t0)
+    if a.confirm != "none":
+        # the second reader confirms the agreement (reader_confirm.py)
+        second, t0 = read_with(a.confirm, t0)
+        out = confirm(out, second)
     tick("staves", t0)
     # the time per phase, on stderr only (the output stays byte-identical)
     print("reader_job time: " + ", ".join(
         f"{k} {w:.1f} s wall / {c:.1f} s cpu" for k, (w, c) in clock.items())
-        + f"; detector {os.path.basename(det_run)}; threads {a.threads}, decode {n_dec}, OMP_WAIT_POLICY "
+        + f"; detector {os.path.basename(info['det_run'])}; threads {a.threads}, decode {n_dec}, OMP_WAIT_POLICY "
         f"{os.environ.get('OMP_WAIT_POLICY', '-')}", file=sys.stderr, flush=True)
     tmp = a.out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

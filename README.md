@@ -104,7 +104,8 @@ on.
 |---|---|---|
 | `synth/model/unet_det_N_v9gen2.{pt,onnx}` | general detector, 32 classes | LilyPond renders only |
 | `synth/model/unet_det_{L,M}.{pt,onnx}` | 17-class detectors; the L+M ensemble is the checker's default on scans | LilyPond renders only |
-| `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters) | renders, then fine-tuned on real staves, see below |
+| `synth/e11c/model_m7/reader.pt` | map reader M7 (15.7 M parameters; notes, marks, dynamics, flags), the default of `read` | reader v4 fine-tuned further on real and synthetic staves, see below |
+| `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters); confirms M7 in `read`, default of `survey` and `adapt` | renders, then fine-tuned on real staves, see below |
 
 The reader weights (62.8 MB) are not in git; download them:
 
@@ -121,6 +122,15 @@ edition, labels from a hand-checked text), 695 bars of Vivaldi's Gloria RV 589 (
 of two typeset full scores, labels from a hand-checked text) and 260 bars of Mozart's
 Requiem (scan of the old Breitkopf & Härtel score, labels from bars two readers agreed
 on). The detectors have seen no scan at all.
+
+Reader M7 (16 Dec 2026) is reader v4 fine-tuned in eight more rounds on staves of
+several printed editions of BWV 248, of the Peters and Breitkopf scores of Haydn's
+Schöpfung and on LilyPond renders with marks, dynamics and flags; it reads more bars
+right than v4 but agrees with homr on more of homr's errors, so `read` accepts a bar
+only when v4 agrees too (`--confirm`, default v4; `--confirm none` for M7 alone).
+Wrong among agreed bars on held-out BWV 248 and Vivaldi Gloria pages: M7 alone
+0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 %. M7 has no download yet: `read`
+needs both files, or `--model` with v4 and `--confirm none` for the old behaviour.
 
 Checkpoints (`.pt`) are Python pickles: load only files you trust. The ONNX exports
 give the same class maps bit for bit.
