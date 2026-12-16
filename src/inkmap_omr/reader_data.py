@@ -375,6 +375,62 @@ def bwv_bar(mm, key, bar_q):
     return ev
 
 
+_CLONE = None
+
+
+def clone_index():
+    """[(name, clef, key, time, bar_q, [measure or None])] of the clone
+    voices in CLONE_DIR (one entry per staff and system)."""
+    global _CLONE
+    if _CLONE is None:
+        _CLONE = []
+        for f in sorted(os.listdir(CLONE_DIR)) if CLONE_DIR else []:
+            if not f.endswith(".json"):
+                continue
+            d = json.load(open(os.path.join(CLONE_DIR, f)))
+            for k in sorted(d):
+                v = d[k]
+                if v["time"] not in T.TIMES or \
+                        sum(m is not None for m in v["measures"]) < 2:
+                    continue
+                num, den = (int(x) for x in v["time"].split("/"))
+                _CLONE.append((f[:-5] + "/" + k, v["clef"], int(v["key"]),
+                               v["time"], Fraction(4 * num, den),
+                               v["measures"]))
+    return _CLONE
+
+
+def clone_staff(rng):
+    """Bars of a real page's clone: in the printed clef (half the staves)
+    or a random one, the octave moved to the clef as bwv_staff does."""
+    name, clef0, key, time, bar_q, mm = rng.choice(clone_index())
+    starts = [i for i, m in enumerate(mm) if m is not None]
+    start = rng.choice(starts)
+    if rng.random() < 0.5:
+        clef = clef0
+        shift = 0
+    else:
+        clef = rng.choices(list(CLEF_W), list(CLEF_W.values()))[0]
+        ds = sorted(spell(e[1], key)[0] for m2 in mm[start:start + 8] if m2
+                    for e in m2 if e[1] is not None)
+        med = ds[len(ds) // 2] if ds else T.CLEF_BOTTOM[clef] + 4
+        shift = 7 * round((T.CLEF_BOTTOM[clef] + 4 - med) / 7)
+    state = {"i": start}
+
+    def bar():
+        if state["i"] >= len(mm) or mm[state["i"]] is None:
+            return None
+        ev = bwv_bar(mm[state["i"]], key, bar_q)
+        state["i"] += 1
+        if ev is None:
+            return None
+        for e in ev:
+            if e["kind"] == "note":
+                e["d"] += shift
+        return ev
+    return clef, key, False, time, bar_q, bar, "clone:" + name
+
+
 def bwv_staff(rng):
     idx = bwv_index()
     nr, v, key, time, bar_q, mm = rng.choice(idx)
@@ -1342,6 +1398,12 @@ REP_SHARE = 0.0
 # staves gets note stretches on up to three ledger lines (add_ledger_runs).
 # 0: no extra random draw, pages and labels as before.
 LEDGER_SHARE = 0.0
+# --clone DIR --clone-share S (16 Dec 2026): this share of the one-voice
+# staves takes consecutive bars of the LilyPond clones of real pages
+# (work/clone, clone_truth.py voices/*.json: bars the reader and two judges
+# agreed on; a bar without consensus ends the run).  0: no extra draw.
+CLONE_SHARE = 0.0
+CLONE_DIR = None
 FLAG_KINDS = ["clef", "key", "mr", "rep", "tup"]
 FLAG_W = [3, 2, 3, 2, 2]
 # (no treble <-> bass: 12 steps apart, positions would leave the token range)
@@ -1387,7 +1449,9 @@ def build_staff(rng, k, size):
     if rng.random() < TWO_VOICE_SHARE:
         return build_staff2(rng, k, size)
     src = "random"
-    if rng.random() < 0.45 and bwv_index():
+    if CLONE_SHARE and rng.random() < CLONE_SHARE and clone_index():
+        clef, key, minor, time, bar_q, bar, src = clone_staff(rng)
+    elif rng.random() < 0.45 and bwv_index():
         clef, key, minor, time, bar_q, bar, src = bwv_staff(rng)
     else:
         clef, key, minor, time, bar_q, bar = random_staff(rng)
@@ -1947,6 +2011,8 @@ def degrade_page(gray, var, rng):
 def cmd_gen(a):
     global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
     global MARKS_DYN, FLAGS_SHARE, REP_SHARE, LEDGER_SHARE
+    global CLONE_SHARE, CLONE_DIR
+    CLONE_SHARE, CLONE_DIR = a.clone_share, a.clone
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
     FLAGS_SHARE = a.flags
     REP_SHARE = a.rep_runs
@@ -2095,6 +2161,10 @@ def main():
     ap.add_argument("--marks-dyn", action="store_true",
                     help="gen: --marks-runs with more dynamics, half sf / fz, "
                     "also as typeset italic letters (reader round M5)")
+    ap.add_argument("--clone", default=None,
+                    help="gen: clone voices dir (clone_truth.py OUT/voices)")
+    ap.add_argument("--clone-share", type=float, default=0.0,
+                    help="gen: share of one-voice staves from the clones")
     ap.add_argument("--ledger-runs", type=float, default=0.0,
                     help="gen: share of one-voice staves with notes on up to "
                     "three ledger lines above or below (reader round M8)")
