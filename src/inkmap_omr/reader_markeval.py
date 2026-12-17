@@ -173,9 +173,10 @@ def main():
                     "with script ink but no fermata arc becomes ?^ (uncertain, not scored "
                     "as a fermata); the raw reading stays in the staves file as rd_raw")
     ap.add_argument("--run-repair", choices=("on", "off"), default="on",
-                    help="ink_heads.repair_runs on the reading (17 Dec 2026): a repeated run one "
-                    "note short, shown by one more detector head and a bar one run note short, "
-                    "gets the missing note; the raw reading stays as rd_raw")
+                    help="ink_heads.repair_runs and repair_32nds on the reading (17 Dec 2026): a "
+                    "repeated run one note short (one more detector head, bar one run note short) "
+                    "gets the missing note; an overfull bar that fills when exactly one choice of "
+                    "16ths is halved gets them as 32nds; the raw reading stays as rd_raw")
     a = ap.parse_args()
     if a.pair:
         return pair(a)
@@ -216,9 +217,12 @@ def main():
         rt = [T.VOCAB[t] for t in rd["ids"] if t < n_v]
         raw, ferm, rep = rt, [], []
         if a.run_repair == "on":
-            from .ink_heads import repair_runs
+            from .ink_heads import repair_runs, repair_32nds
             rt, rep = repair_runs(rt, z[f"m{r['j']}"])
             st["runs_repaired"] += len(rep)
+            rt, rep32 = repair_32nds(rt)
+            st["b32_repaired"] += len(rep32)
+            rep = rep + [(e[0], None, None) for e in rep32]
         if a.fermata_arc == "on" and "^" in rt:
             from .ink_fermata import check
             rt, ferm = check(rt, z[f"m{r['j']}"])

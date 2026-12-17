@@ -77,12 +77,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
 from .reader_confirm import confirm  # noqa: E402
-from .ink_heads import head_counts, reading_heads, run_length, RUN_MIN, repair_runs  # noqa: E402
+from .ink_heads import head_counts, reading_heads, run_length, RUN_MIN, repair_runs, \
+    repair_32nds  # noqa: E402
 
 
 def apply_run_repair(r, maps):
-    """--run-repair: ink_heads.repair_runs on a decoded staff, in place (ids and the per-token
-    p / alt / altp; an inserted token gets the values of the token before it).
+    """--run-repair: ink_heads.repair_runs and repair_32nds on a decoded staff, in place (ids
+    and the per-token p / alt / altp; an inserted token gets the values of the token before it).
     -> number of bars repaired."""
     toks = [T.VOCAB[i] for i in r["ids"]]
     _new, edits = repair_runs(toks, maps)
@@ -94,7 +95,14 @@ def apply_run_repair(r, maps):
                 v[pos:pos] = [v[pos - 1]] * len(ins)
     if edits:
         r["runs_repaired"] = len(edits)
-    return len(edits)
+    toks = [T.VOCAB[i] for i in r["ids"]]
+    _new, e32 = repair_32nds(toks)
+    for _b, pos in e32:
+        for p in pos:
+            r["ids"][p] = T.TOK["d32"]
+    if e32:
+        r["b32_repaired"] = len(e32)
+    return len(edits) + len(e32)
 
 # reader M7 (16 Dec 2026): v4 -> round A -> marks rounds M1-M7 (vocabulary v6: marks,
 # dynamics, "?" flags), confirmed by reader v4 (v3 fine-tuned on v9gen2 maps with real
@@ -302,9 +310,10 @@ def main():
                          "space is 8); an agreed bar whose notes change is not agreed "
                          "(why shift; default 0: off)")
     ap.add_argument("--run-repair", choices=("on", "off"), default="on",
-                    help="ink_heads.repair_runs: a repeated run one note short (one more head in "
-                    "the detector, bar one run note short) gets the missing note before the "
-                    "comparison (17 Dec 2026; NBA heldout4 M9: 33 bars repaired, all wrong -> right)")
+                    help="ink_heads.repair_runs / repair_32nds: a repeated run one note short (one "
+                    "more head in the detector, bar one run note short) gets the missing note; an "
+                    "overfull bar that fills when exactly one choice of 16ths is halved gets them as "
+                    "32nds (17 Dec 2026; NBA heldout4 M9: 33 + 49 bars repaired, all wrong -> right)")
     ap.add_argument("--head-check", choices=("on", "off"), default="on",
                     help="ink_heads: an agreed bar with a run of 3+ equal notes whose head count "
                     "the detector does not show (heads in the bar's strip columns) gets agrees "

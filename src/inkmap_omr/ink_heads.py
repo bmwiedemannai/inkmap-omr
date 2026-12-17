@@ -158,3 +158,64 @@ def repair_runs(tokens, maps, run_min=RUN_MIN):
     for _b, pos, ins in sorted(edits, key=lambda e: -e[1]):
         out[pos:pos] = ins
     return out, edits
+
+
+def repair_32nds(tokens):
+    """32nds read as 16ths (17 Dec 2026, reader M9's most frequent error in bars with 32nds on
+    the NBA held-out staves): a bar longer than the metre (the reading's ctx/time token) where
+    halving exactly one choice of plain 16ths - all of them, or one run of consecutive ones -
+    makes it fill gets those 16ths as 32nds; two choices that fit: left as it is.  NBA heldout4:
+    M9 49 bars repaired, all wrong before and right after (M10: 46 of 47).
+    -> (tokens, [(bar index, [token positions changed])])"""
+    from fractions import Fraction
+    metre = None
+    for t in tokens:
+        if t.startswith(("ctx:", "time:")) and not t.endswith("?"):
+            metre = t.split(":")[1]
+            if t.startswith("time:"):
+                break
+    if not metre or "/" not in metre or "v1" in tokens or "v2" in tokens:
+        return list(tokens), []
+    num, den = (int(x) for x in metre.split("/"))
+    bar_q = Fraction(4 * num, den)
+    out, edits, lo, b = list(tokens), [], 0, 0
+    for i, t in enumerate(tokens):
+        if t != "|":
+            continue
+        hi = i
+        ev = _bar_events(tokens, lo, hi)
+        lo, b = i + 1, b + 1
+        if not ev or any(x.startswith("time:") for x in tokens[ev[0][0]:hi]):
+            continue
+        total = sum(_quarters(e[2]) for e in ev)
+        if total <= bar_q:
+            continue
+        excess = total - bar_q
+        runs, k = [], 0
+        while k < len(ev):
+            if ev[k][2][-1] == "d16":
+                m = k
+                while m < len(ev) and ev[m][2][-1] == "d16":
+                    m += 1
+                runs.append((k, m))
+                k = m
+            else:
+                k += 1
+        cands = []
+        n16 = sum(m - k for k, m in runs)
+        if n16 and Fraction(n16, 8) == excess:
+            cands.append(tuple(runs))
+        for rr in runs:
+            if Fraction(rr[1] - rr[0], 8) == excess and (rr,) not in cands:
+                cands.append((rr,))
+        if len(set(cands)) != 1:
+            continue
+        pos = []
+        for k, m in cands[0]:
+            for e in ev[k:m]:
+                p = e[1] - 1                       # the event's value token (no dots: plain d16)
+                if out[p] == "d16":
+                    out[p] = "d32"
+                    pos.append(p)
+        edits.append((b - 1, pos))
+    return out, edits

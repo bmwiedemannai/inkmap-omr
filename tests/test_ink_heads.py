@@ -41,3 +41,17 @@ def test_no_repair_when_bar_is_full():
     full = ["ctx:2/4", "clef:treble", "key:0"] + ["p4", "d16"] * 8 + ["|"]
     m = strip([40 + 30 * i for i in range(9)], [])
     assert H.repair_runs(full, m) == (full, [])
+
+
+def test_repair_32nds():
+    head = ["ctx:2/4", "clef:treble", "key:0"]
+    # a quarter, then eight 32nds read as 16ths: one quarter too long -> the 16ths become 32nds
+    bar = head + ["p4", "d4"] + ["p5", "d16"] * 8 + ["|"]
+    out, edits = H.repair_32nds(bar)
+    assert out == head + ["p4", "d4"] + ["p5", "d32"] * 8 + ["|"] and len(edits) == 1
+    # a full bar is left alone
+    full = head + ["p4", "d8"] + ["p5", "d16"] * 6 + ["|"]
+    assert H.repair_32nds(full) == (full, [])
+    # two runs that would each fit: ambiguous, left alone
+    amb = head + ["p4", "d16"] * 4 + ["p4", "d8"] + ["p5", "d16"] * 4 + ["|"]
+    assert H.repair_32nds(amb)[1] == []
