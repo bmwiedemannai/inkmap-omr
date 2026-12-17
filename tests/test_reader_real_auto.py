@@ -1,7 +1,16 @@
+#!/usr/bin/env python3
+"""Tests of the label automaton reader_real.Auto (tie_split, rest_canon).
+
+Usage: python -I test_reader_real_auto.py      (plain asserts, prints "ok")
+"""
+import os
+import sys
 from fractions import Fraction as F
 
-from inkmap_omr import reader_real as R
-from inkmap_omr import reader_tokens as T
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+from inkmap_omr import reader_real as R  # noqa: E402
+from inkmap_omr import reader_tokens as T  # noqa: E402
 
 
 def run(seq, bars, bar_q=F(1), **kw):
@@ -57,3 +66,11 @@ def test_rest_grain():
     assert R.rest_grain(F(3, 4)) == F(1, 4)
     assert R.rest_grain(F(3, 8)) == F(1, 8)
     assert R.rest_grain(F(4)) == F(1, 2)
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("ok", name)
+    print("ok")

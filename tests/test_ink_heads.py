@@ -1,6 +1,16 @@
+#!/usr/bin/env python3
+"""Tests of ink_heads.py on maps drawn by hand.
+
+Usage: python -I test_ink_heads.py      (plain asserts, prints "ok")
+"""
+import os
+import sys
+
 import numpy as np
 
-from inkmap_omr import ink_heads as H
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+from inkmap_omr import ink_heads as H  # noqa: E402
 
 
 def strip(heads_x, bars_x, width=600):
@@ -55,3 +65,11 @@ def test_repair_32nds():
     # two runs that would each fit: ambiguous, left alone
     amb = head + ["p4", "d16"] * 4 + ["p4", "d8"] + ["p5", "d16"] * 4 + ["|"]
     assert H.repair_32nds(amb)[1] == []
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("ok", name)
+    print("ok")

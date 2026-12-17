@@ -1,6 +1,16 @@
+#!/usr/bin/env python3
+"""Tests of ink_fermata.py on maps drawn by hand.
+
+Usage: python -I test_ink_fermata.py      (plain asserts, prints "ok")
+"""
+import os
+import sys
+
 import numpy as np
 
-from inkmap_omr import ink_fermata as F
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+from inkmap_omr import ink_fermata as F  # noqa: E402
 
 
 def strip(blobs, width=400):
@@ -43,3 +53,11 @@ def test_outside_zone_ignored():
 def test_no_fermata_untouched():
     t = ["p4", "d4", "|"]
     assert F.check(t, strip([])) == (t, [])
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("ok", name)
+    print("ok")
