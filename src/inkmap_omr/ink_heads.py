@@ -20,6 +20,8 @@ from fractions import Fraction
 
 import numpy as np
 
+from . import reader_tokens as T
+
 HEADS = (2, 16)
 SURE = 128
 MIN_AREA = 0.3
@@ -53,6 +55,15 @@ def head_counts(maps, n_bars):
         return None
     cuts = [0] + edges + [maps.shape[2]]
     return [sum(k for x, k in blobs if cuts[b] <= x < cuts[b + 1]) for b in range(n_bars)]
+
+
+def bar_places(tokens):
+    """(the place among all bars of the reading of every bar that has an event, the number of
+    all bars).  The detector's barlines close every bar, also one without an event (a multi-bar
+    rest written as "?mr |"), which reader_eval.staff_bars leaves out: head_counts takes the
+    number of all bars, and a bar of staff_bars finds its count at its place."""
+    bars = T.parse(tokens)[3]
+    return [k for k, b in enumerate(bars) if b], len(bars)
 
 
 def bar_metres(tokens):

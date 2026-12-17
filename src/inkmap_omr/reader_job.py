@@ -77,13 +77,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
 from .reader_confirm import confirm  # noqa: E402
-from .ink_heads import head_counts, reading_heads, run_length, RUN_MIN, repair_runs, \
-    repair_32nds  # noqa: E402
+from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
+    repair_runs, repair_32nds  # noqa: E402
 
 
 def ink_by_bar(r, maps, grey):
-    """--ink-report: reader_unexplained on the decoded staff: {bar index: sorted reasons of
-    ink the reading does not account for}, or None when the detector's bars do not match."""
+    """--ink-report: reader_unexplained on the decoded staff: {bar index among all bars of the
+    reading (ink_heads.bar_places): sorted reasons of ink the reading does not account for}, or
+    None when the detector's bars do not match."""
     from .reader_unexplained import ink_items, explain
     toks = [T.VOCAB[i] for i in r["ids"]]
     bars, cur = [], []
@@ -559,7 +560,10 @@ def main():
                 if a.run_repair == "on":
                     apply_run_repair(r, maps)
                 own_clef, own_key, rb = staff_bars(r)
-                hc = head_counts(maps, len(rb)) if a.head_check == "on" and \
+                # rb leaves out the bars without an event ("?mr |"); the detector's barlines
+                # and the ink report count them
+                place, n_all = bar_places([T.VOCAB[i] for i in r["ids"]])
+                hc = head_counts(maps, n_all) if a.head_check == "on" and \
                     model_path == a.model else None
                 ink = None
                 if a.ink_report == "on" and model_path == a.model:
@@ -582,7 +586,7 @@ def main():
                 staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
-                               "heads": hc, "ink": ink})
+                               "heads": hc, "ink": ink, "place": place})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
                      "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
@@ -654,10 +658,10 @@ def main():
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
                 if st.get("ink") is not None:
-                    result[mine[n]["id"]]["ink"] = st["ink"].get(i, [])
+                    result[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
                     result[mine[n]["id"]]["heads_ok"] = \
-                        st["heads"][i] == reading_heads(rb[i][0])
+                        st["heads"][st["place"][i]] == reading_heads(rb[i][0])
                 if st["rbs"]:
                     result[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)

@@ -91,6 +91,15 @@ def test_no_repair_without_a_metre():
     assert H.repair_32nds(t) == (t, [])
 
 
+def test_bar_places():
+    # a bar without an event (a multi-bar rest flag) keeps its place among the detector's bars
+    t = ["ctx:?", "clef:treble", "key:0", "p4", "d1", "|", "?mr", "|", "p4", "d2", "p5", "d2", "|"]
+    assert H.bar_places(t) == ([0, 2], 3)
+    m = strip([40, 400, 460], [200, 300])
+    assert H.head_counts(m, 3) == [1, 0, 2]
+    assert H.bar_places(t[:6] + ["p4", "d4"]) == ([0, 1], 2)        # no closing barline
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
