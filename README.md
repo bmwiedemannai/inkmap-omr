@@ -138,11 +138,15 @@ Wrong among agreed bars on held-out BWV 248 and Vivaldi Gloria pages: M7 alone
 
 Reader M9 (17 Dec 2026) is M7 fine-tuned two more rounds (repeated-note runs and 32nd
 figures, notes on ledger lines, rebuilt labels; LilyPond clones of 16 public-domain
-pages checked by a reader and two judges, 13 of them also as real staves). With the decode-time repairs of `read`
-(`--run-repair`: a run one note short, 32nds read as 16ths; `--head-check`; fermata arc
-check) it gets 98.0 % of the bars of held-out NBA orchestra staves fully right (M7
-96.6 %); on held-out BWV 248 pages and the Ricordi Gloria, confirmed by v4, wrong among
-agreed bars stay at 1 of 1,022 and 0 of 549.
+pages checked by a reader and two judges, 13 of them also as real staves). On held-out
+NBA orchestra staves, read as `read` reads them (the reader is not told the metre: ctx:?),
+it gets 96.2 % of the bars fully right, 97.4 % with the decode-time repairs of `read`
+(`--run-repair`: a run one note short, 32nds read as 16ths, each bar measured by the
+part's usual bar length where no time signature is read; 59 bars wrong -> right, none
+right -> wrong). Told the movement's metre (`reader_markeval`, which also runs the
+fermata arc check of `ink_fermata`; `read` does not) the same staves give 96.3 % and
+98.0 % (M7 96.6 %). On held-out BWV 248 pages and the Ricordi Gloria, confirmed by v4,
+wrong among agreed bars stay at 1 of 1,022 and 0 of 549.
 
 Checkpoints (`.pt`) are Python pickles: load only files you trust. The ONNX exports
 give the same class maps bit for bit.

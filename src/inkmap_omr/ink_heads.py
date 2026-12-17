@@ -66,11 +66,12 @@ def bar_places(tokens):
     return [k for k, b in enumerate(bars) if b], len(bars)
 
 
-def bar_metres(tokens):
+def bar_metres(tokens, bar_q=None):
     """Per bar of the reading (as its "|" close them) the bar length in quarters of the metre
     that holds there: the staff's ctx token, then every printed time signature from its own bar
-    on; None where the reading names no metre (ctx:? and no time signature so far)."""
-    out, q = [], None
+    on; where the reading names no metre (ctx:? and no time signature so far) bar_q, the
+    caller's bar length (reader_job: the part's usual one), or None."""
+    out, q = [], bar_q
     for t in tokens:
         if t.startswith(("ctx:", "time:")) and "/" in t:
             num, den = (int(x) for x in t.split(":")[1].split("/"))
@@ -133,16 +134,16 @@ def _quarters(core):
     return q
 
 
-def repair_runs(tokens, maps, run_min=RUN_MIN):
+def repair_runs(tokens, maps, run_min=RUN_MIN, bar_q=None):
     """A repeated run one note short (17 Dec 2026, reader M9's most frequent error on the NBA
     held-out staves): a bar is repaired when its reading has a run of run_min+ equal notes, the
     detector shows exactly one head more than the reading, and the bar is short of the metre
     (bar_metres: the reading's ctx token or the time signature that holds in the bar; a staff
-    without either is left alone) by exactly one note of the run.  The run gets one more
+    without either is measured by bar_q, or left alone) by exactly one note of the run.  The run gets one more
     note, equal to its notes, after its last one.  NBA heldout4: M9 33 bars repaired, all 33
     wrong before and right after, none broken (M10: 28 / 28).
     -> (tokens, [(bar index, insert position, inserted tokens)])"""
-    metres = bar_metres(tokens)
+    metres = bar_metres(tokens, bar_q)
     bars, lo = [], 0
     for i, t in enumerate(tokens):
         if t == "|":
@@ -178,15 +179,16 @@ def repair_runs(tokens, maps, run_min=RUN_MIN):
     return out, edits
 
 
-def repair_32nds(tokens):
+def repair_32nds(tokens, bar_q=None):
     """32nds read as 16ths (17 Dec 2026, reader M9's most frequent error in bars with 32nds on
     the NBA held-out staves): a bar longer than the metre (bar_metres: the reading's ctx token
-    or the time signature that holds in the bar; a staff without either is left alone) where
+    or the time signature that holds in the bar; a staff without either is measured by bar_q,
+    or left alone) where
     halving exactly one choice of plain 16ths - all of them, or one run of consecutive ones -
     makes it fill gets those 16ths as 32nds; two choices that fit: left as it is.  NBA heldout4:
     M9 49 bars repaired, all wrong before and right after (M10: 46 of 47).
     -> (tokens, [(bar index, [token positions changed])])"""
-    metres = bar_metres(tokens)
+    metres = bar_metres(tokens, bar_q)
     if not any(metres) or "v1" in tokens or "v2" in tokens:
         return list(tokens), []
     out, edits, lo, b = list(tokens), [], 0, 0

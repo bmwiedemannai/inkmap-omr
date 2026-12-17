@@ -91,6 +91,23 @@ def test_no_repair_without_a_metre():
     assert H.repair_32nds(t) == (t, [])
 
 
+def test_bar_q_when_no_metre_is_read():
+    # read gives the reader ctx:?: with the part's usual bar length the repairs act
+    from fractions import Fraction as F
+    m = strip([40 + 30 * i for i in range(8)], [])
+    t = ["ctx:?"] + RUN7[1:]
+    out, edits = H.repair_runs(t, m, bar_q=F(2))
+    assert out == ["ctx:?"] + RUN7[1:-1] + ["p4", "d16", "|"] and len(edits) == 1
+    head = ["ctx:?", "clef:treble", "key:0"]
+    bar = head + ["p4", "d4"] + ["p5", "d16"] * 8 + ["|"]
+    assert H.repair_32nds(bar, bar_q=F(2))[0] == head + ["p4", "d4"] + ["p5", "d32"] * 8 + ["|"]
+    # a printed time signature wins over bar_q from its bar on; the bar carrying it is skipped
+    long34 = ["p4", "d4"] + ["p5", "d16"] * 8 + ["p4", "d4", "|"]   # a quarter too long in 3/4
+    t = head + long34 + ["time:3/4", "p4", "d2", ".", "|"] + long34
+    assert H.bar_metres(t, F(4)) == [F(4), F(3), F(3)]
+    assert [e[0] for e in H.repair_32nds(t, bar_q=F(4))[1]] == [2]
+
+
 def test_bar_places():
     # a bar without an event (a multi-bar rest flag) keeps its place among the detector's bars
     t = ["ctx:?", "clef:treble", "key:0", "p4", "d1", "|", "?mr", "|", "p4", "d2", "p5", "d2", "|"]

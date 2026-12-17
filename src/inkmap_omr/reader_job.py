@@ -51,6 +51,9 @@ Output (--out): {"version": 1, "model": path, "model_sha256": ...,
  "head_check": true (--head-check on, default: per bar with a run of 3+ equal notes
  "heads_ok" (the detector's head count in the bar equals the reading's), an agreed bar
  with heads_ok false has agrees false and why "heads"; off: neither key),
+ "run_repair": {"bar_q": {part: bar length in quarters}} (--run-repair on: the length the
+ repairs measured the part's bars by where the reading names no metre; a part not listed:
+ such bars left alone),
  "pages": [{"image", "staves_found", "staves_used", "bars", "bars_placed",
             "bars_aligned", "staves_layout", "missing": [bbox], "extra": [bbox]}]}
 A bar without an entry has no reader opinion (no staff found near it, a
@@ -104,12 +107,20 @@ def ink_by_bar(r, maps, grey):
     return {b: sorted(v) for b, v in out.items()}
 
 
-def apply_run_repair(r, maps):
+# --repair-bar-q usual: the part's usual bar length is the repairs' bar length only where it
+# clearly is the part's metre: at least this share of homr's bars of the part have it (BWV 248
+# held-out and Ricordi jobs: 0.92-1.0 in single-metre movements; chorales with fermata and
+# pickup bars 0.50-0.71, a Gloria movement mixing 4 and 6 quarters 0.44-0.67)
+USUAL_SHARE = 0.9
+
+
+def apply_run_repair(r, maps, bar_q=None):
     """--run-repair: ink_heads.repair_runs and repair_32nds on a decoded staff, in place (ids
     and the per-token p / alt / altp; an inserted token gets the values of the token before it).
-    -> number of bars repaired."""
+    bar_q: the bar length of the bars whose metre the reading does not name (read forces ctx:?,
+    so all bars before a printed time signature).  -> number of bars repaired."""
     toks = [T.VOCAB[i] for i in r["ids"]]
-    _new, edits = repair_runs(toks, maps)
+    _new, edits = repair_runs(toks, maps, bar_q=bar_q)
     for _b, pos, ins in sorted(edits, key=lambda e: -e[1]):
         r["ids"][pos:pos] = [T.TOK[t] for t in ins]
         for k in ("p", "alt", "altp"):
@@ -119,7 +130,7 @@ def apply_run_repair(r, maps):
     if edits:
         r["runs_repaired"] = len(edits)
     toks = [T.VOCAB[i] for i in r["ids"]]
-    _new, e32 = repair_32nds(toks)
+    _new, e32 = repair_32nds(toks, bar_q=bar_q)
     for _b, pos in e32:
         for p in pos:
             r["ids"][p] = T.TOK["d32"]
@@ -134,7 +145,8 @@ def apply_run_repair(r, maps):
 # reader M9 (17 Dec 2026, default since): M7 + rounds M8/M9 (runs, 32nds, ledger lines, rebuilt
 # labels, page clones).  BWV held-out confirmed by v4: right 1210/1258 (M7 1208/1261), wrong
 # among agreed 1/1022 (M7 1/1023); Ricordi m. 1/2/12: right 625/679 (M7 614), wrong among
-# agreed 0/549 (M7 0/541); NBA heldout4 with the repairs: all right 97.99 % (M7 96.63 %).
+# agreed 0/549 (M7 0/541); NBA heldout4 as read reads it (ctx:?): all right 96.18 %, with the
+# repairs and the usual bar length 97.37 % (metre given, reader_markeval: 96.34 / 97.99 %).
 DEFAULT_MODEL = D.paths.model("synth", "e11c", "model_m9", "reader.pt")
 CONFIRM_MODEL = D.paths.model("synth", "e11c", "model_v4", "reader.pt")
 CLEF = {"G2": "treble", "F4": "bass", "C1": "soprano", "C3": "alto",
@@ -342,11 +354,20 @@ def main():
                     "for a stronger reader; agreement unchanged.  Clone pages (M9): flags 41 of 131 "
                     "bars with signs outside the vocabulary, two voices or chords, and 18 %% of the "
                     "plain bars (lyrics, figures, hairpins), NBA strips 2.5 %%")
+    ap.add_argument("--repair-bar-q", choices=("usual", "none"), default="usual",
+                    help="the bar length --run-repair measures a bar by where the reading names "
+                    "no metre (read gives the reader ctx:?, so every bar before a printed time "
+                    "signature): usual = the part's usual bar length (homr's), when at least "
+                    "%d %%%% of the part's bars have it; none = such bars are left alone (before "
+                    "17 Dec 2026: the repairs acted only on staves with a printed time "
+                    "signature, about 3 %%%% of them)" % round(100 * USUAL_SHARE))
     ap.add_argument("--run-repair", choices=("on", "off"), default="on",
                     help="ink_heads.repair_runs / repair_32nds: a repeated run one note short (one "
                     "more head in the detector, bar one run note short) gets the missing note; an "
                     "overfull bar that fills when exactly one choice of 16ths is halved gets them as "
-                    "32nds (17 Dec 2026; NBA heldout4 M9: 33 + 49 bars repaired, all wrong -> right)")
+                    "32nds (17 Dec 2026).  A bar is measured by the metre the reading names, else "
+                    "by --repair-bar-q.  NBA heldout4 M9 read with ctx:? as here: 8 + 56 bars "
+                    "repaired, 59 wrong -> right, none right -> wrong, all right 96.18 -> 97.37 %%")
     ap.add_argument("--head-check", choices=("on", "off"), default="on",
                     help="ink_heads: an agreed bar with a run of 3+ equal notes whose head count "
                     "the detector does not show (heads in the bar's strip columns) gets agrees "
@@ -478,6 +499,12 @@ def main():
                 part = b["id"].split("/")[0]
                 lengths[part][homr_bar(b["notes"])[1]] += 1
         usual = {p: c.most_common(1)[0][0] for p, c in lengths.items()}
+        # the repairs' bar length: the usual one where it clearly is the part's metre
+        usual_q = {p: c.most_common(1)[0][0] for p, c in lengths.items()
+                   if a.repair_bar_q == "usual" and
+                   c.most_common(1)[0][1] >= USUAL_SHARE * sum(c.values()) and
+                   c.most_common(1)[0][0] > 0}
+        info["repair_bar_q"] = {p: str(q) for p, q in usual_q.items()}
         result, pages, staves = {}, [], []
         # the bars of rests only, per page image (omrpipe assemble lists them apart, since
         # the checker has nothing to look at there); a page with nothing but those is read too
@@ -558,7 +585,7 @@ def main():
                 if n_dec != a.threads:
                     torch.set_num_threads(a.threads)
                 if a.run_repair == "on":
-                    apply_run_repair(r, maps)
+                    apply_run_repair(r, maps, bar_q=usual_q.get(part))
                 own_clef, own_key, rb = staff_bars(r)
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
                 # and the ink report count them
@@ -689,6 +716,9 @@ def main():
             if b["agrees"] and b.get("heads_ok") is False:
                 out["bars"][k] = dict(b, agrees=False, why="heads")
         out["head_check"] = True
+    if a.run_repair == "on":
+        # the bar length each part's repairs used where the reading names no metre
+        out["run_repair"] = {"bar_q": dict(sorted(info["repair_bar_q"].items()))}
     if a.shift_check:
         for k, b in out["bars"].items():
             if b["agrees"] and b.get("shift_ok") is False:

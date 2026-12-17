@@ -36,6 +36,7 @@ Usage:
 import argparse
 import glob
 import json
+from fractions import Fraction
 import os
 import sys
 from collections import Counter
@@ -172,6 +173,13 @@ def main():
                     help="ink_fermata arc check of the reading (17 Dec 2026): a ^ in a bar "
                     "with script ink but no fermata arc becomes ?^ (uncertain, not scored "
                     "as a fermata); the raw reading stays in the staves file as rd_raw")
+    ap.add_argument("--ctx", choices=("given", "unknown"), default="given",
+                    help="given: the movement's metre is the reader's first token (with "
+                    "--movements); unknown: ctx:? as in read (reader_job), which never knows it")
+    ap.add_argument("--repair-bar-q", choices=("movement", "none"), default="movement",
+                    help="with --ctx unknown: the bar length the repairs measure a bar by where the "
+                    "reading names no metre: the movement's (as read's usual bar length of the "
+                    "part) or none (the repairs act only where a time signature is read)")
     ap.add_argument("--run-repair", choices=("on", "off"), default="on",
                     help="ink_heads.repair_runs and repair_32nds on the reading (17 Dec 2026): a "
                     "repeated run one note short (one more detector head, bar one run note short) "
@@ -212,15 +220,25 @@ def main():
         x = strip_input(z[f"m{r['j']}"], z[f"g{r['j']}"], mode_in)
         prefix = R.ctx_prefix(model, movements, r["mvt"]) if movements \
             else None
+        bar_q = None
+        if a.ctx == "unknown" and prefix is not None:
+            # as read (reader_job): the reader is not told the metre; the repairs get the
+            # movement's bar length, standing in for read's usual bar length of the part
+            t_ = (movements.get(str(r["mvt"])) or {}).get("time", "?")
+            if "/" in t_:
+                num, den = (int(x) for x in t_.split("/"))
+                bar_q = Fraction(4 * num, den)
+            prefix = [T.TOK["ctx:?"]]
         rd = read_strip(model, x, "cpu", prefix=prefix)
         n_v = model.cfg.get("n_vocab", len(T.VOCAB))
         rt = [T.VOCAB[t] for t in rd["ids"] if t < n_v]
         raw, ferm, rep = rt, [], []
         if a.run_repair == "on":
             from .ink_heads import repair_runs, repair_32nds
-            rt, rep = repair_runs(rt, z[f"m{r['j']}"])
+            bq = bar_q if a.repair_bar_q == "movement" else None
+            rt, rep = repair_runs(rt, z[f"m{r['j']}"], bar_q=bq)
             st["runs_repaired"] += len(rep)
-            rt, rep32 = repair_32nds(rt)
+            rt, rep32 = repair_32nds(rt, bar_q=bq)
             st["b32_repaired"] += len(rep32)
             rep = rep + [(e[0], None, None) for e in rep32]
         if a.fermata_arc == "on" and "^" in rt:
