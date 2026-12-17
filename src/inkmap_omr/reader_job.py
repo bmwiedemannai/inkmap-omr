@@ -81,6 +81,28 @@ from .ink_heads import head_counts, reading_heads, run_length, RUN_MIN, repair_r
     repair_32nds  # noqa: E402
 
 
+def ink_by_bar(r, maps, grey):
+    """--ink-report: reader_unexplained on the decoded staff: {bar index: sorted reasons of
+    ink the reading does not account for}, or None when the detector's bars do not match."""
+    from .reader_unexplained import ink_items, explain
+    toks = [T.VOCAB[i] for i in r["ids"]]
+    bars, cur = [], []
+    for t in toks:
+        if t == "|":
+            bars.append(cur)
+            cur = []
+        elif not t.startswith(("ctx:", "clef:", "key:", "time:", "<")):
+            cur.append(t)
+    items, edges, sp = ink_items(maps, grey)
+    rep, why = explain(items, edges, sp, bars, maps.shape[2])
+    if why:
+        return None
+    out = {}
+    for it in rep:
+        out.setdefault(it["bar"], set()).add(it["why"])
+    return {b: sorted(v) for b, v in out.items()}
+
+
 def apply_run_repair(r, maps):
     """--run-repair: ink_heads.repair_runs and repair_32nds on a decoded staff, in place (ids
     and the per-token p / alt / altp; an inserted token gets the values of the token before it).
@@ -313,6 +335,12 @@ def main():
                     help="read every strip again moved N pixels up and down (a staff "
                          "space is 8); an agreed bar whose notes change is not agreed "
                          "(why shift; default 0: off)")
+    ap.add_argument("--ink-report", choices=("on", "off"), default="off",
+                    help="reader_unexplained per bar: 'ink' = reasons of detector ink the reading "
+                    "does not account for (script_extra, dynamic_extra, breathe, ...), information "
+                    "for a stronger reader; agreement unchanged.  Clone pages (M9): flags 41 of 131 "
+                    "bars with signs outside the vocabulary, two voices or chords, and 18 %% of the "
+                    "plain bars (lyrics, figures, hairpins), NBA strips 2.5 %%")
     ap.add_argument("--run-repair", choices=("on", "off"), default="on",
                     help="ink_heads.repair_runs / repair_32nds: a repeated run one note short (one "
                     "more head in the detector, bar one run note short) gets the missing note; an "
@@ -533,6 +561,9 @@ def main():
                 own_clef, own_key, rb = staff_bars(r)
                 hc = head_counts(maps, len(rb)) if a.head_check == "on" and \
                     model_path == a.model else None
+                ink = None
+                if a.ink_report == "on" and model_path == a.model:
+                    ink = ink_by_bar(r, maps, grey)
                 rbs = []
                 if a.shift_check and model_path == a.model:
                     # --shift-check: the same strip moved up and down; a bar whose
@@ -551,7 +582,7 @@ def main():
                 staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
-                               "heads": hc})
+                               "heads": hc, "ink": ink})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
                      "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
@@ -622,6 +653,8 @@ def main():
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
+                if st.get("ink") is not None:
+                    result[mine[n]["id"]]["ink"] = st["ink"].get(i, [])
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
                     result[mine[n]["id"]]["heads_ok"] = \
                         st["heads"][i] == reading_heads(rb[i][0])
