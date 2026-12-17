@@ -48,6 +48,9 @@ Output (--out): {"version": 1, "model": path, "model_sha256": ...,
  three keys are absent and the output is the first reader's alone),
  "ledger_check": true (--ledger-check on: an agreed bar with a ledger-line mismatch
  has agrees false and why "ledger"; --ledger-check off: the key is absent),
+ "head_check": true (--head-check on, default: per bar with a run of 3+ equal notes
+ "heads_ok" (the detector's head count in the bar equals the reading's), an agreed bar
+ with heads_ok false has agrees false and why "heads"; off: neither key),
  "pages": [{"image", "staves_found", "staves_used", "bars", "bars_placed",
             "bars_aligned", "staves_layout", "missing": [bbox], "extra": [bbox]}]}
 A bar without an entry has no reader opinion (no staff found near it, a
@@ -74,6 +77,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
 from .reader_confirm import confirm  # noqa: E402
+from .ink_heads import head_counts, reading_heads, run_length, RUN_MIN  # noqa: E402
 
 # reader M7 (16 Dec 2026): v4 -> round A -> marks rounds M1-M7 (vocabulary v6: marks,
 # dynamics, "?" flags), confirmed by reader v4 (v3 fine-tuned on v9gen2 maps with real
@@ -280,6 +284,11 @@ def main():
                     help="read every strip again moved N pixels up and down (a staff "
                          "space is 8); an agreed bar whose notes change is not agreed "
                          "(why shift; default 0: off)")
+    ap.add_argument("--head-check", choices=("on", "off"), default="on",
+                    help="ink_heads: an agreed bar with a run of 3+ equal notes whose head count "
+                    "the detector does not show (heads in the bar's strip columns) gets agrees "
+                    "false, why 'heads' (17 Dec 2026; NBA held-out M9: 48 of 57 wrong-count bars "
+                    "flagged at 0.6 %% of the right bars; default on)")
     ap.add_argument("--ledger-check", choices=("on", "off"), default="on",
                     help="an agreed bar with a note whose ledger lines the detector does "
                          "not see as its pitch needs is not agreed (why ledger; default on)")
@@ -486,6 +495,8 @@ def main():
                 if n_dec != a.threads:
                     torch.set_num_threads(a.threads)
                 own_clef, own_key, rb = staff_bars(r)
+                hc = head_counts(maps, len(rb)) if a.head_check == "on" and \
+                    model_path == a.model else None
                 rbs = []
                 if a.shift_check and model_path == a.model:
                     # --shift-check: the same strip moved up and down; a bar whose
@@ -503,7 +514,8 @@ def main():
                     t0 = tick("shift", t0)
                 staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
-                               "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages)})
+                               "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
+                               "heads": hc})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
                      "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
@@ -574,6 +586,9 @@ def main():
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
+                if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
+                    result[mine[n]["id"]]["heads_ok"] = \
+                        st["heads"][i] == reading_heads(rb[i][0])
                 if st["rbs"]:
                     result[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
@@ -596,6 +611,11 @@ def main():
             if b["agrees"] and ledger_bad.get(k):
                 out["bars"][k] = dict(b, agrees=False, why="ledger")
         out["ledger_check"] = True
+    if a.head_check == "on":
+        for k, b in out["bars"].items():
+            if b["agrees"] and b.get("heads_ok") is False:
+                out["bars"][k] = dict(b, agrees=False, why="heads")
+        out["head_check"] = True
     if a.shift_check:
         for k, b in out["bars"].items():
             if b["agrees"] and b.get("shift_ok") is False:
