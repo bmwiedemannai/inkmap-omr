@@ -68,8 +68,10 @@ def check(tokens, maps, blobs=None):
     out, info, bi = [], [], 0
     for t in tokens:
         if t == "^":
-            if cuts:
+            if cuts and bi < len(cuts):
                 x0, x1 = cuts[bi], cuts[bi + 1] if bi + 1 < len(cuts) else width
+            elif cuts:
+                x0, x1 = cuts[-1], width    # events after the reading's last barline
             else:
                 x0, x1 = 0, width
             inb = [b for b in blobs if x0 <= b[0] <= x1]

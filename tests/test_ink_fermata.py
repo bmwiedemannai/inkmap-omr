@@ -50,6 +50,13 @@ def test_outside_zone_ignored():
     assert out == TOK and info[0]["why"] == "no script ink"
 
 
+def test_fermata_after_the_last_barline():
+    # a reading that ends without its closing barline on a strip without barline ink
+    t = ["p4", "d4", "|", "p5", "d4", "^"]
+    out, info = F.check(t, strip([(100, 3.0, 2.0, 1.0)]))
+    assert out == t and info == [{"bar": 1, "kept": True, "why": "arc"}]
+
+
 def test_no_fermata_untouched():
     t = ["p4", "d4", "|"]
     assert F.check(t, strip([])) == (t, [])
