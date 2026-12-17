@@ -318,11 +318,13 @@ class Auto:
         # NBA prints one whole rest; free pieces let the label model write
         # r d4. r d32 r d64 ... there, 16 Dec 2026)
         self.whole_rest = whole_rest
-        # rest_canon (17 Dec 2026, label double-check): a rest of the target is written as
-        # one piece when one value (plain, dotted, double-dotted) fills it, else the largest
-        # value that fits comes first; dots only where they fill the rest exactly.  Free
+        # rest_canon (17 Dec 2026, label double-check): no rest piece shorter than the rest's
+        # own grain (rest_grain: its smallest power-of-two unit, at most an 8th), dots only
+        # on 8ths and longer or where they fill the rest exactly; the order and split of
+        # the pieces stay the reading's (the print's: r d8 r d8 after an 8th in 3/8).  Free
         # pieces let the label model write r d8 r d32 r d64 ... (358 garbled bars in the NBA
-        # orchestral labels, 22-104 per other set).
+        # orchestral labels, 22-104 per other set).  (A first version forced one piece /
+        # largest first: it rewrote 475 of 5,064 held-out bars against the print.)
         self.rest_canon = rest_canon
         # tie_split (17 Dec 2026): a target note may be written as a plain value tied to
         # the rest of its length (8th~16th for a dotted 8th, as parts and vocal scores print
@@ -516,13 +518,10 @@ class Auto:
             if self.whole_ok and self.whole_rest:
                 return [T.TOK["d1"]]
             if self.rest_canon and rem.denominator % 3 != 0:
-                exact = [T.TOK[f"d{v}"] for v in T.VALUES
-                         if rem in (T.quarters(v), T.quarters(v, 1), T.quarters(v, 2))]
-                fit = [v for v in T.VALUES if T.quarters(v) <= rem]
-                big = [T.TOK[f"d{max(fit, key=T.quarters)}"]] if fit else []
-                keep = set(exact + big)
-                if self.whole_ok and T.TOK["d1"] in out:
-                    keep.add(T.TOK["d1"])
+                g = rest_grain(rem)
+                keep = [T.TOK[f"d{v}"] for v in T.VALUES if T.quarters(v) >= g]
+                if self.whole_ok:
+                    keep.append(T.TOK["d1"])
                 out = [t for t in out if t in keep] or out
             return out
         if s == "rtup":
@@ -532,7 +531,8 @@ class Auto:
             q = T.quarters(self.rv)
             for tok, dots in ((".", 1), ("..", 2)):
                 if T.quarters(self.rv, dots) <= self.rem and (
-                        not self.rest_canon or T.quarters(self.rv, dots) == self.rem):
+                        not self.rest_canon or self.rv <= 8 or
+                        T.quarters(self.rv, dots) == self.rem):
                     out.append(T.TOK[tok])
             if q <= self.rem:
                 out += [T.TOK["r"]] if self.rem - q > 0 else \
@@ -707,6 +707,15 @@ def spell(midi, key):
             i, a = T.SEMI.index(pc + 1), -1
     o = (midi - a - T.SEMI[i]) // 12 - 1
     return o * 7 + i, a
+
+
+def rest_grain(rem):
+    """the smallest piece a rest of length rem (quarters) may need: its largest power-of-two
+    unit, at most an 8th (rem 1 -> 1/2, 3/4 -> 1/4, 3/8 -> 1/8)."""
+    g = Fraction(1, 2)
+    while g > Fraction(1, 64) and (rem / g).denominator != 1:
+        g /= 2
+    return g
 
 
 def split_dur(q):

@@ -43,7 +43,17 @@ REST = [((F(0), 60, F(1, 2)), (F(1, 2), None, F(3, 2)))]
 def test_rest_canon():
     assert run(["p-2", "d8", "r", "d4", ".", "|"], REST, bar_q=F(2))
     assert run(["p-2", "d8", "r", "d8", "r", "d8", "r", "d8", "|"], REST, bar_q=F(2))
+    # the print's split stays allowed: three 8th rests, or 8th + quarter, or a dotted quarter
     assert run(["p-2", "d8", "r", "d4", ".", "|"], REST, bar_q=F(2), rest_canon=True)
-    assert run(["p-2", "d8", "r", "d4", "r", "d8", "|"], REST, bar_q=F(2), rest_canon=True)
-    assert not run(["p-2", "d8", "r", "d8", "r", "d8", "r", "d8", "|"], REST, bar_q=F(2), rest_canon=True)
+    assert run(["p-2", "d8", "r", "d8", "r", "d8", "r", "d8", "|"], REST, bar_q=F(2), rest_canon=True)
+    assert run(["p-2", "d8", "r", "d8", "r", "d4", "|"], REST, bar_q=F(2), rest_canon=True)
+    # garbage pieces are not: a dotted 16th rest, 32nd rests
     assert not run(["p-2", "d8", "r", "d16", ".", "r", "d4", "r", "d32", "|"], REST, bar_q=F(2), rest_canon=True)
+    assert not run(["p-2", "d8", "r", "d4", "r", "d32", "r", "d32", "r", "d16", "|"], REST, bar_q=F(2), rest_canon=True)
+
+
+def test_rest_grain():
+    assert R.rest_grain(F(1)) == F(1, 2)
+    assert R.rest_grain(F(3, 4)) == F(1, 4)
+    assert R.rest_grain(F(3, 8)) == F(1, 8)
+    assert R.rest_grain(F(4)) == F(1, 2)
