@@ -69,3 +69,92 @@ def reading_heads(events):
     """heads of one bar's parsed events (reader_tokens.parse), grace notes left out."""
     return sum(len(e.get("heads") or []) for e in events
                if e.get("kind") == "note" and not e.get("grace"))
+
+
+def _bar_events(toks, lo, hi):
+    """events of the bar tokens toks[lo:hi]: [(start, end, core tokens)], end exclusive and
+    after the event's dots / triplet mark; marks (a:*, dyn:*, ^, ?*, sm, ~) are not core."""
+    out, cur, start = [], [], None
+    i = lo
+    while i < hi:
+        t = toks[i]
+        if t.startswith(("a:", "dyn:", "?")) or t in ("^", "sm", "~", "g"):
+            i += 1
+            continue
+        if start is None:
+            start = i
+        cur.append(t)
+        i += 1
+        if t.startswith("d") and t[1:].isdigit():
+            while i < hi and toks[i] in (".", "..", "t3"):
+                cur.append(toks[i])
+                i += 1
+            out.append((start, i, cur))
+            cur, start = [], None
+    return out
+
+
+def _quarters(core):
+    from fractions import Fraction
+    v = [x for x in core if x.startswith("d") and x[1:].isdigit()][0]
+    q = Fraction(4, int(v[1:])) if v != "d0" else Fraction(8)
+    if "." in core:
+        q *= Fraction(3, 2)
+    if ".." in core:
+        q *= Fraction(7, 4)
+    if "t3" in core:
+        q *= Fraction(2, 3)
+    return q
+
+
+def repair_runs(tokens, maps, run_min=RUN_MIN):
+    """A repeated run one note short (17 Dec 2026, reader M9's most frequent error on the NBA
+    held-out staves): a bar is repaired when its reading has a run of run_min+ equal notes, the
+    detector shows exactly one head more than the reading, and the bar is short of the metre
+    (the reading's ctx/time token) by exactly one note of the run.  The run gets one more
+    note, equal to its notes, after its last one.  NBA heldout4: M9 33 bars repaired, all 33
+    wrong before and right after, none broken (M10: 28 / 28).
+    -> (tokens, [(bar index, insert position, inserted tokens)])"""
+    from fractions import Fraction
+    metre = None
+    for t in tokens:
+        if t.startswith(("ctx:", "time:")) and not t.endswith("?"):
+            metre = t.split(":")[1]
+            if t.startswith("time:"):
+                break
+    if not metre or "/" not in metre:
+        return list(tokens), []
+    num, den = (int(x) for x in metre.split("/"))
+    bar_q = Fraction(4 * num, den)
+    bars, lo = [], 0
+    for i, t in enumerate(tokens):
+        if t == "|":
+            bars.append((lo, i))
+            lo = i + 1
+    if not bars or "v1" in tokens or "v2" in tokens:
+        return list(tokens), []
+    hc = head_counts(maps, len(bars))
+    if hc is None:
+        return list(tokens), []
+    edits = []
+    for b, (lo, hi) in enumerate(bars):
+        ev = _bar_events(tokens, lo, hi)
+        if not ev or any(t.startswith("time:") for t in tokens[lo:hi]):
+            continue
+        best, run, end = 1, 1, 0
+        for i in range(1, len(ev)):
+            same = ev[i][2] == ev[i - 1][2] and ev[i][2][0] != "r" and "+" not in ev[i][2]
+            run = run + 1 if same else 1
+            if run > best:
+                best, end = run, i
+        heads = sum(1 for e in ev if e[2][0] != "r") + sum(e[2].count("+") for e in ev)
+        total = sum(_quarters(e[2]) for e in ev)
+        if best >= run_min and hc[b] == heads + 1 and total + _quarters(ev[end][2]) == bar_q:
+            pos = ev[end + 1][0] if end + 1 < len(ev) else hi
+            # marks right after the run's last note stay with it: insert before the next
+            # event's first core token, after any marks
+            edits.append((b, pos, list(ev[end][2])))
+    out = list(tokens)
+    for _b, pos, ins in sorted(edits, key=lambda e: -e[1]):
+        out[pos:pos] = ins
+    return out, edits

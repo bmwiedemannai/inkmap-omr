@@ -77,7 +77,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
 from .reader_confirm import confirm  # noqa: E402
-from .ink_heads import head_counts, reading_heads, run_length, RUN_MIN  # noqa: E402
+from .ink_heads import head_counts, reading_heads, run_length, RUN_MIN, repair_runs  # noqa: E402
+
+
+def apply_run_repair(r, maps):
+    """--run-repair: ink_heads.repair_runs on a decoded staff, in place (ids and the per-token
+    p / alt / altp; an inserted token gets the values of the token before it).
+    -> number of bars repaired."""
+    toks = [T.VOCAB[i] for i in r["ids"]]
+    _new, edits = repair_runs(toks, maps)
+    for _b, pos, ins in sorted(edits, key=lambda e: -e[1]):
+        r["ids"][pos:pos] = [T.TOK[t] for t in ins]
+        for k in ("p", "alt", "altp"):
+            v = r.get(k)
+            if v is not None and len(v) >= pos and pos > 0:
+                v[pos:pos] = [v[pos - 1]] * len(ins)
+    if edits:
+        r["runs_repaired"] = len(edits)
+    return len(edits)
 
 # reader M7 (16 Dec 2026): v4 -> round A -> marks rounds M1-M7 (vocabulary v6: marks,
 # dynamics, "?" flags), confirmed by reader v4 (v3 fine-tuned on v9gen2 maps with real
@@ -284,6 +301,10 @@ def main():
                     help="read every strip again moved N pixels up and down (a staff "
                          "space is 8); an agreed bar whose notes change is not agreed "
                          "(why shift; default 0: off)")
+    ap.add_argument("--run-repair", choices=("on", "off"), default="on",
+                    help="ink_heads.repair_runs: a repeated run one note short (one more head in "
+                    "the detector, bar one run note short) gets the missing note before the "
+                    "comparison (17 Dec 2026; NBA heldout4 M9: 33 bars repaired, all wrong -> right)")
     ap.add_argument("--head-check", choices=("on", "off"), default="on",
                     help="ink_heads: an agreed bar with a run of 3+ equal notes whose head count "
                     "the detector does not show (heads in the bar's strip columns) gets agrees "
@@ -494,6 +515,8 @@ def main():
                 t0 = tick("repair", t0)
                 if n_dec != a.threads:
                     torch.set_num_threads(a.threads)
+                if a.run_repair == "on":
+                    apply_run_repair(r, maps)
                 own_clef, own_key, rb = staff_bars(r)
                 hc = head_counts(maps, len(rb)) if a.head_check == "on" and \
                     model_path == a.model else None

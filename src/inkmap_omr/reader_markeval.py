@@ -172,6 +172,10 @@ def main():
                     help="ink_fermata arc check of the reading (17 Dec 2026): a ^ in a bar "
                     "with script ink but no fermata arc becomes ?^ (uncertain, not scored "
                     "as a fermata); the raw reading stays in the staves file as rd_raw")
+    ap.add_argument("--run-repair", choices=("on", "off"), default="on",
+                    help="ink_heads.repair_runs on the reading (17 Dec 2026): a repeated run one "
+                    "note short, shown by one more detector head and a bar one run note short, "
+                    "gets the missing note; the raw reading stays as rd_raw")
     a = ap.parse_args()
     if a.pair:
         return pair(a)
@@ -210,7 +214,11 @@ def main():
         rd = read_strip(model, x, "cpu", prefix=prefix)
         n_v = model.cfg.get("n_vocab", len(T.VOCAB))
         rt = [T.VOCAB[t] for t in rd["ids"] if t < n_v]
-        raw, ferm = rt, []
+        raw, ferm, rep = rt, [], []
+        if a.run_repair == "on":
+            from .ink_heads import repair_runs
+            rt, rep = repair_runs(rt, z[f"m{r['j']}"])
+            st["runs_repaired"] += len(rep)
         if a.fermata_arc == "on" and "^" in rt:
             from .ink_fermata import check
             rt, ferm = check(rt, z[f"m{r['j']}"])
@@ -223,8 +231,10 @@ def main():
                    "n_rd": len(rb), "rd": rt}
             if ferm:
                 row["fermata_arc"] = ferm
-                if raw != rt:
-                    row["rd_raw"] = raw
+            if rep:
+                row["runs_repaired"] = [e[0] for e in rep]
+            if raw != rt:
+                row["rd_raw"] = raw
             sf.write(json.dumps(row) + "\n")
     if sf:
         sf.close()
