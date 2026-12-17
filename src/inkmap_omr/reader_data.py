@@ -560,6 +560,19 @@ def decorate(ev, rng, beams, opts):
             else:
                 i = max(j, i + 1)
     open_slur = 0
+    last_in_bar, first_in_bar, prev, start = {}, {}, None, True
+    for e in ev:
+        if e["kind"] == "bar":
+            if prev is not None:
+                last_in_bar[id(prev)] = prev
+            start = True
+            continue
+        if start and e["kind"] == "note":
+            first_in_bar[id(e)] = e
+        start = start and e["kind"] != "note"
+        prev = e
+    if prev is not None:
+        last_in_bar[id(prev)] = prev
     for k, e in enumerate(notes):
         if e["kind"] != "note":
             continue
@@ -584,9 +597,17 @@ def decorate(ev, rng, beams, opts):
             e["post"] += x
             if MARKS:
                 e.setdefault("art", []).append(ART_OF[x])
-        if e.get("ferm") or rng.random() < opts["ferm"]:
+        if e.get("btr"):
+            e["post"] += e["btr"]
+            if MARKS:
+                e.setdefault("art", []).append("tr")
+        if e.get("ferm") or (rng.random() < opts["ferm"] and (
+                not FERM_PLACE or e["value"] <= 2 or
+                e is last_in_bar.get(id(e)))):
             e["ferm"] = True
             e["post"] += "\\fermata"
+        if opts.get("words") and e is first_in_bar.get(id(e)) and rng.random() < 0.3:
+            e["post"] += "^\\markup \\italic \"%s\"" % rng.choice(WORDS)
         if rng.random() < opts["dyn"]:
             if MARKS_DYN:
                 d = pick_dyn(rng)
@@ -826,6 +847,33 @@ def add_rep_runs(ev, key, rng):
                 i = j
             else:
                 i += 1
+    ev[:] = out
+
+
+def add_baroque_trills(ev, key, rng):
+    """--baroque-trills: eighths -> dotted 16th + two 64ths, quarters ->
+    dotted 8th + two 32nds (bar length kept), trill on the dotted note: the
+    figure of the NBA's mvt 1 whose upright "tr" M8/M9 read as a fermata."""
+    kalt = T.key_alter(key)
+    out, n = [], 0
+    for e in ev:
+        if n < 3 and e["kind"] == "note" and e["value"] in (4, 8) and \
+                not e.get("tup") and not e.get("dots") and "chord" not in e \
+                and not e.get("tie") and rng.random() < 0.5:
+            v = e["value"]
+            step = rng.choice([-1, 1])
+            d2 = e["d"] + step
+            ink = rng.choice(["\\trill", "^\\markup \\upright \"tr\"",
+                              "^\\markup \\upright \\bold \"tr\""])
+            out.append(dict(e, value=2 * v, dots=1, btr=ink))
+            out.append({"kind": "note", "d": d2,
+                        "alter": kalt[T.LETTERS[d2 % 7]], "value": 8 * v,
+                        "dots": 0, "tup": 0, "tie": False})
+            out.append({"kind": "note", "d": e["d"], "alter": e["alter"],
+                        "value": 8 * v, "dots": 0, "tup": 0, "tie": False})
+            n += 1
+        else:
+            out.append(e)
     ev[:] = out
 
 
@@ -1404,6 +1452,20 @@ LEDGER_SHARE = 0.0
 # agreed on; a bar without consensus ends the run).  0: no extra draw.
 CLONE_SHARE = 0.0
 CLONE_DIR = None
+# --baroque-trills S (17 Dec 2026, fermata FP study): this share of the
+# one-voice staves gets the Baroque figure "dotted note + two notes of a
+# quarter of its length" (dotted 16th + two 64ths, dotted 8th + two 32nds)
+# with a trill on the dotted note, half of them as the upright roman "tr" of
+# the NBA (M8/M9 read that "tr" as a fermata).  --ferm-place: random
+# fermatas only on a bar's last event or notes of a half or longer (real
+# fermatas sit there).  --words S: this share of the staves gets italic
+# performance words (simile, dolce ...) over a bar's first note, no token.
+# All 0/off: pages as before.
+BTR_SHARE = 0.0
+FERM_PLACE = False
+WORDS_SHARE = 0.0
+WORDS = ["simile", "dolce", "sempre", "tutti", "solo", "unis.", "cresc.",
+         "espress.", "ten.", "legato", "pizz.", "arco", "staccato"]
 FLAG_KINDS = ["clef", "key", "mr", "rep", "tup"]
 FLAG_W = [3, 2, 3, 2, 2]
 # (no treble <-> bass: 12 steps apart, positions would leave the token range)
@@ -1479,6 +1541,8 @@ def build_staff(rng, k, size):
         add_rep_runs(ev, key, rng)
     if LEDGER_SHARE and rng.random() < LEDGER_SHARE:
         add_ledger_runs(ev, clef, key, rng)
+    if BTR_SHARE and rng.random() < BTR_SHARE:
+        add_baroque_trills(ev, key, rng)
     if FLAGS_SHARE and rng.random() < FLAGS_SHARE:
         nb += add_flag_features(ev, clef, key, time, rng)
     fix_ties(ev)
@@ -2011,8 +2075,9 @@ def degrade_page(gray, var, rng):
 def cmd_gen(a):
     global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
     global MARKS_DYN, FLAGS_SHARE, REP_SHARE, LEDGER_SHARE
-    global CLONE_SHARE, CLONE_DIR
+    global CLONE_SHARE, CLONE_DIR, BTR_SHARE, FERM_PLACE, WORDS_SHARE
     CLONE_SHARE, CLONE_DIR = a.clone_share, a.clone
+    BTR_SHARE, FERM_PLACE, WORDS_SHARE = a.baroque_trills, a.ferm_place, a.words
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
     FLAGS_SHARE = a.flags
     REP_SHARE = a.rep_runs
@@ -2161,6 +2226,14 @@ def main():
     ap.add_argument("--marks-dyn", action="store_true",
                     help="gen: --marks-runs with more dynamics, half sf / fz, "
                     "also as typeset italic letters (reader round M5)")
+    ap.add_argument("--baroque-trills", type=float, default=0.0,
+                    help="gen: share of one-voice staves with dotted note + two "
+                    "short notes and a trill (half as upright roman tr)")
+    ap.add_argument("--ferm-place", action="store_true",
+                    help="gen: random fermatas only on a bar's last note or "
+                    "notes of a half or longer")
+    ap.add_argument("--words", type=float, default=0.0,
+                    help="gen: share of staves with italic words over bar starts")
     ap.add_argument("--clone", default=None,
                     help="gen: clone voices dir (clone_truth.py OUT/voices)")
     ap.add_argument("--clone-share", type=float, default=0.0,
