@@ -108,7 +108,11 @@ def apply_run_repair(r, maps):
 # dynamics, "?" flags), confirmed by reader v4 (v3 fine-tuned on v9gen2 maps with real
 # BWV, Gloria and Requiem bars).  Wrong among agreed on BWV 248 held-out + Ricordi
 # Gloria: M7 alone 0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 % (reader_confirm.py)
-DEFAULT_MODEL = D.paths.model("synth", "e11c", "model_m7", "reader.pt")
+# reader M9 (17 Dec 2026, default since): M7 + rounds M8/M9 (runs, 32nds, ledger lines, rebuilt
+# labels, page clones).  BWV held-out confirmed by v4: right 1210/1258 (M7 1208/1261), wrong
+# among agreed 1/1022 (M7 1/1023); Ricordi m. 1/2/12: right 625/679 (M7 614), wrong among
+# agreed 0/549 (M7 0/541); NBA heldout4 with the repairs: all right 97.99 % (M7 96.63 %).
+DEFAULT_MODEL = D.paths.model("synth", "e11c", "model_m9", "reader.pt")
 CONFIRM_MODEL = D.paths.model("synth", "e11c", "model_v4", "reader.pt")
 CLEF = {"G2": "treble", "F4": "bass", "C1": "soprano", "C3": "alto",
         "C4": "tenor", "G2-8": "treble_8"}

@@ -104,17 +104,18 @@ on.
 |---|---|---|
 | `synth/model/unet_det_N_v9gen2.{pt,onnx}` | general detector, 32 classes | LilyPond renders only |
 | `synth/model/unet_det_{L,M}.{pt,onnx}` | 17-class detectors; the L+M ensemble is the checker's default on scans | LilyPond renders only |
-| `synth/e11c/model_m7/reader.pt` | map reader M7 (15.7 M parameters; notes, marks, dynamics, flags), the default of `read` | reader v4 fine-tuned further on real and synthetic staves, see below |
-| `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters); confirms M7 in `read`, default of `survey` and `adapt` | renders, then fine-tuned on real staves, see below |
+| `synth/e11c/model_m9/reader.pt` | map reader M9 (15.7 M parameters; notes, marks, dynamics, flags), the default of `read` | reader v4 fine-tuned further on real and synthetic staves, see below |
+| `synth/e11c/model_m7/reader.pt` | map reader M7, the default of `read` until 17 Dec 2026 | as M9, two rounds fewer |
+| `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters); confirms M9 in `read`, default of `survey` and `adapt` | renders, then fine-tuned on real staves, see below |
 
 The reader weights (62.8 MB each) are not in git; download them (`read` needs both):
 
 ```sh
-mkdir -p models/synth/e11c/model_v4 models/synth/e11c/model_m7
+mkdir -p models/synth/e11c/model_v4 models/synth/e11c/model_m9
 curl -L -o models/synth/e11c/model_v4/reader.pt \
     https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/reader.pt
-curl -L -o models/synth/e11c/model_m7/reader.pt \
-    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m7/reader.pt
+curl -L -o models/synth/e11c/model_m9/reader.pt \
+    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m9/reader.pt
 sha256sum models/synth/e11c/model_*/reader.pt     # compare with models/MODELS.json
 ```
 
@@ -132,6 +133,14 @@ right than v4 but agrees with homr on more of homr's errors, so `read` accepts a
 only when v4 agrees too (`--confirm`, default v4; `--confirm none` for M7 alone).
 Wrong among agreed bars on held-out BWV 248 and Vivaldi Gloria pages: M7 alone
 0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 %.
+
+Reader M9 (17 Dec 2026) is M7 fine-tuned two more rounds (repeated-note runs and 32nd
+figures, notes on ledger lines, rebuilt labels; LilyPond clones of 16 public-domain
+pages checked by a reader and two judges, 13 of them also as real staves). With the decode-time repairs of `read`
+(`--run-repair`: a run one note short, 32nds read as 16ths; `--head-check`; fermata arc
+check) it gets 98.0 % of the bars of held-out NBA orchestra staves fully right (M7
+96.6 %); on held-out BWV 248 pages and the Ricordi Gloria, confirmed by v4, wrong among
+agreed bars stay at 1 of 1,022 and 0 of 549.
 
 Checkpoints (`.pt`) are Python pickles: load only files you trust. The ONNX exports
 give the same class maps bit for bit.
