@@ -311,12 +311,26 @@ class Auto:
     gives the token ids that may come next, push() takes the chosen one."""
 
     def __init__(self, clef, key, shift, bar_q, bars, prev_last=None,
-                 next_first=None, whole_rest=False):
+                 next_first=None, whole_rest=False, rest_canon=False,
+                 tie_split=False):
         # whole_rest: a whole-bar rest target ("R") is the whole rest only
         # ("r d1 |"), not rest pieces that fill the bar (reader_orchlabels: the
         # NBA prints one whole rest; free pieces let the label model write
         # r d4. r d32 r d64 ... there, 16 Dec 2026)
         self.whole_rest = whole_rest
+        # rest_canon (17 Dec 2026, label double-check): a rest of the target is written as
+        # one piece when one value (plain, dotted, double-dotted) fills it, else the largest
+        # value that fits comes first; dots only where they fill the rest exactly.  Free
+        # pieces let the label model write r d8 r d32 r d64 ... (358 garbled bars in the NBA
+        # orchestral labels, 22-104 per other set).
+        self.rest_canon = rest_canon
+        # tie_split (17 Dec 2026): a target note may be written as a plain value tied to
+        # the rest of its length (8th~16th for a dotted 8th, as parts and vocal scores print
+        # what the text has as one note); the second piece then has to follow with "~".
+        # Without it the label of such a print merges the tied heads (most of the wrong
+        # run/32nd labels the visual check found in the BWV prints).
+        self.tie_split = tie_split
+        self.must_tie = False
         self.bottom = T.CLEF_BOTTOM[clef]
         self.kalt = T.key_alter(key)
         self.clef, self.key, self.shift = clef, key, shift
@@ -457,12 +471,28 @@ class Auto:
                                                       T.POS_MAX + 1)
                     if T.midi_of(self.bottom + pos, self.acc) == m]
         if s == "val":
-            return [T.TOK[f"d{self.ev[self.ei][2][0]}"]]
+            v, dots, tup = self.ev[self.ei][2]
+            out = [T.TOK[f"d{v}"]]
+            if self.tie_split and not tup and not core:
+                q = T.quarters(v, dots)
+                for v2 in T.VALUES:
+                    if v2 != v and T.quarters(v2) < q and \
+                            split_dur(q - T.quarters(v2)) is not None and \
+                            not split_dur(q - T.quarters(v2))[2]:
+                        out.append(T.TOK[f"d{v2}"])
+            return out
         if s == "dot":
-            return [T.TOK["." if self.ev[self.ei][2][1] == 1 else ".."]]
+            v, dots, tup = self.ev[self.ei][2]
+            out = [T.TOK["." if dots == 1 else ".."]]
+            if self.tie_split and not tup and not core and \
+                    split_dur(T.quarters(v, dots) - T.quarters(v)) is not None:
+                out.append(T.TOK["~"])          # plain value, the dots' length tied after it
+            return out
         if s == "tup":
             return [T.TOK["t3"]]
         if s == "post":
+            if self.must_tie:
+                return [T.TOK["~"]]
             out = self._start_set(core=core)
             if core:
                 return out
@@ -485,6 +515,15 @@ class Auto:
                 out.append(T.TOK["d1"])
             if self.whole_ok and self.whole_rest:
                 return [T.TOK["d1"]]
+            if self.rest_canon and rem.denominator % 3 != 0:
+                exact = [T.TOK[f"d{v}"] for v in T.VALUES
+                         if rem in (T.quarters(v), T.quarters(v, 1), T.quarters(v, 2))]
+                fit = [v for v in T.VALUES if T.quarters(v) <= rem]
+                big = [T.TOK[f"d{max(fit, key=T.quarters)}"]] if fit else []
+                keep = set(exact + big)
+                if self.whole_ok and T.TOK["d1"] in out:
+                    keep.add(T.TOK["d1"])
+                out = [t for t in out if t in keep] or out
             return out
         if s == "rtup":
             return [T.TOK["t3"]]
@@ -492,7 +531,8 @@ class Auto:
             out = []
             q = T.quarters(self.rv)
             for tok, dots in ((".", 1), ("..", 2)):
-                if T.quarters(self.rv, dots) <= self.rem:
+                if T.quarters(self.rv, dots) <= self.rem and (
+                        not self.rest_canon or T.quarters(self.rv, dots) == self.rem):
                     out.append(T.TOK[tok])
             if q <= self.rem:
                 out += [T.TOK["r"]] if self.rem - q > 0 else \
@@ -569,6 +609,7 @@ class Auto:
             if t == "~":
                 self.tied = self.last
                 self.tie_ok = False
+                self.must_tie = False
                 return
             if t == "^":
                 self.ferm_ok = self.tie_ok = False
@@ -594,6 +635,15 @@ class Auto:
             self.sub = "val"
         elif s == "val":
             _v, dots, tup = self.ev[self.ei][2]
+            if self.tie_split and t.startswith("d") and int(t[1:]) != _v:
+                # a tied split: this piece plain, the rest of the length tied after it
+                e = self.ev[self.ei]
+                rem = T.quarters(_v, dots, tup) - T.quarters(int(t[1:]))
+                self.ev[self.ei] = (e[0], e[1], (int(t[1:]), 0, 0))
+                self.ev.insert(self.ei + 1, (e[0], e[1], split_dur(rem)))
+                self._note_done()
+                self.must_tie = True
+                return
             if dots:
                 self.sub = "dot"
             elif tup:
@@ -601,6 +651,15 @@ class Auto:
             else:
                 self._note_done()
         elif s == "dot":
+            if t == "~":
+                v, dots, tup = self.ev[self.ei][2]
+                e = self.ev[self.ei]
+                self.ev[self.ei] = (e[0], e[1], (v, 0, 0))
+                self.ev.insert(self.ei + 1, (e[0], e[1], split_dur(T.quarters(v, dots) - T.quarters(v))))
+                self._note_done()
+                self.must_tie = True
+                self._feed("~")
+                return
             if self.ev[self.ei][2][2]:
                 self.sub = "tup"
             else:

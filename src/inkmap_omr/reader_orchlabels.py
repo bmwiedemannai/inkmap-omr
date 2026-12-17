@@ -81,6 +81,8 @@ def main():
         ap.add_argument(f"--{k}", required=True)
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--rest-canon", action="store_true",
+                    help="rests in canonical pieces (reader_real.Auto rest_canon, 17 Dec 2026)")
     ap.add_argument("--heldout", action="store_true",
                     help="label only the held-out movements (evaluation set)")
     a = ap.parse_args()
@@ -155,7 +157,7 @@ def main():
             au = R.Auto(clef, key, 0, bar_q, tg,
                         prev_last=edge(r["first"] - 1, True),
                         next_first=edge(r["last"] + 1, False),
-                        whole_rest=True)
+                        whole_rest=True, rest_canon=a.rest_canon)
             res = R.constrained(model, mem, mmask, au, prefix=prefix)
             if res is not None:
                 break

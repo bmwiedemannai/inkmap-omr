@@ -220,7 +220,8 @@ def cmd_labels(a):
             tg = list(targets)
             res, au = None, None
             for _try in range(4):
-                au = R.Auto(clef, key, shift, bar_q, tg)
+                au = R.Auto(clef, key, shift, bar_q, tg, whole_rest=a.rest_canon,
+                            rest_canon=a.rest_canon, tie_split=a.tie_split)
                 res = R.constrained(model, mem, mmask, au, prefix=prefix)
                 if res is not None:
                     break
@@ -271,6 +272,12 @@ def main():
     ap.add_argument("--min-same", type=int, default=2)
     ap.add_argument("--time-from-fill", action="store_true",
                     help="metre per unit from its truth bars' length (a movement without one time signature)")
+    ap.add_argument("--rest-canon", action="store_true",
+                    help="whole-bar rests as the whole rest, other rests in canonical pieces "
+                    "(reader_real.Auto whole_rest + rest_canon; 17 Dec 2026 label check)")
+    ap.add_argument("--tie-split", action="store_true",
+                    help="a text note may be labelled as tied pieces where the print writes it so "
+                    "(reader_real.Auto tie_split, 17 Dec 2026)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--shard", default="0/1")
     a = ap.parse_args()
