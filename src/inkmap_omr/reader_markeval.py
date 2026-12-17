@@ -168,6 +168,10 @@ def main():
                     help="decode with the flag tokens of vocabulary v6 "
                     "switched off (output bias -1e9): the notes and marks "
                     "a flag-trained reader reads without its flags")
+    ap.add_argument("--fermata-arc", choices=("on", "off"), default="on",
+                    help="ink_fermata arc check of the reading (17 Dec 2026): a ^ in a bar "
+                    "with script ink but no fermata arc becomes ?^ (uncertain, not scored "
+                    "as a fermata); the raw reading stays in the staves file as rd_raw")
     a = ap.parse_args()
     if a.pair:
         return pair(a)
@@ -206,13 +210,22 @@ def main():
         rd = read_strip(model, x, "cpu", prefix=prefix)
         n_v = model.cfg.get("n_vocab", len(T.VOCAB))
         rt = [T.VOCAB[t] for t in rd["ids"] if t < n_v]
+        raw, ferm = rt, []
+        if a.fermata_arc == "on" and "^" in rt:
+            from .ink_fermata import check
+            rt, ferm = check(rt, z[f"m{r['j']}"])
+            st["fermata_demoted"] += sum(1 for f_ in ferm if not f_["kept"])
         lab_bars, truth = label_bars(r)
         rb = split_bars(rt)
         compare(lab_bars, rb, truth, st)
         if sf:
-            sf.write(json.dumps({"id": r["id"], "j": r["j"],
-                                 "n_lab": len(lab_bars), "n_rd": len(rb),
-                                 "rd": rt}) + "\n")
+            row = {"id": r["id"], "j": r["j"], "n_lab": len(lab_bars),
+                   "n_rd": len(rb), "rd": rt}
+            if ferm:
+                row["fermata_arc"] = ferm
+                if raw != rt:
+                    row["rd_raw"] = raw
+            sf.write(json.dumps(row) + "\n")
     if sf:
         sf.close()
     json.dump({"raw": dict(sorted(st.items())), **summary(st)},
