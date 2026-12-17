@@ -95,6 +95,27 @@ def test_baralign():
     assert idx == [0, None, 1, 2, 3] and cost == baralign.GAP
 
 
+def test_onnx_export_names_its_checkpoint():
+    """detector-onnx writes OUT.src as the shipped one is, and `read` (reader_job) takes
+    the first word of that file as the checkpoint's sha256 (skipped without torch)."""
+    try:
+        from inkmap_omr import detector_onnx
+    except ImportError as e:
+        print("skip test_onnx_export_names_its_checkpoint:", e)
+        return
+    pt = os.path.join(paths.MODELS, "synth", "model", "unet_det_N_v9gen2.pt")
+    if not os.path.exists(pt) or not os.path.exists(pt[:-3] + ".onnx.src"):
+        print("skip test_onnx_export_names_its_checkpoint: no model")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "unet_det_N_v9gen2.onnx")
+        with open(out, "wb") as f:
+            f.write(b"stand-in for the export")
+        h = detector_onnx.write_hashes(pt, out)
+        assert open(out + ".sha256").read() == f"{h}  unet_det_N_v9gen2.onnx\n"
+        assert open(out + ".src").read() == open(pt[:-3] + ".onnx.src").read()
+
+
 def test_detector_on_a_drawn_staff():
     """The shipped general detector calls the five drawn lines staff and the paper paper
     (skipped when the models or torch are not there)."""

@@ -9,8 +9,10 @@ The export is UNet._forward (no padding branch: the runtime wrapper
 detector.OrtUNet pads to a multiple of 16 like UNet.forward), opset
 17, dynamic batch/height/width, legacy TorchScript exporter.  The file is
 byte-identical between runs (torch 2.15, onnx 1.23); its sha256 goes next to
-it (OUT.sha256).  The export needs the `onnx` package (inference needs only
-onnxruntime).
+it (OUT.sha256), and so does the sha256 of the checkpoint it came from
+(OUT.src): `read` runs CKPT.onnx in place of CKPT.pt only when CKPT.onnx.src
+names that checkpoint.  The export needs the `onnx` package (inference needs
+only onnxruntime).
 """
 import hashlib
 import os
@@ -43,10 +45,21 @@ def export(ckpt, out=None):
                       opset_version=17, dynamo=False,
                       dynamic_axes={"input": {0: "n", 2: "h", 3: "w"},
                                     "logits": {0: "n", 2: "h", 3: "w"}})
-    h = hashlib.sha256(open(out, "rb").read()).hexdigest()
-    with open(out + ".sha256", "w") as f:
-        f.write(f"{h}  {os.path.basename(out)}\n")
+    h = write_hashes(ckpt, out)
     print(out, os.path.getsize(out), "bytes, sha256", h)
+
+
+def write_hashes(ckpt, out):
+    """OUT.sha256 (the export's own sha256) and OUT.src (the checkpoint's), each as a
+    sha256sum line; -> the export's sha256."""
+    def sha(path):
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    h = sha(out)
+    for ext, digest, of in ((".sha256", h, out), (".src", sha(ckpt), ckpt)):
+        with open(out + ext, "w") as f:
+            f.write(f"{digest}  {os.path.basename(of)}\n")
+    return h
 
 
 def _is_v5(ckpt):
