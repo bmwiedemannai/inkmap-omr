@@ -67,6 +67,30 @@ def test_repair_32nds():
     assert H.repair_32nds(amb)[1] == []
 
 
+def test_metre_per_bar():
+    from fractions import Fraction as F
+    head = ["clef:treble", "key:0"]
+    b44 = ["p4", "d4"] + ["p5", "d16"] * 8 + ["p4", "d4", "|"]      # a full 4/4 bar
+    b34 = ["time:3/4", "p4", "d2", ".", "|"]
+    t = ["ctx:4/4"] + head + b44 + ["p3", "d1", "|"] + b34 + ["p4", "d2", ".", "|"]
+    assert H.bar_metres(t) == [F(4), F(4), F(3), F(3)]
+    # the 4/4 bars before the change to 3/4 are not measured by 3/4 (their 16ths stay)
+    assert H.repair_32nds(t) == (t, [])
+    # no metre known before the time signature: those bars are left alone, the ones after not
+    long34 = ["p4", "d4"] + ["p5", "d16"] * 8 + ["p4", "d4", "|"]   # a quarter too long in 3/4
+    t = ["ctx:?"] + head + long34 + b34 + long34
+    assert H.bar_metres(t) == [None, F(3), F(3)]
+    out, edits = H.repair_32nds(t)
+    assert [e[0] for e in edits] == [2] and out[:len(t) - len(long34)] == t[:len(t) - len(long34)]
+
+
+def test_no_repair_without_a_metre():
+    m = strip([40 + 30 * i for i in range(8)], [])
+    t = ["ctx:?"] + RUN7[1:]
+    assert H.repair_runs(t, m) == (t, [])
+    assert H.repair_32nds(t) == (t, [])
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

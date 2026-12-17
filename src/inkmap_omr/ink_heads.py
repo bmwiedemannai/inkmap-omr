@@ -16,6 +16,8 @@ no wrong one.  Checked only in bars whose reading has a run of RUN_MIN+ equal no
 the count errors are): NBA 48 of 57 wrong-count bars at 29 of 4,583 right bars (0.6 %);
 BWV held-out about 2 bars flagged.  Strips: reader strips, 128 px high, 8 px per staff space, maps uint8 (C, H, W).
 """
+from fractions import Fraction
+
 import numpy as np
 
 HEADS = (2, 16)
@@ -26,7 +28,7 @@ RUN_MIN = 3
 
 
 def ink_heads(maps):
-    """[(x centre, count)] of the head components of a strip."""
+    """([(x centre, count)] of the head components of a strip, its class map, its staff space)."""
     import cv2
     sp = maps.shape[1] / 16
     cls = maps.argmax(0)
@@ -51,6 +53,20 @@ def head_counts(maps, n_bars):
         return None
     cuts = [0] + edges + [maps.shape[2]]
     return [sum(k for x, k in blobs if cuts[b] <= x < cuts[b + 1]) for b in range(n_bars)]
+
+
+def bar_metres(tokens):
+    """Per bar of the reading (as its "|" close them) the bar length in quarters of the metre
+    that holds there: the staff's ctx token, then every printed time signature from its own bar
+    on; None where the reading names no metre (ctx:? and no time signature so far)."""
+    out, q = [], None
+    for t in tokens:
+        if t.startswith(("ctx:", "time:")) and "/" in t:
+            num, den = (int(x) for x in t.split(":")[1].split("/"))
+            q = Fraction(4 * num, den)
+        elif t == "|":
+            out.append(q)
+    return out
 
 
 def run_length(events):
@@ -95,7 +111,6 @@ def _bar_events(toks, lo, hi):
 
 
 def _quarters(core):
-    from fractions import Fraction
     v = [x for x in core if x.startswith("d") and x[1:].isdigit()][0]
     q = Fraction(4, int(v[1:])) if v != "d0" else Fraction(8)
     if "." in core:
@@ -111,27 +126,18 @@ def repair_runs(tokens, maps, run_min=RUN_MIN):
     """A repeated run one note short (17 Dec 2026, reader M9's most frequent error on the NBA
     held-out staves): a bar is repaired when its reading has a run of run_min+ equal notes, the
     detector shows exactly one head more than the reading, and the bar is short of the metre
-    (the reading's ctx/time token) by exactly one note of the run.  The run gets one more
+    (bar_metres: the reading's ctx token or the time signature that holds in the bar; a staff
+    without either is left alone) by exactly one note of the run.  The run gets one more
     note, equal to its notes, after its last one.  NBA heldout4: M9 33 bars repaired, all 33
     wrong before and right after, none broken (M10: 28 / 28).
     -> (tokens, [(bar index, insert position, inserted tokens)])"""
-    from fractions import Fraction
-    metre = None
-    for t in tokens:
-        if t.startswith(("ctx:", "time:")) and not t.endswith("?"):
-            metre = t.split(":")[1]
-            if t.startswith("time:"):
-                break
-    if not metre or "/" not in metre:
-        return list(tokens), []
-    num, den = (int(x) for x in metre.split("/"))
-    bar_q = Fraction(4 * num, den)
+    metres = bar_metres(tokens)
     bars, lo = [], 0
     for i, t in enumerate(tokens):
         if t == "|":
             bars.append((lo, i))
             lo = i + 1
-    if not bars or "v1" in tokens or "v2" in tokens:
+    if not any(metres) or "v1" in tokens or "v2" in tokens:
         return list(tokens), []
     hc = head_counts(maps, len(bars))
     if hc is None:
@@ -139,7 +145,8 @@ def repair_runs(tokens, maps, run_min=RUN_MIN):
     edits = []
     for b, (lo, hi) in enumerate(bars):
         ev = _bar_events(tokens, lo, hi)
-        if not ev or any(t.startswith("time:") for t in tokens[lo:hi]):
+        bar_q = metres[b]
+        if not ev or bar_q is None or any(t.startswith("time:") for t in tokens[lo:hi]):
             continue
         best, run, end = 1, 1, 0
         for i in range(1, len(ev)):
@@ -162,30 +169,24 @@ def repair_runs(tokens, maps, run_min=RUN_MIN):
 
 def repair_32nds(tokens):
     """32nds read as 16ths (17 Dec 2026, reader M9's most frequent error in bars with 32nds on
-    the NBA held-out staves): a bar longer than the metre (the reading's ctx/time token) where
+    the NBA held-out staves): a bar longer than the metre (bar_metres: the reading's ctx token
+    or the time signature that holds in the bar; a staff without either is left alone) where
     halving exactly one choice of plain 16ths - all of them, or one run of consecutive ones -
     makes it fill gets those 16ths as 32nds; two choices that fit: left as it is.  NBA heldout4:
     M9 49 bars repaired, all wrong before and right after (M10: 46 of 47).
     -> (tokens, [(bar index, [token positions changed])])"""
-    from fractions import Fraction
-    metre = None
-    for t in tokens:
-        if t.startswith(("ctx:", "time:")) and not t.endswith("?"):
-            metre = t.split(":")[1]
-            if t.startswith("time:"):
-                break
-    if not metre or "/" not in metre or "v1" in tokens or "v2" in tokens:
+    metres = bar_metres(tokens)
+    if not any(metres) or "v1" in tokens or "v2" in tokens:
         return list(tokens), []
-    num, den = (int(x) for x in metre.split("/"))
-    bar_q = Fraction(4 * num, den)
     out, edits, lo, b = list(tokens), [], 0, 0
     for i, t in enumerate(tokens):
         if t != "|":
             continue
         hi = i
         ev = _bar_events(tokens, lo, hi)
+        bar_q = metres[b]
         lo, b = i + 1, b + 1
-        if not ev or any(x.startswith("time:") for x in tokens[ev[0][0]:hi]):
+        if not ev or bar_q is None or any(x.startswith("time:") for x in tokens[ev[0][0]:hi]):
             continue
         total = sum(_quarters(e[2]) for e in ev)
         if total <= bar_q:
