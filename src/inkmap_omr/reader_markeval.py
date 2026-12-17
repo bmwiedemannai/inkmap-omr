@@ -176,10 +176,11 @@ def main():
     ap.add_argument("--ctx", choices=("given", "unknown"), default="given",
                     help="given: the movement's metre is the reader's first token (with "
                     "--movements); unknown: ctx:? as in read (reader_job), which never knows it")
-    ap.add_argument("--repair-bar-q", choices=("movement", "none"), default="movement",
+    ap.add_argument("--repair-bar-q", choices=("movement", "label", "none"), default="movement",
                     help="with --ctx unknown: the bar length the repairs measure a bar by where the "
                     "reading names no metre: the movement's (as read's usual bar length of the "
-                    "part) or none (the repairs act only where a time signature is read)")
+                    "part), label (the metre the row's label forces: one movement holding a whole work) or "
+                    "none (the repairs act only where a time signature is read)")
     ap.add_argument("--run-repair", choices=("on", "off"), default="on",
                     help="ink_heads.repair_runs and repair_32nds on the reading (17 Dec 2026): a "
                     "repeated run one note short (one more detector head, bar one run note short) "
@@ -221,11 +222,19 @@ def main():
         prefix = R.ctx_prefix(model, movements, r["mvt"]) if movements \
             else None
         bar_q = None
+        if a.repair_bar_q == "label":
+            # the metre the labeller forced (reader_n9 --time-from-fill: per unit), standing in for
+            # read's usual bar length of the part
+            ct = next((T.VOCAB[t] for t in r["sets"]["truth"]["ids"]
+                       if T.VOCAB[t].startswith("ctx:") and "/" in T.VOCAB[t]), None)
+            if ct:
+                num, den = (int(x) for x in ct[4:].split("/"))
+                bar_q = Fraction(4 * num, den)
         if a.ctx == "unknown" and prefix is not None:
             # as read (reader_job): the reader is not told the metre; the repairs get the
             # movement's bar length, standing in for read's usual bar length of the part
             t_ = (movements.get(str(r["mvt"])) or {}).get("time", "?")
-            if "/" in t_:
+            if "/" in t_ and bar_q is None:
                 num, den = (int(x) for x in t_.split("/"))
                 bar_q = Fraction(4 * num, den)
             prefix = [T.TOK["ctx:?"]]
@@ -235,7 +244,7 @@ def main():
         raw, ferm, rep = rt, [], []
         if a.run_repair == "on":
             from .ink_heads import repair_runs, repair_32nds
-            bq = bar_q if a.repair_bar_q == "movement" else None
+            bq = bar_q if a.repair_bar_q in ("movement", "label") else None
             rt, rep = repair_runs(rt, z[f"m{r['j']}"], bar_q=bq)
             st["runs_repaired"] += len(rep)
             rt, rep32 = repair_32nds(rt, bar_q=bq)
