@@ -152,6 +152,12 @@ def cmd_train(a):
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)
     X, C, O, K, S = load_npz(a.data, a.grey_only)
+    if a.exclude_groups:
+        drop = set(open(a.exclude_groups).read().split())
+        keep = np.array([g not in drop for g in load_npz.groups])
+        X, C, O, K, S = X[keep], C[keep], O[keep], K[keep], S[keep]
+        load_npz.groups = load_npz.groups[keep]
+        print("left out", int((~keep).sum()), "rows of excluded groups", flush=True)
     n = len(X)
     # validation: a fixed share of the pages of every source (a page's staffs are all on one side)
     groups = load_npz.groups
@@ -177,11 +183,24 @@ def cmd_train(a):
     def batch(ids, aug):
         x = Xt[torch.from_numpy(ids)].to(dev).float().div_(255)    # uint8 to the device, then float
         if aug:
-            # shifts of up to 1 staff space across (homr's staff grid starts the staff up to a space off the
-            # detector's staff finder) and 2 px up/down (the strip's centre line), ink strength
-            dx, dy = rng.integers(-8, 9), rng.integers(-2, 3)
+            # shifts of up to 1.5 staff spaces across (homr's staff grid starts the staff up to a space or two off
+            # the detector's staff finder) and 2 px up/down (the strip's centre line), ink strength
+            dx, dy = rng.integers(-a.shift, a.shift + 1), rng.integers(-2, 3)
             x = torch.roll(x, shifts=(int(dy), int(dx)), dims=(2, 3))
             x = x * float(rng.uniform(0.7, 1.15))
+            if a.scale > 0:
+                # another staff-space estimate (homr's) scales the piece around its centre line
+                f = float(rng.uniform(1 - a.scale, 1 + a.scale))
+                h, w = x.shape[2], x.shape[3]
+                y = torch.nn.functional.interpolate(x, scale_factor=f, mode="bilinear", align_corners=False)
+                out = torch.zeros_like(x)
+                yh, yw = y.shape[2], y.shape[3]
+                top = (yh - h) // 2
+                if top >= 0:
+                    out[:, :, :, :min(w, yw)] = y[:, :, top:top + h, :min(w, yw)]
+                else:
+                    out[:, :, -top:-top + yh, :min(w, yw)] = y[:, :, :, :min(w, yw)]
+                x = out
         return (x.to(dev), torch.from_numpy(C[ids]).to(dev), torch.from_numpy(O[ids]).to(dev),
                 torch.from_numpy(K[ids]).to(dev))
 
@@ -319,6 +338,9 @@ def main():
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--src-weight", default="", help="sampling weight per source, e.g. synth=1,real=2")
     t.add_argument("--grey-only", action="store_true", help="the grey channel alone (for homr)")
+    t.add_argument("--shift", type=int, default=8, help="random shift across, px (8 px = 1 staff space)")
+    t.add_argument("--scale", type=float, default=0.0, help="random scale around the centre line, e.g. 0.1")
+    t.add_argument("--exclude-groups", default="", help="file of page groups (strips-dir/page) to leave out")
     t.add_argument("--no-amp", action="store_true", help="float32 throughout (default on a GPU: float16 autocast)")
     e = sub.add_parser("eval")
     e.add_argument("--model", required=True)
