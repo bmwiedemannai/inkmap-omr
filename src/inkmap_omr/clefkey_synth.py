@@ -40,6 +40,8 @@ MID = {("G", 2): "b'", ("G", 1): "d''", ("C", 1): "g'", ("C", 2): "e'", ("C", 3)
 STEPS = "cdefgab"
 NAMES = ["Fl.", "Ob.", "Cl.", "Fag.", "Cor.", "Tr.", "Trb.", "Timp.", "Vl. I", "Vl. II", "Va.", "Vc.", "Cb.",
          "S.", "A.", "T.", "B.", "Sopr.", "Alto", "Ten.", "Basso", ""]
+V3 = os.environ.get("CK_SYNTH_V3", "0") == "1"   # round 3 additions (lyrics, heavy start bars, more C clefs)
+V3_WEIGHT = {"soprano": 9, "alto": 11, "tenor": 10}
 TIMES = ["4/4", "3/4", "2/4", "6/8", "3/8", "2/2", "C", "12/8", "9/8"]
 
 
@@ -86,7 +88,7 @@ def page_ly(rng, page):
         keys_common = rng.choice(list(TONIC))
         for _s in range(n):
             names = list(CLEFS)
-            clef = rng.choices(names, [CLEFS[c][3] for c in names])[0]
+            clef = rng.choices(names, [V3_WEIGHT.get(c, CLEFS[c][3]) if V3 else CLEFS[c][3] for c in names])[0]
             if clef in ("alto", "tenor", "baritone") and varc:
                 clef = {"alto": "altovarC", "tenor": "tenorvarC", "baritone": "baritonevarC"}[clef]
             sign, line, octv, _w = CLEFS[clef]
@@ -108,18 +110,38 @@ def page_ly(rng, page):
             name = rng.choice(NAMES) if rng.random() < 0.5 else ""
             iname = f'\\with {{ instrumentName = "{name}" shortInstrumentName = "{name}" }}' if name else ""
             music = staff_music(rng, lab)
-            staffs.append(f"\\new Staff {iname} {{ {' '.join(mods)} {cl} \\key {TONIC[lab['key']]} \\major {tm} "
+            body_staff = (f"\\new Staff {iname} {{ {' '.join(mods)} {cl} \\key {TONIC[lab['key']]} \\major {tm} "
                           f"\\cadenzaOn {music} \\cadenzaOff \\bar \"|\" }}")
+            if V3 and rng.random() < 0.35:
+                # lyrics under or over the staff, as in vocal parts (BGA voice strips carry both)
+                words = " ".join(rng.choice(["Eh", "re", "sei", "dir", "Gott", "Lob", "und", "Dank", "Herr", "Ho",
+                                             "san", "na", "Ky", "ri", "e", "Glo", "ri", "a"])
+                                 for _ in range(music.count(" ") + 1))
+                sid = f"s{len(staffs)}"
+                where = f'\\with {{ alignAboveContext = "{sid}" }}' if rng.random() < 0.4 else \
+                    f'\\with {{ alignBelowContext = "{sid}" }}'
+                body_staff = (f'\\new Staff = "{sid}" {iname} {{ \\new Voice = "v{sid}" {{ {" ".join(mods)} {cl} '
+                              f'\\key {TONIC[lab["key"]]} \\major {tm} \\cadenzaOn {music} \\cadenzaOff \\bar "|" }} }} '
+                              f'\\new Lyrics {where} \\lyricsto "v{sid}" {{ {words} }}')
+            staffs.append(body_staff)
         body = "\n".join(staffs)
         if group and n > 1:
             body = f"\\new {group} << {body} >>"
         else:
             body = f"<< {body} >>"
         lw = rng.uniform(0.55, 1.0) * width
+        start = ""
+        if V3 and rng.random() < 0.5:
+            # a heavy start bar (old prints: a thick line, often with a thin one, right before the clef), also on
+            # single staffs, and brackets of other weights
+            start = (f"\\override SystemStartBar.collapse-height = #1 "
+                     f"\\override SystemStartBar.thickness = #{rng.uniform(1.5, 9):.1f} }} "
+                     f"\\context {{ \\StaffGroup \\override SystemStartBracket.thickness = #{rng.uniform(0.2, 0.8):.2f} }} "
+                     f"\\context {{ \\ChoirStaff \\override SystemStartBracket.thickness = #{rng.uniform(0.2, 0.8):.2f} ")
         # no line breaks: a staff whose music ends early leaves a broken system's later lines, and the page
         # would show more staffs than are labelled (a long system runs past the margin instead)
         out.append(f"\\score {{ {body} \\layout {{ line-width = {lw:.1f}\\mm "
-                   f"\\context {{ \\Score \\omit BarNumber "
+                   f"\\context {{ \\Score \\omit BarNumber {start}"
                    f"\\override NonMusicalPaperColumn.line-break-permission = ##f }} }} }}")
         labels.append(sys_lab)
     return "\n".join(out), labels
