@@ -67,6 +67,8 @@ def cmd_strips(a):
     torch.set_grad_enabled(False)
     if a.det_model:             # any fine detector, e.g. v9gen2 (reader v4)
         model = load_model(a.det_model, fine=True)
+        if a.device != "cpu":
+            model = model.to(a.device)
     elif a.det == "v5":
         model = load_model(D.V5_MODEL, fine=True)
     else:
@@ -98,7 +100,7 @@ def cmd_strips(a):
         if os.path.exists(cf):
             cls = np.load(cf)["cls"]
         else:
-            cls = D.predict_dev(model, gray)
+            cls = D.predict_dev(model, gray, device=a.device)
             np.savez_compressed(cf, cls=cls)
         staff = cls == 1
         sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
@@ -1074,6 +1076,8 @@ def main():
     ap.add_argument("--model")
     ap.add_argument("--det", default="lm", choices=["lm", "v5"],
                     help="strips: detector v5 (32 classes, reader v2) or L+M (v1)")
+    ap.add_argument("--device", default="cpu",
+                    help="strips: the detector's device (cuda for a GPU; the maps are the same up to float rounding)")
     ap.add_argument("--det-model", default=None,
                     help="strips: a detector model file with its own classes "
                          "(e.g. unet_det_N_v9gen2.pt); wins over --det")
