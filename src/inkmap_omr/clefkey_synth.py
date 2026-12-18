@@ -141,8 +141,8 @@ def page_ly(rng, page):
         # no line breaks: a staff whose music ends early leaves a broken system's later lines, and the page
         # would show more staffs than are labelled (a long system runs past the margin instead)
         out.append(f"\\score {{ {body} \\layout {{ line-width = {lw:.1f}\\mm "
-                   f"\\context {{ \\Score \\omit BarNumber {start}"
-                   f"\\override NonMusicalPaperColumn.line-break-permission = ##f }} }} }}")
+                   f"\\context {{ \\Score \\omit BarNumber "
+                   f"\\override NonMusicalPaperColumn.line-break-permission = ##f {start}}} }} }}")
         labels.append(sys_lab)
     return "\n".join(out), labels
 
