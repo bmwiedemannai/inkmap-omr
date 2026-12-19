@@ -11,6 +11,8 @@ narrow (the detector reads them fast); damage (blur, 1-bit, thinning / thickenin
 added by --degrade after rendering.
 Labels: OUT/labels/<page>.json  [[{clef, sign, line, octave, key, time}, ... per staff top to bottom], ... per system]
 Deterministic: seed per page (SEED + page number).
+Rounds: CK_SYNTH_V3=1, CK_SYNTH_V4=1, CK_SYNTH_V5=1 (each implies the earlier ones; without them the output of the
+earlier rounds is unchanged).
 usage: clefkey_synth.py OUT_DIR --pages N [--first K] [--seed S] [--degrade]
 """
 import argparse
@@ -43,11 +45,18 @@ NAMES = ["Fl.", "Ob.", "Cl.", "Fag.", "Cor.", "Tr.", "Trb.", "Timp.", "Vl. I", "
 # round 4 additions (with round 3's): a key signature with no clef before it (the clef not reprinted or cut off by
 # the crop: label "none" with the key), C clefs with no key more often, C / alla breve time more often, and a first
 # note with an accidental right after a key-less clef (BGA Nr. 5 tenor: C4 clef, C time, a sharp read as F4)
-V4 = os.environ.get("CK_SYNTH_V4", "0") == "1"
+# round 5 (unseen works: hand copies, old prints, a key signature touching the time signature): other music fonts
+# (two handwritten, four engraved; LILYPOND_DATADIR must hold them in fonts/otf), a double line right before the clef
+# (hand copies draw one at every staff start), the time signature pushed into the key signature, and a slight
+# elastic warp (--degrade) for the look of handwriting
+V5 = os.environ.get("CK_SYNTH_V5", "0") == "1"
+V4 = V5 or os.environ.get("CK_SYNTH_V4", "0") == "1"
 V3 = V4 or os.environ.get("CK_SYNTH_V3", "0") == "1"   # round 3 additions (lyrics, heavy start bars, more C clefs)
 V3_WEIGHT = {"soprano": 9, "alto": 11, "tenor": 10}
 TIMES = ["4/4", "3/4", "2/4", "6/8", "3/8", "2/2", "C", "12/8", "9/8"]
 TIMES_W4 = [2, 1, 1, 1, 1, 3, 4, 1, 1]
+FONTS = ["haydn", "beethoven", "sebastiano", "gutenberg1939", "lilyjazz", "improviso"]  # none has the varC glyph
+START_BARS = [".|", "||", "|", ".|."]
 
 
 def shift(pitch, steps):
@@ -80,6 +89,9 @@ def page_ly(rng, page):
            "right-margin = 4\\mm top-margin = 6\\mm bottom-margin = 6\\mm ragged-right = ##t "
            "system-system-spacing.basic-distance = #%d print-page-number = ##f tagline = ##f }"
            % (width + 14, rng.randint(9, 16))]
+    font = rng.choice(FONTS) if V5 and rng.random() < 0.5 else None
+    if font:
+        out.append('\\paper { #(define fonts (set-global-fonts #:music "%s" #:brace "%s")) }' % (font, font))
     labels = []
     used = 0
     budget = rng.randint(10, 16)          # staffs per page
@@ -92,7 +104,8 @@ def page_ly(rng, page):
             time_ = rng.choices(TIMES, TIMES_W4)[0] if rng.random() < 0.5 else None
         else:
             time_ = rng.choice(TIMES) if rng.random() < 0.3 else None
-        varc = rng.random() < 0.4
+        varc = rng.random() < 0.4 and font is None
+        start_bar = rng.choice(START_BARS) if V5 and rng.random() < 0.15 else None
         sys_lab, staffs = [], []
         keys_common = rng.choice(list(TONIC))
         for _s in range(n):
@@ -109,6 +122,8 @@ def page_ly(rng, page):
             key_only = V4 and clef == "none" and rng.random() < 0.6
             lab = {"clef": clef, "sign": sign, "line": line, "octave": octv,
                    "key": key if clef != "none" or key_only else 0, "time": time_}
+            if V5:
+                lab.update(font=font or "emmentaler", start_bar=start_bar)
             sys_lab.append(lab)
             mods = []
             if clef == "none":
@@ -118,8 +133,13 @@ def page_ly(rng, page):
                 cl = f'\\clef "{clef}"'
             if time_ is None:
                 mods.append("\\omit Staff.TimeSignature")
+            elif V5 and lab["key"] != 0 and rng.random() < 0.15:
+                # crowded engraving: the time signature touches or overlaps the last accidental of the key
+                mods.append(f"\\override Staff.TimeSignature.extra-offset = #'({-rng.uniform(0.5, 1.2):.2f} . 0)")
             tm = f"\\time {time_}" if time_ and time_ != "C" else ("\\defaultTimeSignature \\time 4/4"
                                                                     if time_ == "C" else "\\time 4/4")
+            if start_bar and not staffs:
+                tm += f' \\bar "{start_bar}"'
             name = rng.choice(NAMES) if rng.random() < 0.5 else ""
             iname = f'\\with {{ instrumentName = "{name}" shortInstrumentName = "{name}" }}' if name else ""
             music = staff_music(rng, lab)
@@ -153,6 +173,10 @@ def page_ly(rng, page):
                      f"\\context {{ \\ChoirStaff \\override SystemStartBracket.thickness = #{rng.uniform(0.2, 0.8):.2f} ")
         # no line breaks: a staff whose music ends early leaves a broken system's later lines, and the page
         # would show more staffs than are labelled (a long system runs past the margin instead)
+        if start_bar:
+            # the bar line goes before the clef, as drawn in hand copies
+            start += ("\\override BreakAlignment.break-align-orders = #(make-vector 3 '(left-edge staff-bar clef "
+                      "key-cancellation key-signature time-signature)) ")
         out.append(f"\\score {{ {body} \\layout {{ line-width = {lw:.1f}\\mm "
                    f"\\context {{ \\Score \\omit BarNumber "
                    f"\\override NonMusicalPaperColumn.line-break-permission = ##f {start}}} }} }}")
@@ -177,6 +201,17 @@ def degrade(path, rng):
         h, w = im.shape
         m = cv2.getRotationMatrix2D((w / 2, h / 2), rng.uniform(-0.6, 0.6), 1.0)
         im = cv2.warpAffine(im, m, (w, h), borderValue=255)
+    if V5 and rng.random() < 0.3:
+        # slight elastic warp: smooth random displacements of about a pixel (the unsteady line of a pen)
+        h, w = im.shape
+        g = np.random.default_rng(rng.randint(0, 1 << 30))
+        amp, sigma = rng.uniform(0.6, 1.6), rng.uniform(6, 14)
+        dx = cv2.GaussianBlur(g.normal(0, 1, (h, w)).astype(np.float32), (0, 0), sigma)
+        dy = cv2.GaussianBlur(g.normal(0, 1, (h, w)).astype(np.float32), (0, 0), sigma)
+        dx *= amp / max(float(np.abs(dx).max()), 1e-6)
+        dy *= amp / max(float(np.abs(dy).max()), 1e-6)
+        xs, ys = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        im = cv2.remap(im, xs + dx, ys + dy, cv2.INTER_LINEAR, borderValue=255)
     if rng.random() < 0.4:
         im = np.clip(im.astype(np.int16) - rng.randint(0, 40) + np.random.default_rng(
             rng.randint(0, 1 << 30)).normal(0, rng.uniform(2, 12), im.shape), 0, 255).astype(np.uint8)
@@ -192,6 +227,9 @@ def main():
     ap.add_argument("--degrade", action="store_true")
     ap.add_argument("--dpi", type=int, default=300)
     a = ap.parse_args()
+    if V5 and not os.path.exists(os.path.join(os.environ.get("LILYPOND_DATADIR", "/nonexistent"), "fonts", "otf",
+                                              "lilyjazz-20.otf")):
+        raise SystemExit("CK_SYNTH_V5 needs LILYPOND_DATADIR: a copy of LilyPond's data dir with the fonts in fonts/otf")
     os.makedirs(f"{a.out}/pages", exist_ok=True)
     os.makedirs(f"{a.out}/labels", exist_ok=True)
     for p in range(a.first, a.first + a.pages):
