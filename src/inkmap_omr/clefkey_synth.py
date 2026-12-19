@@ -40,9 +40,14 @@ MID = {("G", 2): "b'", ("G", 1): "d''", ("C", 1): "g'", ("C", 2): "e'", ("C", 3)
 STEPS = "cdefgab"
 NAMES = ["Fl.", "Ob.", "Cl.", "Fag.", "Cor.", "Tr.", "Trb.", "Timp.", "Vl. I", "Vl. II", "Va.", "Vc.", "Cb.",
          "S.", "A.", "T.", "B.", "Sopr.", "Alto", "Ten.", "Basso", ""]
-V3 = os.environ.get("CK_SYNTH_V3", "0") == "1"   # round 3 additions (lyrics, heavy start bars, more C clefs)
+# round 4 additions (with round 3's): a key signature with no clef before it (the clef not reprinted or cut off by
+# the crop: label "none" with the key), C clefs with no key more often, C / alla breve time more often, and a first
+# note with an accidental right after a key-less clef (BGA Nr. 5 tenor: C4 clef, C time, a sharp read as F4)
+V4 = os.environ.get("CK_SYNTH_V4", "0") == "1"
+V3 = V4 or os.environ.get("CK_SYNTH_V3", "0") == "1"   # round 3 additions (lyrics, heavy start bars, more C clefs)
 V3_WEIGHT = {"soprano": 9, "alto": 11, "tenor": 10}
 TIMES = ["4/4", "3/4", "2/4", "6/8", "3/8", "2/2", "C", "12/8", "9/8"]
+TIMES_W4 = [2, 1, 1, 1, 1, 3, 4, 1, 1]
 
 
 def shift(pitch, steps):
@@ -58,9 +63,10 @@ def shift(pitch, steps):
 def staff_music(rng, lab):
     mid = MID[(lab["sign"], lab["line"])]
     notes = []
+    first = 0.6 if V4 and lab["key"] == 0 else 0.35
     for i in range(rng.randint(2, 8)):
         p = shift(mid, rng.randint(-6, 6))
-        if rng.random() < (0.35 if i == 0 else 0.1):
+        if rng.random() < (first if i == 0 else 0.1):
             p = p[0] + rng.choice(["is", "es", "isis" if rng.random() < 0.1 else "is"]) + p[1:]
         notes.append(p + rng.choice(["4", "8", "2", "16", "4."]))
     return " ".join(notes)
@@ -82,24 +88,31 @@ def page_ly(rng, page):
         n = min(n, budget - used)
         used += n
         group = rng.choice(["StaffGroup", "ChoirStaff", "GrandStaff", None])
-        time_ = rng.choice(TIMES) if rng.random() < 0.3 else None
+        if V4:
+            time_ = rng.choices(TIMES, TIMES_W4)[0] if rng.random() < 0.5 else None
+        else:
+            time_ = rng.choice(TIMES) if rng.random() < 0.3 else None
         varc = rng.random() < 0.4
         sys_lab, staffs = [], []
         keys_common = rng.choice(list(TONIC))
         for _s in range(n):
             names = list(CLEFS)
-            clef = rng.choices(names, [V3_WEIGHT.get(c, CLEFS[c][3]) if V3 else CLEFS[c][3] for c in names])[0]
+            clef = rng.choices(names, [(7 if V4 and c == "none" else V3_WEIGHT.get(c, CLEFS[c][3])) if V3
+                                       else CLEFS[c][3] for c in names])[0]
             if clef in ("alto", "tenor", "baritone") and varc:
                 clef = {"alto": "altovarC", "tenor": "tenorvarC", "baritone": "baritonevarC"}[clef]
             sign, line, octv, _w = CLEFS[clef]
             key = keys_common if rng.random() < 0.7 else rng.choices(list(TONIC), [3 if abs(k) <= 4 else 1
                                                                                   for k in TONIC])[0]
+            if V4 and sign == "C" and rng.random() < 0.3:
+                key = 0
+            key_only = V4 and clef == "none" and rng.random() < 0.6
             lab = {"clef": clef, "sign": sign, "line": line, "octave": octv,
-                   "key": 0 if clef == "none" else key, "time": time_}
+                   "key": key if clef != "none" or key_only else 0, "time": time_}
             sys_lab.append(lab)
             mods = []
             if clef == "none":
-                mods += ["\\omit Staff.Clef", "\\omit Staff.KeySignature"]
+                mods += ["\\omit Staff.Clef"] + ([] if key_only else ["\\omit Staff.KeySignature"])
                 cl = "\\clef treble"
             else:
                 cl = f'\\clef "{clef}"'

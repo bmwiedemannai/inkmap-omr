@@ -131,3 +131,15 @@ if __name__ == "__main__":
             fn()
             print("ok", name)
     print("ok")
+
+
+def test_normalize_ignores_implausibly_small_staff_space():
+    """a text page's 3 px 'staff space' must not blow the page up 7-fold (BGA2 p-002: 264 GB in the detector)"""
+    import numpy as np
+    from inkmap_omr import staffspace
+    page = np.full((7200, 400), 255, np.uint8)
+    page[::3] = 0                                   # hatching: an estimate of ~3 px
+    sp, _t = staffspace.estimate(page)
+    assert sp and sp < 7200 / staffspace.MIN_SPACE_SHARE
+    out, f = staffspace.normalize(page)
+    assert f == 1.0 and out.shape == page.shape
