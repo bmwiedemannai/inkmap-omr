@@ -46,6 +46,34 @@ def OVERRIDE_HOOK(mod, rows):
     return rows
 
 
+def retie_tokens(toks, tt):
+    """a bar's tokens with the ties of tt ({event index: tied}) set: "~" after the k-th event's
+    value, dots and t3 inserted or removed (grace values skipped)."""
+    out, k, i, grace = [], -1, 0, False
+    while i < len(toks):
+        t = toks[i]
+        out.append(t)
+        i += 1
+        if t == "g":
+            grace = True
+            continue
+        if t[0] == "d" and t[1:].isdigit():
+            if grace:
+                grace = False
+                continue
+            k += 1
+            while i < len(toks) and toks[i] in (".", "..", "t3"):
+                out.append(toks[i])
+                i += 1
+            has = i < len(toks) and toks[i] == "~"
+            want = tt.get(k, has)
+            if has:
+                i += 1
+            if want:
+                out.append("~")
+    return out
+
+
 def bar_eq(a, b):
     return norm_bar(strip_marks(a)) == norm_bar(strip_marks(b))
 
@@ -136,6 +164,9 @@ def main():
     ap.add_argument("--graph")
     ap.add_argument("--m9")
     ap.add_argument("--overrides", default=None)
+    ap.add_argument("--tie-text", default=None,
+                    help="checked BWV 248 text dir: NBA label ties replaced by the text's (diagnostic: the NBA "
+                    "labels leave out most ties over a barline)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--split", choices=("all", "hparts-test", "hparts-fresh"), default="all")
     ap.add_argument("--name", default="")
@@ -158,9 +189,23 @@ def main():
     c = Counter()
     conf_ans, ok_ans, conf_all, ok_all = [], [], [], []
     wrong_bars = []
+    if a.tie_text:
+        from .graph_labels import BwvText, text_ties
+        btext = BwvText(a.tie_text)
     for r in rows:
         k = (r.get("src"), r["id"], r["j"])
         lab, truth = label_bars(r)
+        if a.tie_text:
+            new = []
+            for b, lb in enumerate(lab):
+                tb = r["bars"][b].get("bar") if b < len(r["bars"]) else None
+                tt = text_ties((T.parse(lb)[3] or [[]])[0], btext.bar(int(r.get("mvt") or 0), r.get("voice") or "", tb,
+                                                                       r["bars"][b].get("truth"))) \
+                    if tb is not None and truth[b] is not None else {}
+                nb = retie_tokens(lb, tt) if tt else lb
+                c["tie_text_bars_changed"] += nb != lb
+                new.append(nb)
+            lab = new
         g, m = gs.get(k), ms.get(k)
         c["staves"] += 1
         g_cmp = g is not None and g["n_rd"] == len(lab)

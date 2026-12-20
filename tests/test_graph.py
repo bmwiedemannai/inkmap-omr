@@ -172,6 +172,34 @@ def test_hay_tie_skip():
     assert st["ties_text_forbids"] == 1 and st["ties_text_allows"] == 1
 
 
+def test_text_ties():
+    """text tie targets: a bar-final note tied in the text; a printed piece of one longer text
+    note (quarter ~ eighth for a dotted quarter); an untied note."""
+    F_ = Fraction
+    toks = ["p4", "d4", "~", "p4", "d8", "p2", "d8", "p3", "d2", "|"]
+    ev = T.parse(toks)[3][0]
+    tbar = [(F_(0), 64, F_(3, 2), False), (F_(3, 2), 64, F_(1, 2), False), (F_(2), 62, F_(2), True)]
+    assert L.text_ties(ev, tbar) == {0: True, 1: False, 2: False, 3: True}
+    assert L.text_ties(ev, tbar[:2]) == {}                       # the bar lengths differ
+
+
+def test_bwv_text_bar_by_truth():
+    F_ = Fraction
+    bt = L.BwvText("/nonexistent")
+    bt.cache[(21, "B")] = [[(F_(0), None, F_(4), False)], [(F_(0), 55, F_(2), True), (F_(2), 55, F_(1), False), (F_(3), 57, F_(1), False)],
+                           [(F_(0), 52, F_(4), False)]]
+    assert L.truth_key("G3/3 A3/1") == ((F_(0), 55, F_(3)), (F_(3), 57, F_(1)))
+    assert bt.bar(21, "B", 3, "G3/3 A3/1") is bt.cache[(21, "B")][1]      # found one measure earlier
+    assert bt.bar(21, "B", 3, "C4/4") is None
+
+
+def test_retie_tokens():
+    from inkmap_omr import graph_eval as E
+    toks = ["g", "p3", "d8", "p4", "d4", ".", "~", "p4", "d8", "t3", "a:st", "|"]
+    assert E.retie_tokens(toks, {0: False, 1: True}) == ["g", "p3", "d8", "p4", "d4", ".", "p4", "d8", "t3", "~", "a:st", "|"]
+    assert E.retie_tokens(toks, {}) == toks
+
+
 if __name__ == "__main__":
     for k, f in sorted(globals().items()):
         if k.startswith("test_"):

@@ -56,6 +56,11 @@ from . import graph_nodes as G
 from . import reader_tokens as T
 
 OPEN_CONF = 0.5
+# round 1 left the bars at a repeat barline open; round 2 answers them: on the Haydn train pages
+# (% 4 in {0, 2}, g3) the 33 bars it left open for a repeat were all right (the labels hold no
+# "?rep" tokens), and a repeat sign changes no pitch.  Clef / key changes stay open (7 + 7 bars
+# there, 13 right; but a pitch reading after a mid-staff change needs the new clef / key).
+REPEAT_OPEN = False
 VALUES = {0: 4, 1: 8, 2: 16, 3: 32, 4: 64}
 ACC = {"#": 1, "b": -1, "n": 0, "x": 2}
 
@@ -455,7 +460,7 @@ def decode(nds, segs, cands, P, bar_q=None):
         full_rest = len(evs) == 1 and evs[0]["kind"] == "rest" and evs[0]["value"] == 1 and not evs[0]["dots"]
         if bar_q is not None and total != bar_q and not full_rest:
             why = why or "fill"
-        if kind == "repeat" or (bi and segs[bi - 1][2] == "repeat"):
+        if REPEAT_OPEN and (kind == "repeat" or (bi and segs[bi - 1][2] == "repeat")):
             why = why or "repeat"
         if not evs:
             why = why or "empty"
