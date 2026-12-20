@@ -400,7 +400,7 @@ CROP = 40                     # 5 spaces
 N_CH = 9
 CH_GROUPS = [None, (2,), (16,), (3,), (13, 14), (5, 4, 29, 30, 31, 6, 7, 11, 9),
              (12, 15, 17, 26, 27, 28)]
-N_GEO = 20
+N_GEO = 24
 
 
 def channel_stack(maps, grey):
@@ -450,7 +450,25 @@ def crop(stack, rel, a, b, nds):
     _paste_mask(a, cx, cy, img[7])
     if b is not None:
         _paste_mask(b, cx, cy, img[8])
-    return img, geo(rel, a, b)
+    g = geo(rel, a, b)
+    if rel == "head_tie":
+        g[20:24] = tie_target(a, b, nds)
+    return img, g
+
+
+def tie_target(h, arc, nds):
+    """the head where an arc from head h ends (round 3): [same position (1/0), position step
+    (target - h) / 4 clipped to +-1, distance of the arc's right end to that head in spaces
+    (clipped 10) / 10, no head found (1/0)].  The pair crop shows the arc's start only; a tie
+    joins two heads of one position, a slur mostly not."""
+    S = PX_SP
+    tg = [g for g in nds if g["kind"] == "head" and g["cx"] > h["cx"] + S and _in_staff(g)]
+    if not tg:
+        return np.array([0.0, 0.0, 1.0, 1.0], np.float32)
+    t = min(tg, key=lambda g: ((g["cx"] - arc["rx"]) ** 2 + (g["cy"] - arc["ry"]) ** 2, g["cx"]))
+    d = float(np.hypot(t["cx"] - arc["rx"], t["cy"] - arc["ry"])) / S
+    return np.array([1.0 if t["pos"] == h["pos"] else 0.0, max(-1.0, min(1.0, (t["pos"] - h["pos"]) / 4)),
+                     min(d, 10.0) / 10, 0.0], np.float32)
 
 
 def geo(rel, a, b):

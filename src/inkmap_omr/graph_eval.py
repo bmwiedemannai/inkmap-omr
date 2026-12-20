@@ -127,6 +127,10 @@ def main():
                 c["m9_notes_right"] += notes_eq(lb, mb[b])
                 if g_ans:
                     c["both_answer"] += 1
+                    c["both_graph_right"] += g_ok
+                    c["both_m9_right"] += m_ok
+                    c["both_graph_notes_right"] += g_nok
+                    c["both_m9_notes_right"] += notes_eq(lb, mb[b])
                     agree = bar_eq(gb[b], mb[b])
                     c["agreed"] += agree
                     c["agreed_wrong"] += agree and not m_ok
@@ -166,6 +170,11 @@ def main():
                           "open": {k[5:]: v for k, v in c.items() if k.startswith("open_")}},
            "m9": {"compared": c["m9_compared"], "notes_right_pct": pct(c["m9_notes_right"], c["m9_compared"]),
                   "all_right_pct": pct(c["m9_all_right"], c["m9_compared"])},
+           "same_bars": {"bars": c["both_answer"],
+                         "graph_all_right_pct": pct(c["both_graph_right"], c["both_answer"]),
+                         "m9_all_right_pct": pct(c["both_m9_right"], c["both_answer"]),
+                         "graph_notes_right_pct": pct(c["both_graph_notes_right"], c["both_answer"]),
+                         "m9_notes_right_pct": pct(c["both_m9_notes_right"], c["both_answer"])},
            "signal": {"both_answer": c["both_answer"], "agreed": c["agreed"], "agreed_wrong": c["agreed_wrong"],
                       "agreed_wrong_pct": pct(c["agreed_wrong"], c["agreed"]),
                       "m9_wrong": c["m9_wrong"], "caught": c["m9_wrong_caught"],

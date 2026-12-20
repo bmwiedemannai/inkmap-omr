@@ -50,15 +50,16 @@ class PairNet(nn.Module):
     prefix of graph_nodes.REL; its outputs are padded with -1e4 for the newer relations, which
     graph_read does not ask it for)."""
 
-    def __init__(self, width=32, n_rel=None, n_out=None):
+    def __init__(self, width=32, n_rel=None, n_out=None, n_geo=None):
         super().__init__()
         n_rel = n_rel or N_REL
         n_out = n_out or N_OUT
+        self.n_geo = n_geo or G.N_GEO
         self.n_rel, self.n_out = n_rel, n_out
         w = width
         self.cnn = nn.Sequential(block(G.N_CH, w), nn.MaxPool2d(2), block(w, 2 * w), nn.MaxPool2d(2),
                                  block(2 * w, 3 * w), nn.MaxPool2d(2), block(3 * w, 4 * w))
-        self.geo = nn.Sequential(nn.Linear(G.N_GEO, 64), nn.ReLU(inplace=True), nn.Linear(64, 64),
+        self.geo = nn.Sequential(nn.Linear(self.n_geo, 64), nn.ReLU(inplace=True), nn.Linear(64, 64),
                                  nn.ReLU(inplace=True))
         self.rel = nn.Embedding(n_rel, 16)
         self.head = nn.Sequential(nn.Linear(8 * w + 64 + 16, 256), nn.ReLU(inplace=True),
@@ -68,7 +69,7 @@ class PairNet(nn.Module):
     def forward(self, img, geo, rel):
         x = self.cnn(img)
         x = torch.cat([x.mean((2, 3)), x.amax((2, 3))], 1)
-        g = self.geo(geo.clamp(-20, 20))
+        g = self.geo(geo[:, :self.n_geo].clamp(-20, 20))
         lo = self.head(torch.cat([x, g, self.rel(rel.clamp(max=self.n_rel - 1))], 1))
         if self.n_out < N_OUT:
             lo = torch.cat([lo, lo.new_full((lo.shape[0], N_OUT - self.n_out), -1e4)], 1)
@@ -127,7 +128,9 @@ def load_data(dirs):
     for f, j, k in zip(files, metas, sizes):
         with np.load(f) as z:
             img[o:o + k] = z["img"]
-            geo[o:o + k] = z["geo"]
+            gz = z["geo"]
+            geo[o:o + k] = 0
+            geo[o:o + k, :gz.shape[1]] = gz
             rel[o:o + k] = z["rel"]
             tgt[o:o + k] = z["tgt"]
             src[o:o + k] = [names.index(j["sources"][i]) for i in z["src"]]
@@ -299,7 +302,7 @@ def load(path, device="cpu"):
     ck = torch.load(path, map_location=device, weights_only=False)
     k = len(ck["rel"])
     assert ck["rel"] == list(G.REL)[:k], "relation list is not a prefix of graph_nodes.REL"
-    m = PairNet(ck["width"], n_rel=k, n_out=sum(ck["n_cls"]))
+    m = PairNet(ck["width"], n_rel=k, n_out=sum(ck["n_cls"]), n_geo=ck.get("n_geo", 20))
     m.load_state_dict(ck["model"])
     m.eval()
     m.rels = list(ck["rel"])
