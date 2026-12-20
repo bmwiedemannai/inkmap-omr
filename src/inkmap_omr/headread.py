@@ -25,6 +25,19 @@ and values.  This reader starts from the detector's objects instead:
             (two voices, a flag), or when its confidence is under the threshold.  Every bar
             and note carries a confidence: the product of the decisions it took.
 
+Round 2 (20 Dec 2026):
+  barlines  the barline candidates are classified too (kind "bar" = a bar boundary, or false):
+            the bars run between the accepted ones (bar_decisions); labels from select_cuts,
+            which chooses the label's boundaries among the candidates by aligning the label bars
+            (a 2-best dynamic programme over clusters of candidates with nothing between them)
+  ties      a tie partner head per note head: no tie, the staff's end (a tie that leaves the
+            staff), or one of the next NXT_M heads to its right (next_heads); the score of a
+            partner sees both heads, the feature map between them and their relative height.
+            Assembly: an event is tied with the probability of a partner head at the same staff
+            position in the next event (over the barline too), or of the staff's end after the
+            staff's last event (tie_rule; off: 1 - p(no tie)); carry_ties checks a tie that
+            leaves the staff against the next system's first note where that is read
+
 Training labels (cmd build): the bar token labels of the real sets (and the exact tokens of the
 synthetic strips) aligned to the candidates bar by bar.  A bar is used only where the alignment
 is unambiguous: a dynamic programme over the candidates in x order matches every label event to
