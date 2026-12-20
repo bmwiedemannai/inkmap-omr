@@ -499,6 +499,8 @@ def cmd_train(a):
     # validation: per-candidate accuracy on the held-out staves (full strips up to CW wide crops)
     model.eval()
     acc = collections.Counter()
+    if a.val_max:
+        va = va[::max(1, len(va) // a.val_max)][:a.val_max]
     with torch.no_grad():
         for i in range(0, len(va), a.batch):
             items = [make_item(r, root, random.Random(0), train=False) for root, r in va[i:i + a.batch]]
@@ -525,7 +527,7 @@ def cmd_train(a):
                 o = out["tiep" if k.startswith("tiep") else ("kind" if k.startswith("bar") else k)]
                 acc[k + "_n"] += int(m.sum())
                 acc[k + "_ok"] += int((o.argmax(-1)[m] == t[m]).sum())
-    say("val " + json.dumps({k[:-2]: round(acc[k] / max(1, acc[k[:-2] + "_n"]), 4)
+    say("val " + json.dumps({k[:-3]: round(acc[k] / max(1, acc[k[:-3] + "_n"]), 4)
                              for k in sorted(acc) if k.endswith("_ok")}))
     say("val n " + json.dumps({k[:-2]: acc[k] for k in sorted(acc) if k.endswith("_n")}))
     say(f"done {a.steps} steps {time.time() - t0:.0f}s")
@@ -696,6 +698,7 @@ def main():
     b.add_argument("--kinds", type=int, default=5,
                    help="6: the barline candidates are classified too (round 2, headread.K_BAR)")
     b.add_argument("--tiep", action="store_true", help="the tie partner head (round 2)")
+    b.add_argument("--val-max", type=int, default=0, help="validate on at most N staves (smoke tests)")
     b.add_argument("--min-group", default="",
                    help="SETS:Q, e.g. nba,hparts,pfs,bk:5: Q items of every batch from these sets")
     b.set_defaults(fn=cmd_train)
