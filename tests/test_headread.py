@@ -67,7 +67,7 @@ def test_align_bar_with_a_false_detection():
     objs, cuts, tg, st = H.label_staff(m, toks, [True])
     assert st["bars_aligned"] == 1, st
     got = [(round(o["x"]), H.KINDS[t["kind"]]) for o, t in zip(objs, tg) if t is not None]
-    assert got == [(60, "note"), (100, "note"), (140, "note"), (180, "false")], got
+    assert got == [(60, "note"), (100, "note"), (140, "note"), (180, "false"), (301, "bar")], got
     vals = [H.VAL_LIST[t["val"]] for t in tg if t is not None and t["val"] >= 0]
     assert vals == [8, 8, 4]
 
@@ -96,9 +96,58 @@ def test_double_bar_is_one_cut_and_empty_start_is_no_bar():
 
 
 def test_bar_count_must_fit():
-    m = strip(heads=[(60, 4)], bars=[200, 400])
-    _o, _c, _tg, st = H.label_staff(m, [["p4", "d1", "|"]], [True])
+    # too few barline candidates: the staff is left out
+    m = strip(heads=[(60, 4), (260, 4), (460, 4)], bars=[200])
+    _o, _c, _tg, st = H.label_staff(m, [["p4", "d1", "|"]] * 3, [True] * 3)
     assert st["staves_barcount"] == 1
+
+
+def test_extra_barline_candidate_is_chosen_out():
+    # bar A (two heads) | bar B (two heads); a spurious barline candidate inside bar A
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6)], bars=[100, 200], width=480)
+    toks = [["p2", "d2", "p4", "d2", "|"], ["p4", "d2", "p6", "d2", "|"]]
+    objs, cuts, tg, st = H.label_staff(m, toks, [True, True])
+    assert st["staves_cuts_dp"] == 1 and st["bars_aligned"] == 2, st
+    bars = {round(o["x"]): H.KINDS[t["kind"]] for o, t in zip(objs, tg) if o["typ"] == H.TYP_BAR}
+    assert bars == {cuts[0]: "false", cuts[1]: "bar"}, (bars, cuts)
+    assert [t["bar"] for o, t in zip(objs, tg) if o["typ"] == H.TYP_HEAD] == [0, 0, 1, 1]
+
+
+def test_final_barline_and_false_candidate_in_the_last_bar():
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6)], bars=[200, 300, 420], width=480)
+    toks = [["p2", "d2", "p4", "d2", "|"], ["p4", "d2", "p6", "d2", "|"]]
+    objs, cuts, tg, st = H.label_staff(m, toks, [True, True])
+    bars = [H.KINDS[t["kind"]] for o, t in zip(objs, tg) if o["typ"] == H.TYP_BAR]
+    assert bars == ["bar", "false", "bar"], (bars, st)
+
+
+def test_tie_partner_targets():
+    # p4 tied over the barline to p4; the last note tied out of the staff; a slur-like p2 -> p6
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6)], bars=[200], width=480)
+    toks = [["p2", "d2", "p4", "d2", "~", "|"], ["p4", "d2", "p6", "d2", "~", "|"]]
+    objs, cuts, tg, st = H.label_staff(m, toks, [True, True])
+    hs = [(i, round(o["x"])) for i, o in enumerate(objs) if o["typ"] == H.TYP_HEAD]
+    tj = {x: tg[i]["tiej"] for i, x in hs}
+    i260 = [i for i, x in hs if x == 260][0]
+    assert tj == {60: H.TIE_NONE, 140: i260, 260: H.TIE_NONE, 340: H.TIE_END}, tj
+    assert st["tie_partner_nextbar"] == 1 and st["tie_end"] == 1
+    nx = H.next_heads(objs)
+    ix = {x: i for i, x in hs}
+    assert list(nx[ix[260]][:2]) == [ix[340], -1] and list(nx[ix[140]][:2]) == [ix[260], -1]
+    assert list(nx[ix[60]][:2]) == [ix[140], -1]              # 260 is 25 spaces away
+
+
+def test_tie_partner_slot_in_a_training_crop(tmp_path):
+    from inkmap_omr import headread_model as HM
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6)], bars=[200], width=480)
+    toks = [["p2", "d2", "p4", "d2", "~", "|"], ["p4", "d2", "p6", "d2", "~", "|"]]
+    objs, cuts, tg, st = H.label_staff(m, toks, [True, True])
+    np.savez(tmp_path / "s.npz", m0=m, g0=np.full((128, 480), 255, np.uint8))
+    rec = H.staff_record(["t", "", "s", 0], objs, cuts, tg, 480, {"strip": "s.npz", "set": "t"})
+    import random
+    _inp, _ox, _oy, _og, t, nxt = HM.make_item(rec, str(tmp_path), random.Random(0), train=False)
+    slots = [int(x) for x in t[[i for i, o in enumerate(objs) if o["typ"] == H.TYP_HEAD], 10]]
+    assert slots == [0, 2, 0, 1], slots          # none, the first next head, none, the staff's end
 
 
 def onehot(n, k):
@@ -166,6 +215,60 @@ def test_tie_to_another_position_is_dropped():
     assert bars[0]["toks"] == ["p2", "d8", "p4", "d8", "~", "p4", "d8", "p6", "d8", "~", "|"], bars[0]
     bars = H.assemble(objs, cuts, pr, bar_q=Fraction(2), tie_rule=False)
     assert bars[0]["toks"].count("~") == 4
+
+
+def probs(objs, kinds, ncls=5):
+    """one-hot probabilities: kinds per candidate (index into H.KINDS), all else plain"""
+    n = len(objs)
+    return {"kind": np.stack([onehot(ncls, k) for k in kinds]),
+            "dpos": np.stack([onehot(5, 2)] * n), "acc": np.stack([onehot(6, 0)] * n),
+            "val": np.stack([onehot(8, 3)] * n), "dots": np.stack([onehot(3, 0)] * n),
+            "tup": np.stack([onehot(2, 0)] * n), "ferm": np.stack([onehot(2, 0)] * n),
+            "tie": np.stack([onehot(2, 0)] * n), "pair": np.zeros((n, n))}
+
+
+def test_barline_decision_of_the_model():
+    from fractions import Fraction
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6)], bars=[100, 200], width=480)
+    objs, cuts = H.propose(m)
+    kinds = [H.K_BAR if o["typ"] == H.TYP_BAR else 1 for o in objs]
+    kinds[[i for i, o in enumerate(objs) if o["typ"] == H.TYP_BAR][0]] = 0     # not a barline
+    pr = probs(objs, kinds, ncls=6)
+    bars = H.assemble(objs, cuts, pr, bar_q=Fraction(1))
+    assert [b["toks"] for b in bars] == [["p2", "d8", "p4", "d8", "|"], ["p4", "d8", "p6", "d8", "|"]]
+    assert all(b["open"] is None for b in bars)
+    bars = H.assemble(objs, cuts, pr, bars="all")
+    assert len(bars) == 3
+
+
+def test_tie_from_the_partner_head():
+    from fractions import Fraction
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6)], bars=[200], width=480)
+    objs, cuts = H.propose(m)
+    pr = probs(objs, [1 if o["typ"] == H.TYP_HEAD else 0 for o in objs])
+    nxt = H.next_heads(objs)
+    n = len(objs)
+    tp = np.zeros((n, 2 + H.NXT_M))
+    tp[:, 0] = 1.0                                     # no tie ...
+    hs = [i for i, o in enumerate(objs) if o["typ"] == H.TYP_HEAD]
+    tp[hs[0]] = 0
+    tp[hs[0], 2 + 0] = 0.9                             # p2 -> p4 (another position: a slur)
+    tp[hs[0], 0] = 0.1
+    tp[hs[1]] = 0
+    tp[hs[1], 2 + 0] = 0.8                             # p4 -> p4 over the barline: a tie
+    tp[hs[1], 0] = 0.2
+    tp[hs[3]] = 0
+    tp[hs[3], 1] = 0.7                                 # the last note: out of the staff
+    tp[hs[3], 0] = 0.3
+    pr.update(tiep=tp, nxt=nxt)
+    bars = H.assemble(objs, cuts, pr)
+    assert [b["toks"] for b in bars] == [["p2", "d8", "p4", "d8", "~", "|"],
+                                         ["p4", "d8", "p6", "d8", "~", "|"]], bars
+    assert 0.75 < bars[0]["notes"][1][1] < 0.8          # the tie decision's probability counts
+    bars = H.assemble(objs, cuts, pr, tie_rule=False)
+    assert bars[0]["toks"].count("~") == 2              # p2 -> p4 kept without the rule
+    bars = H.assemble(objs, cuts, pr, ties="flag")
+    assert sum(b["toks"].count("~") for b in bars) == 0  # the flag says no tie anywhere
 
 
 if __name__ == "__main__":

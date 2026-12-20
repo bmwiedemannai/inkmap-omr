@@ -418,6 +418,9 @@ def main():
                     "of every staff are the head reader's; clef, key and time come from the "
                     "--model reader's reading of the same strip.  A bar the head reader leaves "
                     "open has conf 0 and hr_open (the reason) in the output")
+    ap.add_argument("--headread-rules", choices=("on", "off"), default="on",
+                    help="the head reader's assembly rules (headread.assemble: tie rule and "
+                    "full-bar rest rule); off = the model's own decisions")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -598,7 +601,8 @@ def main():
                     apply_run_repair(r, maps, bar_q=usual_q.get(part))
                 if hr_model is not None:
                     from .headread_model import job_r
-                    r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part))
+                    r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part),
+                              rules=a.headread_rules == "on")
                 own_clef, own_key, rb = staff_bars(r)
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
                 # and the ink report count them
@@ -716,7 +720,8 @@ def main():
                 pages[st["page"]]["bars_aligned"] += 1
         out = {"version": 1, "model": os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
-               **({"headread": os.path.basename(a.headread), "headread_sha256": sha256(a.headread)}
+               **({"headread": os.path.basename(a.headread), "headread_sha256": sha256(a.headread),
+                   "headread_rules": a.headread_rules}
                   if a.headread else {}),
                "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
                "detector_runtime": runtime,
