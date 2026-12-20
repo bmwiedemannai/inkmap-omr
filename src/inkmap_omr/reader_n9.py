@@ -221,7 +221,8 @@ def cmd_labels(a):
             res, au = None, None
             for _try in range(4):
                 au = R.Auto(clef, key, shift, bar_q, tg, whole_rest=a.rest_canon,
-                            rest_canon=a.rest_canon, tie_split=a.tie_split)
+                            rest_canon=a.rest_canon, tie_split=a.tie_split,
+                            rest_ferm=a.rest_ferm)
                 res = R.constrained(model, mem, mmask, au, prefix=prefix)
                 if res is not None:
                     break
@@ -275,6 +276,8 @@ def main():
     ap.add_argument("--rest-canon", action="store_true",
                     help="whole-bar rests as the whole rest, other rests in canonical pieces "
                     "(reader_real.Auto whole_rest + rest_canon; 17 Dec 2026 label check)")
+    ap.add_argument("--rest-ferm", action="store_true",
+                    help="a fermata may follow a rest (reader_real.Auto rest_ferm; 20 Dec 2026 label check)")
     ap.add_argument("--tie-split", action="store_true",
                     help="a text note may be labelled as tied pieces where the print writes it so "
                     "(reader_real.Auto tie_split, 17 Dec 2026)")
