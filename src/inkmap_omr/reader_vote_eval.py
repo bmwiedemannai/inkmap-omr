@@ -26,7 +26,8 @@ uses.
 Labellings (score --labels): old; fix = agent A's corrected labels; tt = NBA labels with the ties of
 the checked BWV 248 text (agent C round 2: the v4-decoded NBA labels leave out 57 % of the ties
 over a barline; staves --tie-text DIR), A's verdicts on top (a bar A replaced or dropped keeps
-A's version).  NBA with --homr-nba: homr's readings give the production agreement (pitch level,
+A's version); nt = A's labels with the ties left out of label and readings (tie-blind, as
+reader_job's agreement and the BWV / Ricordi scorers).  NBA with --homr-nba: homr's readings give the production agreement (pitch level,
 as reader_job) and homr right per labelling with its ties.
 Labels: --overrides FILE (agent A's labelfix/overrides.jsonl through its apply_overrides.py,
 variants "print") gives the corrected truth next to the old one (truth_fix, None = dropped;
@@ -162,13 +163,18 @@ def staves_dump(a):
                         # homr's bar: the readers' production agreement (pitch level), and
                         # homr right per labelling (with its ties: what homr's score prints)
                         hp = note_set(he, False)
+                        ht = note_set(he, True)
                         ops["homr"] = {}
+                        tie_check = False
                         for name, op in ops.items():
                             if name == "homr":
                                 continue
                             te = tok_entries(per[name][1][b], r["clef"], r["key"])
                             op["homr"] = te is not None and note_set(te, False) == hp
-                        ht = note_set(he, True)
+                            if name in ("head", "graph") and op["homr"] and not op.get("open") \
+                                    and note_set(te, True) != ht:
+                                tie_check = True      # homr's notes, other ties
+                        rec["checks"] = {"tie": tie_check}
 
                         def hright(lb_):
                             if lb_ is None:
@@ -180,6 +186,10 @@ def staves_dump(a):
                             rec["homr_right_fix"] = hright(lab_fix[b])
                         if lab_tt is not None and lab_tt[b] is not None:
                             rec["homr_right_tt"] = hright(lab_tt[b])
+                        lnt = lab_fix[b] if ov is not None else lb
+                        if lnt is not None and (ov is None or truth_fix[b] is not None):
+                            le = tok_entries(lnt, r["clef"], r["key"])
+                            rec["homr_right_nt"] = le is not None and note_set(le, False) == hp
                 out.write(json.dumps(rec, sort_keys=True) + "\n")
                 n += 1
     os.replace(a.dump + ".tmp", a.dump)
@@ -361,14 +371,22 @@ def as_reader(a):
 # ---------------------------------------------------------------------------------------------
 # scoring
 
+def untie(reading):
+    """a staves reading without its ties (labelling nt: tie-blind, as reader_job and bwv_score
+    compare bars)."""
+    return None if reading is None else " ".join(t for t in reading.split() if t != "~")
+
+
 def truth_of(rec, labels):
-    """the bar's truth under a labelling: old, fix (agent A), tt (text ties + A on top); a
-    labelling the record lacks falls back to fix, then old."""
+    """the bar's truth under a labelling: old, fix (agent A), tt (text ties + A on top), nt (A,
+    ties left out on both sides); a labelling the record lacks falls back to fix, then old."""
     if labels == "tt" and "truth_tt" in rec:
         return rec["truth_tt"]
-    if labels in ("fix", "tt") and "truth_fix" in rec:
-        return rec["truth_fix"]
-    return rec["truth"]
+    if labels in ("fix", "tt", "nt") and "truth_fix" in rec:
+        t = rec["truth_fix"]
+    else:
+        t = rec["truth"]
+    return untie(t) if labels == "nt" and rec.get("kind") == "staves" else t
 
 
 def right_of(rec, reader, labels="old"):
@@ -378,6 +396,8 @@ def right_of(rec, reader, labels="old"):
         fl = rec.get("right_fix", rec["right"]) if labels != "old" else rec["right"]
         return bool(fl.get(reader))
     reading = (rec["ops"].get(reader) or {}).get("reading")
+    if labels == "nt" and rec.get("kind") == "staves":
+        reading = untie(reading)
     t = truth_of(rec, labels)
     if rec.get("kind") != "staves" and "homr_right" in rec:     # reader_job sets: events
         return reading is not None and same(ev_read(reading), ev_truth(t))
@@ -385,6 +405,8 @@ def right_of(rec, reader, labels="old"):
 
 
 def homr_right_of(rec, labels="old"):
+    if labels == "nt" and "homr_right_nt" in rec:
+        return rec["homr_right_nt"]
     if labels == "tt" and "homr_right_tt" in rec:
         return rec["homr_right_tt"]
     if labels in ("fix", "tt") and "homr_right_fix" in rec:
@@ -409,6 +431,9 @@ def score_rule(recs, rule, labels="old"):
         if labels == "tt" and "truth_tt" in rec and rec["truth_tt"] is None:
             continue
         ops = dict(rec["ops"])
+        if labels == "nt" and rec.get("kind") == "staves":
+            # tie-blind agreement between the readers too
+            ops = {k: dict(v, reading=untie(v.get("reading"))) for k, v in ops.items()}
         if homr_set and "homr_right" in rec:
             ops["homr"] = {}
         d = V.decide(rule, ops, rec.get("checks"))
@@ -465,6 +490,9 @@ def cmd_score(a):
     print("|---|---|---|---|---|---|---|---|")
     for name, per in res["sets"].items():
         for r, c in per.items():
+            if c.get("na"):
+                print(f"| {name} | {r} | {c['bars']} | n/a ({c['na']}) | | | | |")
+                continue
             print(f"| {name} | {r} | {c['bars']} | {c.get('agreed', 0)} | {c.get('wrong_among_agreed', 0)}"
                   f" ({c['wrong_pct']} %) | {c['marked_pct']} % | {c.get('right_marked', 0)} | "
                   f"{c.get('homr_right_marked', '-') if 'homr_right' in c else '-'} |")
@@ -528,13 +556,13 @@ def main(argv=None):
     c.add_argument("--dump", required=True)
     c.add_argument("--rules", required=True)
     c.add_argument("--rules-file", default=None)
-    c.add_argument("--labels", choices=("old", "fix", "tt"), default="old")
+    c.add_argument("--labels", choices=("old", "fix", "tt", "nt"), default="old")
     c.add_argument("--out", required=True)
     w = sub.add_parser("sweep")
     w.add_argument("--dump", required=True)
     w.add_argument("--template", required=True)
     w.add_argument("--grid", default="0,0.5,0.8,0.9,0.95,0.98,0.99")
-    w.add_argument("--labels", choices=("old", "fix", "tt"), default="old")
+    w.add_argument("--labels", choices=("old", "fix", "tt", "nt"), default="old")
     w.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     {"staves": staves_dump, "job": job_dump, "rows": rows_dump, "as-reader": as_reader,

@@ -25,6 +25,19 @@ and values.  This reader starts from the detector's objects instead:
             (two voices, a flag), or when its confidence is under the threshold.  Every bar
             and note carries a confidence: the product of the decisions it took.
 
+Round 2 (20 Dec 2026):
+  barlines  the barline candidates are classified too (kind "bar" = a bar boundary, or false):
+            the bars run between the accepted ones (bar_decisions); labels from select_cuts,
+            which chooses the label's boundaries among the candidates by aligning the label bars
+            (a 2-best dynamic programme over clusters of candidates with nothing between them)
+  ties      a tie partner head per note head: no tie, the staff's end (a tie that leaves the
+            staff), or one of the next NXT_M heads to its right (next_heads); the score of a
+            partner sees both heads, the feature map between them and their relative height.
+            Assembly: an event is tied with the probability of a partner head at the same staff
+            position in the next event (over the barline too), or of the staff's end after the
+            staff's last event (tie_rule; off: 1 - p(no tie)); carry_ties checks a tie that
+            leaves the staff against the next system's first note where that is read
+
 Training labels (cmd build): the bar token labels of the real sets (and the exact tokens of the
 synthetic strips) aligned to the candidates bar by bar.  A bar is used only where the alignment
 is unambiguous: a dynamic programme over the candidates in x order matches every label event to
@@ -38,7 +51,7 @@ row 63.5, so staff position p (p0 = bottom line) sits at row Y0 - 4 p.
 
 Usage:
   headread.py build --rows SET=DIR[:GOLD][,...] --out ANN.jsonl [--shard K/N] [--exclude-mvts 1,5,12,23]
-                    [--pages-mod 4:1]     (leave out the rows whose page index % 4 == 1)
+                    [--pages-mod 4:1,3]   (leave out the rows whose page index % 4 is 1 or 3)
   headread.py build-synth --synth DIR --out ANN.jsonl [--shard K/N] [--max-pages N]
   headread.py stats ANN.jsonl ...
 """
@@ -73,12 +86,21 @@ MARGIN = 0.5                 # the best alignment must beat the second best by t
 REST_OFF = 8.0               # steps: a rest of this staff lies at most this far from the middle line
 C_REST = 0.06                # cost per step a rest lies more than 2 steps off the middle line
 
-KINDS = ["false", "note", "note2", "rest", "grace"]
+KINDS = ["false", "note", "note2", "rest", "grace", "bar"]   # "bar": a barline candidate that
+K_BAR = 5                                          # is a bar boundary (round 2; round-1 models: 5)
 ACC_LIST = [None, 1, -1, 0, 2, -2]                 # none # b n ## bb
 VAL_LIST = [1, 2, 4, 8, 16, 32, 64, 0]             # 0 = breve
 DPOS = 2                                           # dpos classes -2..2
 TYP_HEAD, TYP_REST, TYP_BAR = 0, 1, 2
 N_GEO = 12
+TIE_NONE, TIE_END = -3, -2   # tie partner targets (tiej): a candidate index, no tie, or the staff's
+                             # end (a tie that leaves the staff); -1 = no target
+NXT_M = 10                   # tie partner slots: the next NXT_M head candidates to the right ...
+NXT_WIN = 96.0               # sp: ... within this distance (a tie over a wide orchestral bar
+                             # spans up to ~70 spaces: 18 % of the NBA ties are over 24) ...
+NXT_MIN = 0.5                # sp: ... and more than this far right (not a head of the same chord)
+NOALIGN = 50.0               # barline selection: cost of a label bar its segment cannot align
+CLUSTER_FIRST = os.environ.get("HEADREAD_CLUSTER_FIRST", "0") == "1"   # the r2s0/r2s1 labels (ann3)
 
 
 def pos_of_y(y):
@@ -212,6 +234,26 @@ def propose(maps):
 def bar_index(x, cuts):
     """bar of an x position: number of cuts left of it."""
     return int(np.searchsorted(np.asarray(cuts, float), x, side="right"))
+
+
+def next_heads(objs, M=NXT_M):
+    """[N, M] int64: per head candidate the indices of the next M head candidates to its right
+    (more than NXT_MIN, at most NXT_WIN spaces), nearest first (objs are in x order), -1 padded;
+    the tie partner slots.  Rows of rests and barlines are all -1."""
+    n = len(objs)
+    out = np.full((n, M), -1, np.int64)
+    hj = [j for j, o in enumerate(objs) if o["typ"] == TYP_HEAD]
+    hx = np.array([objs[j]["x"] for j in hj], float)
+    for i, o in enumerate(objs):
+        if o["typ"] != TYP_HEAD:
+            continue
+        k = int(np.searchsorted(hx, o["x"] + NXT_MIN * SP, side="right"))
+        c = 0
+        while k < len(hj) and c < M and hx[k] - o["x"] <= NXT_WIN * SP:
+            out[i, c] = hj[k]
+            c += 1
+            k += 1
+    return out
 
 
 def geo(objs, cuts, width):
@@ -352,7 +394,7 @@ def obj_labels(dets, labs, units):
     out = []
     for d, lb in zip(dets, labs):
         t = {"kind": KINDS.index(lb["kind"]), "dpos": -1, "acc": -1, "val": -1, "dots": -1,
-             "tup": -1, "tie": -1, "ferm": -1, "ev": -1}
+             "tup": -1, "tie": -1, "ferm": -1, "ev": -1, "tiej": -1}
         if lb["kind"] != "false":
             u = units[lb["unit"]]
             e = u["e"]
@@ -372,56 +414,317 @@ def obj_labels(dets, labs, units):
     return out
 
 
+def _units_of(toks):
+    """label bar tokens -> (units, events) or (None, reason)."""
+    if any(t in T.FLAG_TOKENS for t in toks):
+        return None, "flag"
+    bars = T.parse(["<bos>"] + list(toks))[3]
+    events = bars[0] if bars else []
+    if not events:
+        return None, "empty"
+    units, why = bar_units(events)
+    if units is None:
+        return None, why
+    return units, events
+
+
+def _segment(objs, cuts, lo, hi):
+    """indices of the head / rest candidates from cut lo (-1: strip start) to cut hi (None:
+    strip end): cuts[lo] <= x < cuts[hi], as bar_index counts."""
+    a = -np.inf if lo < 0 else cuts[lo]
+    b = np.inf if hi is None else cuts[hi]
+    return [i for i, o in enumerate(objs) if o["typ"] != TYP_BAR and a <= o["x"] < b]
+
+
+def cut_clusters(objs, cuts):
+    """the barline candidates grouped into clusters: consecutive candidates with no head or rest
+    candidate between them (the lines of a double bar or a repeat sign further apart than
+    CUT_MERGE, a section line next to a barline).  -> list of lists of cut indices."""
+    xs = [o["x"] for o in objs if o["typ"] != TYP_BAR]
+    out = []
+    for c in range(len(cuts)):
+        if c and not any(cuts[c - 1] <= x < cuts[c] for x in xs):
+            out[-1].append(c)
+        else:
+            out.append([c])
+    return out
+
+
+def select_cuts(objs, cuts, units):
+    """which barline candidates are the label's bar boundaries.  units: per label bar its
+    alignment units, or a reason string (not alignable).  -> (boundaries: nb - 1 cut indices,
+    {(lo, hi, bar): (idx, labs, c1, c2)}, how) or (None, cache, reason).
+
+    With nb - 1 or nb cuts the natural choice (the first nb - 1 cuts; an nb-th is the final
+    barline) is kept when every alignable bar aligns on it (round 1).  Otherwise, with more cuts
+    than nb - 1, a 2-best dynamic programme over the choices of nb - 1 boundaries: cost = sum
+    over the label bars of the best alignment cost of the bar on its segment (NOALIGN when it
+    does not align, 0 for a bar without units); the best choice must beat the second by MARGIN
+    (with nb cuts and no unique choice: the natural one)."""
+    nb, K = len(units), len(cuts)
+    cache = {}
+
+    def seg(lo, hi, b):
+        k = (lo, hi, b)
+        if k not in cache:
+            u = units[b]
+            if isinstance(u, str):
+                cache[k] = (None, None, 0.0, float("inf"))
+            else:
+                idx = _segment(objs, cuts, lo, hi)
+                dets = [objs[i] for i in idx]
+                if len(dets) > 160 or len(u) > 80:
+                    cache[k] = (idx, None, NOALIGN, float("inf"))
+                else:
+                    labs, c1, c2 = align_bar(dets, u)
+                    cache[k] = (idx, labs, c1 if labs is not None else NOALIGN, c2)
+        return cache[k]
+
+    def cost(lo, hi, b):
+        return seg(lo, hi, b)[2]
+
+    if nb == 0:
+        return None, cache, "nobars"
+    if K < nb - 1:
+        return None, cache, "barcount"
+    nat = list(range(nb - 1))
+    bnd = [-1] + nat + [None]
+    nat_ok = all(isinstance(units[b], str) or seg(bnd[b], bnd[b + 1], b)[1] is not None
+                 for b in range(nb))
+    if K == nb - 1 or (K == nb and nat_ok):
+        return nat, cache, "natural"
+    if nb == 1:
+        return [], cache, "natural"
+    if CLUSTER_FIRST:
+        # r2s0/r2s1 labels: the choice runs over clusters of candidates (cut_clusters), each
+        # standing for its last candidate.  This also merges an empty real bar (a whole-bar rest
+        # the detector missed) into one boundary: on the Haydn parts the model then learnt to
+        # reject such barlines
+        P = [cl[-1] for cl in cut_clusters(objs, cuts)]
+        if len(P) < nb - 1:
+            P = list(range(K))
+        sel, how = _dp_cuts(P, nb, cost)
+        if sel is None and len(P) < K:
+            sel, how = _dp_cuts(list(range(K)), nb, cost)
+        if sel is not None:
+            return sel, cache, how
+    else:
+        # the choice over all candidates; only where that is not unique and there are more
+        # candidates than nb, over clusters (two lines of a repeat sign with nothing between them
+        # are one choice, not two equal ones)
+        sel, how = _dp_cuts(list(range(K)), nb, cost)
+        if sel is not None:
+            return sel, cache, how
+        if K > nb:
+            P = [cl[-1] for cl in cut_clusters(objs, cuts)]
+            if nb - 1 <= len(P) < K:
+                sel, how2 = _dp_cuts(P, nb, cost)
+                if sel is not None:
+                    return sel, cache, "dp_clusters"
+    if K == nb:
+        # no unique choice: with nb cuts the natural one (round 1)
+        return nat, cache, "natural_fallback"
+    return None, cache, how
+
+
+def _dp_cuts(P, nb, cost):
+    """2-best dynamic programme over the choices of nb - 1 boundaries among the cut indices P
+    (cost(lo, hi, bar) of a bar's segment) -> (sorted cut indices, "dp") or (None, reason)."""
+    K = len(P)
+    if K < nb - 1:
+        return None, "barcount"
+    d = K - (nb - 1)
+    INF = float("inf")
+    # f[k][i]: up to 2 best (cost, back) for bars 0..k with bar k closed by cut i
+    f = [dict() for _ in range(nb - 1)]
+
+    def push(L, c, back):
+        L.append((c, back))
+        L.sort(key=lambda t: (t[0], str(t[1])))
+        del L[2:]
+    for i in range(0, d + 1):
+        f[0][i] = []
+        push(f[0][i], cost(-1, P[i], 0), None)
+    for k in range(1, nb - 1):
+        for i in range(k, k + d + 1):
+            f[k][i] = []
+            for ip, L in f[k - 1].items():
+                if ip >= i:
+                    continue
+                for r, (c, _b) in enumerate(L):
+                    push(f[k][i], c + cost(P[ip], P[i], k), (ip, r))
+    fin = []
+    for ip, L in f[nb - 2].items():
+        for r, (c, _b) in enumerate(L):
+            push(fin, c + cost(P[ip], None, nb - 1), (ip, r))
+    if not fin or fin[0][0] >= INF:
+        return None, "noselect"
+    if len(fin) > 1 and fin[1][0] - fin[0][0] < MARGIN:
+        return None, "ambiguous"
+    out = []
+    ip, r = fin[0][1]
+    for k in range(nb - 2, -1, -1):
+        out.append(P[ip])
+        _c, back = f[k][ip][r]
+        if back is None:
+            break
+        ip, r = back
+    return sorted(out), "dp"
+
+
 def label_staff(maps, bar_toks, use):
     """objects and targets of one labelled strip.
     bar_toks: per label bar its tokens (ending with "|"); use: per bar whether it is trained.
-    -> (objs, cuts, targets per object or None, stat Counter)"""
+    -> (objs, cuts, targets per object or None, stat Counter)
+
+    Round 2: the barline candidates get a target (bar boundary or not; select_cuts chooses the
+    label's boundaries among them), and every note head of a trained bar a tie partner target
+    (tiej): the head of the next event at its staff position (in this bar or the next), the
+    staff's end for a tie on the staff's last note, or TIE_NONE."""
     objs, cuts = propose(maps)
     st = Counter()
     nb = len(bar_toks)
     st["bars"] += sum(1 for u in use if u)
     tg = [None] * len(objs)
-    if len(cuts) not in (nb, nb - 1):
-        st["bars_out_barcount"] += sum(1 for u in use if u)
-        st["staves_barcount"] += 1
-        return objs, cuts, tg, st
     for o in objs:
         o["pd"] = pos_of_y(o["y"])
-        o["bar"] = bar_index(o["x"], cuts)
+    parsed = [_units_of(t) for t in bar_toks]
+    units = [u if u is not None else ev for u, ev in parsed]
+    bnd, cache, how = select_cuts(objs, cuts, units)
+    if bnd is None:
+        st["bars_out_" + how] += sum(1 for u in use if u)
+        st["staves_" + how] += 1
+        return objs, cuts, tg, st
+    st["staves_cuts_" + how] += 1
+    # a boundary stands for its cluster: the cluster's last candidate is the boundary, the others
+    # are not (the same bars; one convention for the model to learn)
+    clus = cut_clusters(objs, cuts)
+    last_of = {c: cl[-1] for cl in clus for c in cl}
+    canon = [last_of[c] for c in bnd]
+    if (CLUSTER_FIRST or how == "dp_clusters") and len(set(canon)) == len(canon):
+        bnd = canon
+    edges = [-1] + bnd + [None]
+    bar_of_cut = {}
+    aligned = [False] * nb             # the bar's content fits its segment (margin or not)
+    al = [None] * nb                   # (idx, labs) of the bars with an unambiguous alignment
     for b in range(nb):
-        if not use[b]:
+        u, ev = parsed[b]
+        if u is None:
+            if use[b]:
+                st["bars_out_" + ev] += 1
             continue
-        toks = bar_toks[b]
-        if any(t in T.FLAG_TOKENS for t in toks):
-            st["bars_out_flag"] += 1
+        idx = _segment(objs, cuts, edges[b], edges[b + 1])
+        if len(idx) > 160 or len(u) > 80:
+            if use[b]:
+                st["bars_out_big"] += 1
             continue
-        bars = T.parse(["<bos>"] + list(toks))[3]
-        events = bars[0] if bars else []
-        if not events:
-            st["bars_out_empty"] += 1
-            continue
-        units, why = bar_units(events)
-        if units is None:
-            st["bars_out_" + why] += 1
-            continue
-        idx = [i for i, o in enumerate(objs) if o["bar"] == b and o["typ"] != TYP_BAR]
-        dets = [objs[i] for i in idx]
-        if len(dets) > 160 or len(units) > 80:
-            st["bars_out_big"] += 1
-            continue
-        labs, c1, c2 = align_bar(dets, units)
+        key = (edges[b], edges[b + 1], b)
+        if key in cache:
+            _i, labs, c1, c2 = cache[key]
+        else:
+            labs, c1, c2 = align_bar([objs[i] for i in idx], u)
         if labs is None:
-            st["bars_out_noalign"] += 1
+            if use[b]:
+                st["bars_out_noalign"] += 1
             continue
+        aligned[b] = True
         if c2 - c1 < MARGIN:
-            st["bars_out_ambiguous"] += 1
+            if use[b]:
+                st["bars_out_ambiguous"] += 1
+            continue
+        al[b] = (idx, labs)
+        if not use[b]:
             continue
         st["bars_aligned"] += 1
         st["bars_with_false"] += any(lb["kind"] == "false" for lb in labs)
         st["bars_with_merge"] += any(lb["kind"] == "note2" for lb in labs)
-        for i, t in zip(idx, obj_labels(dets, labs, units)):
+        dets = [objs[i] for i in idx]
+        for i, t in zip(idx, obj_labels(dets, labs, u)):
             t["bar"] = b
             tg[i] = t
+    # tie partners: per aligned bar and event the heads (candidate, staff positions)
+    heads = {}
+    for b in range(nb):
+        if al[b] is None:
+            continue
+        idx, labs = al[b]
+        for i, lb in zip(idx, labs):
+            if lb["kind"] in ("note", "note2"):
+                ps = {lb["pos"]} if lb["kind"] == "note" else {lb["pos"], lb["pos"] + 1}
+                heads.setdefault((b, parsed[b][0][lb["unit"]]["ev"]), []).append((i, ps))
+    for b in range(nb):
+        if al[b] is None or not use[b]:
+            continue
+        idx, labs = al[b]
+        evs = parsed[b][1]
+        for i, lb in zip(idx, labs):
+            if lb["kind"] not in ("note", "note2"):
+                continue
+            e_i = parsed[b][0][lb["unit"]]["ev"]
+            if not evs[e_i].get("tie"):
+                tg[i]["tiej"] = TIE_NONE
+                continue
+            st["tie_heads"] += 1
+            if e_i + 1 < len(evs):
+                nxt = (b, e_i + 1)
+            elif b + 1 < nb:
+                nxt = (b + 1, 0)
+            else:
+                tg[i]["tiej"] = TIE_END
+                st["tie_end"] += 1
+                continue
+            ps = {lb["pos"]} if lb["kind"] == "note" else {lb["pos"], lb["pos"] + 1}
+            m = [j for j, qs in heads.get(nxt, []) if qs & ps]
+            if m:
+                tg[i]["tiej"] = m[0]
+                st["tie_partner" + ("_nextbar" if nxt[0] != b else "")] += 1
+            else:
+                st["tie_unknown"] += 1
+    # barline targets: a chosen boundary next to an aligned bar is a bar boundary; a candidate
+    # inside an aligned bar is not, except the first one after the last bar's last event (the
+    # final barline)
+    bx = [o["x"] for o in objs]
+    for i, o in enumerate(objs):
+        if o["typ"] != TYP_BAR:
+            continue
+        c = cuts.index(int(round(o["x"]))) if int(round(o["x"])) in cuts else None
+        if c is None:
+            continue
+        t = {"kind": 0, "dpos": -1, "acc": -1, "val": -1, "dots": -1, "tup": -1, "tie": -1,
+             "ferm": -1, "ev": -1, "bar": -1, "tiej": -1}
+        if c in bnd:
+            k = bnd.index(c)
+            if aligned[k] or aligned[k + 1]:
+                t["kind"] = K_BAR
+                tg[i] = t
+                st["cut_bar"] += 1
+            continue
+        b = bar_index(o["x"], [cuts[k] for k in bnd])
+        if not aligned[b]:
+            continue
+        if b == nb - 1:
+            # last bar: the first candidate after its last aligned event is the final barline,
+            # any further one unknown
+            if al[b] is not None:
+                ev_x = [objs[j]["x"] for j, lb in zip(*al[b]) if lb["kind"] != "false"]
+            else:
+                ev_x = [objs[j]["x"] for j in _segment(objs, cuts, edges[b], None)]
+            last = max(ev_x) if ev_x else -np.inf
+            if o["x"] > last:
+                # the final barline: the last candidate of the first cluster after the last event;
+                # the others of that cluster are not; later ones unknown
+                first_after = min(x for k, x in enumerate(bx) if objs[k]["typ"] == TYP_BAR and x > last)
+                fc = last_of[cuts.index(int(round(first_after)))]
+                if c == fc:
+                    t["kind"] = K_BAR
+                    tg[i] = t
+                    st["cut_final"] += 1
+                elif last_of[c] == fc:
+                    tg[i] = t
+                    st["cut_false"] += 1
+                continue
+        tg[i] = t
+        st["cut_false"] += 1
     return objs, cuts, tg, st
 
 
@@ -440,14 +743,15 @@ def staff_record(key, objs, cuts, tg, width, extra=None):
            "obj": [[round(o["x"], 2), round(o["y"], 2), o["typ"], round(o["w"], 3), round(o["h"], 3),
                     round(o["a"], 3), round(o["hol"], 3), o["k"]] for o in objs],
            "tg": [None if t is None else [t["kind"], t["dpos"], t["acc"], t["val"], t["dots"], t["tup"],
-                                          t["tie"], t["ferm"], t["ev"], t["bar"]] for t in tg]}
+                                          t["tie"], t["ferm"], t["ev"], t["bar"], t.get("tiej", -1)]
+                  for t in tg]}
     if extra:
         rec.update(extra)
     return rec
 
 
 OBJ_FIELDS = ["x", "y", "typ", "w", "h", "a", "hol", "k"]
-TG_FIELDS = ["kind", "dpos", "acc", "val", "dots", "tup", "tie", "ferm", "ev", "bar"]
+TG_FIELDS = ["kind", "dpos", "acc", "val", "dots", "tup", "tie", "ferm", "ev", "bar", "tiej"]
 
 
 def objs_of_record(rec):
@@ -460,11 +764,24 @@ def page_index(pid):
     return int(tail) if tail.isdigit() else None
 
 
+def pages_mod(spec):
+    """'4:1' or '4:1,3' -> (4, {1, 3}); '' -> None."""
+    if not spec:
+        return None
+    m, v = spec.split(":")
+    return int(m), {int(x) for x in v.split(",")}
+
+
 def cmd_build(a):
     from . import reader_real as R
     k, n = (int(x) for x in a.shard.split("/"))
     excl = {int(x) for x in a.exclude_mvts.split(",") if x}
-    pm = tuple(int(x) for x in a.pages_mod.split(":")) if a.pages_mod else None
+    pm = pages_mod(a.pages_mod)
+    btext = None
+    if a.bwv_text:
+        # round 2b: NBA / BWV label ties from the checked BWV 248 text (headread_text)
+        from .headread_text import BwvText, retie_row_bars
+        btext = BwvText(a.bwv_text)
     st = Counter()
     rows = []
     for spec in a.rows.split(","):
@@ -482,10 +799,13 @@ def cmd_build(a):
         if r["mvt"] in excl:
             st["rows_out_heldout_mvt"] += 1
             continue
-        if pm and page_index(r["id"]) is not None and page_index(r["id"]) % pm[0] == pm[1]:
+        if pm and page_index(r["id"]) is not None and page_index(r["id"]) % pm[0] in pm[1]:
             st["rows_out_test_page"] += 1
             continue
         bars, use = label_bar_tokens(r)
+        if btext is not None:
+            bars, nch = retie_row_bars(r, bars, btext, only=use)
+            st["bars_tie_text_changed"] += nch
         if not any(use):
             st["rows_no_trained_bar"] += 1
             continue
@@ -584,19 +904,61 @@ def cmd_stats(a):
 
 # ---------------------------------------------------------------- assembly
 
-def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True):
-    """per-candidate probabilities (dict of numpy arrays [N, classes] + pair [N, N]) -> per bar
-    {"toks": [...], "conf": float, "open": reason or None, "notes": [(x, conf)]}.  Bars run
-    from the strip start to each barline and after the last one (len(cuts) + 1 bars)."""
-    nb = len(cuts) + 1
+def bar_decisions(objs, pr, bars="auto"):
+    """[(x, is a bar boundary, confidence)] per barline candidate: the model's decision (kind
+    "bar" against "false") when it has the class and bars != "all", else every candidate."""
+    bar_model = pr["kind"].shape[1] > K_BAR and bars != "all"
+    out = []
+    for i, o in enumerate(objs):
+        if o["typ"] != TYP_BAR:
+            continue
+        if bar_model:
+            pb, pf = float(pr["kind"][i][K_BAR]), float(pr["kind"][i][0])
+            p = pb / max(pb + pf, 1e-12)
+            out.append((o["x"], p >= 0.5, max(p, 1 - p)))
+        else:
+            out.append((o["x"], True, 1.0))
+    return out
+
+
+def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=True, ties="auto",
+             bars="auto"):
+    """per-candidate probabilities (dict of numpy arrays [N, classes] + pair [N, N]; round 2 also
+    tiep [N, 2 + NXT_M] over (no tie, staff end, the next heads nxt [N, NXT_M])) -> per bar
+    {"toks": [...], "conf": float, "open": reason or None, "notes": [(x, conf)]}.
+
+    bars: "model" = the bars run between the barline candidates the model calls bar boundaries
+    (kind "bar" against "false"; each decision's probability goes into the confidence of the bars
+    it bounds or splits), "all" = between every candidate (round 1), "auto" = model when the model
+    has the class.  ties: "pair" = from the tie partner head (round 2), "flag" = the per-head tie
+    flag (round 1), "flagpair" = whether a tie starts from the flag, where it goes from the
+    partner head (p = p_flag * p(partner at the same position in the next event | a partner)),
+    "auto" = pair when the model has it.
+    tie_rule: pair: a tie is the probability of a partner head at the same staff position in the
+    next event (after the staff's last event: of the staff's end), off = 1 - p(no tie);
+    flag: round 1's rule (a tie whose next event is a rest or a note without the tied position
+    is dropped, the staff's last note keeps its tie).  rest_rule: a bar of one whole rest is the
+    full-bar rest r d1.  Bars: len(accepted cuts) + 1."""
+    tie_pair = "tiep" in pr and ties != "flag"
+    tie_fp = tie_pair and ties == "flagpair"
+    bdec = bar_decisions(objs, pr, bars)
+    ucuts = [x for x, ok, _c in bdec if ok]
+    nb = len(ucuts) + 1
     out = [{"ev": [], "conf": 1.0, "why": []} for _ in range(nb)]
-    kind = pr["kind"].argmax(1)
-    kp = pr["kind"].max(1)
+    for x, ok, c in bdec:
+        if ok:
+            k = ucuts.index(x)
+            out[k]["conf"] *= c
+            out[k + 1]["conf"] *= c
+        else:
+            out[bar_index(x, ucuts)]["conf"] *= c
+    kind = pr["kind"][:, :K_BAR].argmax(1)
+    kp = pr["kind"][:, :K_BAR].max(1)
     notes = []
     for i, o in enumerate(objs):
         if o["typ"] == TYP_BAR:
             continue
-        b = bar_index(o["x"], cuts)
+        b = bar_index(o["x"], ucuts)
         k = KINDS[kind[i]]
         c = float(kp[i])
         if k in ("false", "grace"):
@@ -636,6 +998,9 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True):
     for (b, _g), mem in groups.items():
         xs = [objs[i]["x"] for i, _k, _c in mem]
         out[b]["ev"].append((float(np.mean(xs)), mem))
+
+    def norm_p(lv, k):
+        return float(np.exp(lv[k] - np.logaddexp.reduce(lv)))
     built = []
     for b in range(nb):
         evs = sorted(out[b]["ev"], key=lambda t: t[0])
@@ -648,51 +1013,87 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True):
             ld = np.log(pr["dots"][ii] + 1e-9).sum(0)
             lt = np.log(pr["tup"][ii] + 1e-9).sum(0)
             v, dt, tu = int(lv.argmax()), int(ld.argmax()), int(lt.argmax())
-            c *= float(np.exp(lv[v] - np.logaddexp.reduce(lv)) * np.exp(ld[dt] - np.logaddexp.reduce(ld))
-                       * np.exp(lt[tu] - np.logaddexp.reduce(lt)))
+            c *= norm_p(lv, v) * norm_p(ld, dt) * norm_p(lt, tu)
             e = {"value": VAL_LIST[v], "dots": dt, "tup": tu}
             if mem[0][1] == "rest":
                 e["kind"] = "rest"
             else:
-                heads = []
+                heads, cand = [], []
                 for i, k, _c in mem:
                     p0 = int(round(pos_of_y(objs[i]["y"]))) + int(pr["dpos"][i].argmax()) - DPOS
                     acc = ACC_LIST[int(pr["acc"][i].argmax())]
                     c *= float(pr["dpos"][i].max()) * float(pr["acc"][i].max()) * pc.get(i, 1.0)
                     heads.append((p0, acc))
+                    cand.append((i, {p0, p0 + 1} if k == "note2" else {p0}))
                     if k == "note2":
                         heads.append((p0 + 1, None))
-                heads = sorted(set(heads))
+                # (an accidental is None or an int: sort by position, then no accidental first;
+                # sorting the bare tuples crashed when two heads share a position, one without)
+                heads = sorted(set(heads), key=lambda h: (h[0], h[1] is not None, h[1] or 0))
                 if len({p for p, _a in heads}) != len(heads):
                     out[b]["why"].append("pos_clash")
                 lti = np.log(pr["tie"][ii] + 1e-9).sum(0)
                 lf = np.log(pr["ferm"][ii] + 1e-9).sum(0)
                 e.update(kind="note", heads=heads, pos=heads[0][0], acc=heads[0][1],
-                         tie=bool(lti.argmax()), ferm=bool(lf.argmax()))
+                         tie=bool(lti.argmax()), ferm=bool(lf.argmax()), _c=cand)
+                if tie_pair:
+                    # round 2: the fermata decision's probability counts too (the tie's below)
+                    c *= norm_p(lf, int(lf.argmax()))
             bev.append(e)
-            nconf.append((round(x, 1), round(c, 4)))
+            nconf.append([round(x, 1), c])
             conf *= c
-        built.append((bev, nconf, conf))
-    if tie_rule:
-        # a tie joins two notes of one pitch: a tie whose next event (in this bar or the first of
-        # the next one) is a rest or a note without the tied staff position is a slur read as a
-        # tie, and is dropped; the staff's last note keeps its tie (it goes on in the next system)
-        flat = [e for bev, _n, _c in built for e in bev]
-        for k, e in enumerate(flat):
-            if e["kind"] != "note" or not e.get("tie") or k + 1 >= len(flat):
+        built.append([bev, nconf, conf])
+    flat = [(b, k) for b in range(nb) for k in range(len(built[b][0]))]
+    if tie_pair:
+        for n_, (b, k) in enumerate(flat):
+            e = built[b][0][k]
+            if e["kind"] != "note":
                 continue
-            nx = flat[k + 1]
+            nx = built[flat[n_ + 1][0]][0][flat[n_ + 1][1]] if n_ + 1 < len(flat) else None
+            pt = 0.0
+            for i, ps in e["_c"]:
+                P, J = pr["tiep"][i], pr["nxt"][i]
+                if not tie_rule:
+                    q = float(pr["tie"][i][1]) if tie_fp else 1.0 - float(P[0])
+                    pt = max(pt, q)
+                    continue
+                if nx is None:
+                    q = float(P[1])
+                elif nx["kind"] != "note":
+                    q = 0.0
+                else:
+                    tgt = {j for j, qs in nx["_c"] if qs & ps}
+                    q = float(sum(P[2 + s] for s, j in enumerate(J) if j >= 0 and int(j) in tgt))
+                if tie_fp:
+                    # flagpair: whether a tie starts here from the tie flag, where it goes from the
+                    # partner head (its distribution over the partners, without "no tie")
+                    q = float(pr["tie"][i][1]) * q / max(1e-9, 1.0 - float(P[0]))
+                pt = max(pt, q)
+            e["tie"] = pt > 0.5
+            c = max(pt, 1.0 - pt)
+            built[b][1][k][1] *= c
+            built[b][2] *= c
+    elif tie_rule:
+        # round 1: a tie joins two notes of one pitch: a tie whose next event (in this bar or the
+        # first of the next one) is a rest or a note without the tied staff position is a slur
+        # read as a tie, and is dropped; the staff's last note keeps its tie (next system)
+        fl = [built[b][0][k] for b, k in flat]
+        for k, e in enumerate(fl):
+            if e["kind"] != "note" or not e.get("tie") or k + 1 >= len(fl):
+                continue
+            nx = fl[k + 1]
             if nx["kind"] != "note" or not {p for p, _a in e["heads"]} & {p for p, _a in nx["heads"]}:
                 e["tie"] = False
                 e["tie_dropped"] = True
     for b in range(nb):
         bev, nconf, conf = built[b]
-        if len(bev) == 1 and bev[0]["kind"] == "rest" and bev[0]["value"] == 1:
+        if rest_rule and len(bev) == 1 and bev[0]["kind"] == "rest" and bev[0]["value"] == 1:
             # a bar of one whole rest is the full-bar rest, written r d1 whatever the metre (the
             # labels' rest_canon convention; a dot read beside it in a 3/2 or 6/4 bar is not one)
             bev[0]["dots"], bev[0]["tup"] = 0, 0
         toks = []
         for e in bev:
+            e.pop("_c", None)
             toks += T.event_tokens(e)
         toks.append("|")
         evs_p = T.parse(["<bos>"] + toks)[3]
@@ -707,8 +1108,74 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True):
         if conf < conf_min:
             why.append("conf")
         out[b] = {"toks": toks, "conf": round(conf, 5), "open": ",".join(why) or None,
-                  "notes": nconf}
+                  "notes": [(x, round(c, 4)) for x, c in nconf]}
     return out
+
+
+def next_staff(rows):
+    """{(src, id, j): (src, id, j) of the next system's staff of the same part} where the label
+    rows know it: NBA rows (voice, mvt, bar numbers) by the next bar number; Haydn part books
+    (rows with a unit) the next staff of the page, or the first staff of the next page."""
+    out = {}
+    by = {}
+    for r in rows:
+        k = (r.get("src"), r["id"], r["j"])
+        if r.get("unit"):
+            by.setdefault(("u", r.get("src")), []).append(k)
+        elif r.get("bars"):
+            by.setdefault(("b", r.get("src"), r.get("mvt"), r.get("voice")), {})[r["bars"][0]["bar"]] = (k, r)
+    for g, v in by.items():
+        if g[0] == "u":
+            ks = set(v)
+            for src, pid, j in v:
+                n = (src, pid, j + 1)
+                pi = page_index(pid)
+                if n not in ks and pi is not None:
+                    n = (src, pid[:len(pid) - len(pid.rsplit("-", 1)[-1])] + "%03d" % (pi + 1), 0)
+                if n in ks:
+                    out[(src, pid, j)] = n
+        else:
+            for _b, (k, r) in v.items():
+                nb = r["bars"][-1]["bar"] + 1
+                if nb in v:
+                    out[k] = v[nb][0]
+    return out
+
+
+def carry_ties(new, nxt, clefs):
+    """a tie on a staff's last note leaves the staff: it is carried to the next system's first
+    note where that staff is read (nxt, the head reader's reading in new) and its clef known
+    (clefs: {key: clef}, e.g. from M9's reading): kept when that first event is a note with a head
+    on the tied pitch step, dropped (a slur) when it is a rest or has none.  new: {key: staves
+    record with "rd"}, changed in place.  -> Counter of what was done."""
+    st = Counter()
+    for k, x in new.items():
+        toks = x["rd"]
+        bars = [i for i, t in enumerate(toks) if t == "|"]
+        if not bars or bars[-1] < 1 or toks[bars[-1] - 1] != "~":
+            continue
+        st["end_ties"] += 1
+        n = nxt.get(k)
+        if n is None or n not in new or clefs.get(k) not in T.CLEF_BOTTOM or \
+                clefs.get(n) not in T.CLEF_BOTTOM:
+            st["unknown"] += 1
+            continue
+        lo = bars[-2] + 1 if len(bars) > 1 else 0
+        ev = (T.parse(["<bos>"] + [t for t in toks[lo:bars[-1] + 1] if t not in ("<bos>",)])[3] or [[]])[0]
+        nb = (T.parse(["<bos>"] + [t for t in new[n]["rd"] if t not in ("<bos>", "<eos>")])[3] or [[]])
+        if not ev or not nb or not nb[0]:
+            st["unknown"] += 1
+            continue
+        steps = {T.CLEF_BOTTOM[clefs[k]] + p for p, _a in (ev[-1].get("heads") or [(ev[-1]["pos"], None)])}
+        f = nb[0][0]
+        nsteps = set() if f["kind"] == "rest" else \
+            {T.CLEF_BOTTOM[clefs[n]] + p for p, _a in (f.get("heads") or [(f["pos"], None)])}
+        if steps & nsteps:
+            st["kept"] += 1
+        else:
+            x["rd"] = toks[:bars[-1] - 1] + toks[bars[-1]:]
+            st["dropped"] += 1
+    return st
 
 
 def main():
@@ -720,6 +1187,9 @@ def main():
     b.add_argument("--shard", default="0/1")
     b.add_argument("--exclude-mvts", default="")
     b.add_argument("--pages-mod", default="")
+    b.add_argument("--bwv-text", default="",
+                   help="the checked BWV 248 text dir: the label bars' ties replaced by the text's "
+                   "(NBA / BWV rows; headread_text)")
     b.set_defaults(fn=cmd_build)
     b = sub.add_parser("build-synth")
     b.add_argument("--synth", required=True)

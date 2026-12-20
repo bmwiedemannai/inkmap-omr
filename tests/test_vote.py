@@ -86,6 +86,16 @@ def test_ctx_head_needs_an_independent_clef():
     assert V.parse_rule("r1c")["ctx"] and not V.parse_rule("r1")["ctx"]
 
 
+def test_tie_flag_and_preset_suffix():
+    r = V.parse_rule("r1c+tie")
+    assert r["ctx"] and r["tie"] and r["spec"] == "homr,m9;1:v4,head,graph+ctx+tie"
+    ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
+    assert V.decide(V.parse_rule("r0"), ops, {"tie": True})["accepted"]
+    assert V.decide(V.parse_rule("r0+tie"), ops, {"tie": True})["reason"] == "tie"
+    assert V.decide(V.parse_rule("r0+tie"), ops, {"tie": False})["accepted"]
+    assert V.decide(V.parse_rule("r0n+tie"), {"m9": op("A"), "v4": op("A")}, {"tie": True})["accepted"]
+
+
 def test_checks_veto_in_production_order():
     ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
     r0 = V.parse_rule("r0")

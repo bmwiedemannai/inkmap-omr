@@ -428,6 +428,16 @@ def main():
                     "of every staff are the head reader's; clef, key and time come from the "
                     "--model reader's reading of the same strip.  A bar the head reader leaves "
                     "open has conf 0 and hr_open (the reason) in the output")
+    ap.add_argument("--headread-rules", choices=("on", "off"), default="on",
+                    help="the head reader's assembly rules (headread.assemble: tie rule and "
+                    "full-bar rest rule); off = the model's own decisions")
+    ap.add_argument("--headread-ties", choices=("auto", "pair", "flag", "flagpair"), default="auto",
+                    help="the head reader's tie decision (headread.assemble ties): auto = the tie "
+                    "partner head when the model has one (round 2), flagpair = whether a tie starts "
+                    "from the tie flag, where it goes from the partner head")
+    ap.add_argument("--headread-bars", choices=("auto", "all"), default="auto",
+                    help="auto: the model's barline decision (round-2 models); all: every barline "
+                    "candidate is a bar boundary (round 1)")
     ap.add_argument("--vote", default=None,
                     help="vote mode (reader_vote.py, round 2 of 20 Dec 2026): M9 (--model), v4 "
                     "(--confirm), the head reader (--vote-head) and the graph reader (--vote-graph) "
@@ -437,7 +447,9 @@ def main():
                     "'homr,m9;1:v4,head@0.9,graph@0.9'; the readers' opinions are kept per bar, so "
                     "reader_vote rejudge applies another rule offline.  Head, ledger and fill "
                     "checks are the rule's vetoes (no separate pass)")
-    ap.add_argument("--vote-head", default=None, help="--vote: head reader model (headread_model)")
+    ap.add_argument("--vote-head", default=None,
+                    help="--vote: head reader model (headread_model; assembly by --headread-rules / "
+                    "-ties / -bars)")
     ap.add_argument("--vote-graph", default=None, help="--vote: graph reader model (graph_read)")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
@@ -657,7 +669,9 @@ def main():
                             strip_memo[memo] = copy.deepcopy(r)
                     if hr_model is not None:
                         from .headread_model import job_r
-                        r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part))
+                        r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part),
+                                  rules=a.headread_rules == "on", ties=a.headread_ties,
+                                  bars=a.headread_bars)
                         t0 = tick("headread", t0)
                 own_clef, own_key, rb = staff_bars(r)
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
@@ -785,7 +799,9 @@ def main():
         out = {"version": 1, "model": ("graph:" if graph is not None else "")
                + os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
-               **({"headread": os.path.basename(hr_path), "headread_sha256": sha256(hr_path)}
+               **({"headread": os.path.basename(hr_path), "headread_sha256": sha256(hr_path),
+                   "headread_rules": a.headread_rules, "headread_ties": a.headread_ties,
+                   "headread_bars": a.headread_bars}
                   if hr_path else {}),
                "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
                "detector_runtime": runtime,

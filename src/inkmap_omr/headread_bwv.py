@@ -33,6 +33,8 @@ def main():
                     "'agrees' is the production decision; counted: production-agreed bars the head reader "
                     "confirms (agrees with M9) and their wrong ones")
     ap.add_argument("--conf-min", type=float, default=0.0)
+    ap.add_argument("--overrides", default=None,
+                    help="labelfix overrides.jsonl (round 2, part A): corrected truths")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dump", default=None)
     a = ap.parse_args()
@@ -67,7 +69,14 @@ def main():
                 return True
         return False
 
-    off = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in json.load(open(a.rows))}
+    rows = json.load(open(a.rows))
+    ov = None
+    if a.overrides:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(a.overrides)))
+        from apply_overrides import Overrides
+        ov = Overrides(a.overrides)
+        rows = ov.bwv_rows(rows)
+    off = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in rows}
     st = collections.Counter()
     per = collections.defaultdict(collections.Counter)
     calib = []
@@ -189,6 +198,8 @@ def main():
            "calibration": {"ece": e, "bins": tab, "n": len(calib)}, "conf_min": a.conf_min}
     if a.prod:
         out["production"] = {k: s[k] for k in sorted(s) if k.startswith("prod_")}
+    if ov is not None:
+        out["overrides"] = {"file": a.overrides, "applied": dict(sorted(ov.applied.items()))}
     json.dump(out, open(a.out, "w"), indent=1, sort_keys=True)
     print(json.dumps({k: v for k, v in out.items() if k not in ("counts", "per_src")}, indent=1,
                      sort_keys=True))

@@ -48,7 +48,9 @@ WIN = 48 * H.SP
 HEAD_SIZES = {"kind": len(H.KINDS), "dpos": 2 * H.DPOS + 1, "acc": len(H.ACC_LIST),
               "val": len(H.VAL_LIST), "dots": 3, "tup": 2, "tie": 2, "ferm": 2}
 LOSS_W = {"kind": 1.0, "dpos": 1.0, "acc": 1.0, "val": 1.0, "dots": 0.5, "tup": 0.5, "tie": 0.5,
-          "ferm": 0.3, "pair": 1.0}
+          "ferm": 0.3, "pair": 1.0, "tiep": 1.0}
+MID_DY = (-24, -16, -8, 0, 8, 16, 24)   # px: the tie partner head samples the feature map at the
+                                        # midpoint of the two heads, at these heights (the arc)
 
 
 class Res(nn.Module):
@@ -74,9 +76,13 @@ def xcode(x, d):
 
 
 class HeadReader(nn.Module):
-    def __init__(self, cin=33, c=96, d=256, layers=4, heads=8):
+    def __init__(self, cin=33, c=96, d=256, layers=4, heads=8, kinds=5, tiep=False):
         super().__init__()
+        # kinds 6 = round 2 (barline candidates classified, headread.K_BAR); tiep = the tie
+        # partner head (round 2); round-1 checkpoints have neither in their cfg
         self.cfg = dict(cin=cin, c=c, d=d, layers=layers, heads=heads)
+        if kinds != 5 or tiep:
+            self.cfg.update(kinds=kinds, tiep=bool(tiep))
         # no dilated convolutions (a first version with them took 5 s per batch of 16 on the
         # RX 9060, GPU-bound); the context comes from a 1/8 branch instead
         self.cnn = nn.Sequential(
@@ -95,15 +101,32 @@ class HeadReader(nn.Module):
                                          norm_first=True)
         self.enc = nn.TransformerEncoder(lay, max(1, layers)) if layers else None
         self.normf = nn.LayerNorm(d)
-        self.out = nn.ModuleDict({k: nn.Linear(d, n) for k, n in HEAD_SIZES.items()})
+        sizes = dict(HEAD_SIZES, kind=kinds)
+        self.out = nn.ModuleDict({k: nn.Linear(d, n) for k, n in sizes.items()})
+        if tiep:
+            # tie partner: per head candidate a distribution over (no tie, the staff's end, the
+            # next NXT_M heads to its right); a slot's score sees both heads (their transformer
+            # states), the feature map between them (the arc) and their relative geometry
+            self.tq = nn.Linear(d, 128)
+            self.tk = nn.Linear(d, 128)
+            self.tmid = nn.Linear(c * len(MID_DY), 128)
+            self.trel = nn.Linear(4, 128)
+            self.tslot = nn.Parameter(torch.zeros(H.NXT_M, 128))
+            self.th = nn.Linear(128, 128)
+            self.tout = nn.Linear(128, 1)
+            self.tnone = nn.Linear(d, 1)
+            self.tend = nn.Linear(d, 1)
+            mid = torch.tensor(MID_DY, dtype=torch.float32)
+            self.register_buffer("mid", mid, persistent=False)
         self.q = nn.Linear(d, 64)
         self.k = nn.Linear(d, 64)
         self.prel = nn.Sequential(nn.Linear(2, 16), nn.ReLU(), nn.Linear(16, 1))
         off = torch.tensor([(dx, dy) for dx in DX for dy in DY], dtype=torch.float32)
         self.register_buffer("off", off, persistent=False)
 
-    def forward(self, x, ox, oy, og, omask):
-        """x [B, C, 128, W]; ox, oy [B, N] px; og [B, N, N_GEO]; omask [B, N] True = real."""
+    def forward(self, x, ox, oy, og, omask, nxt=None):
+        """x [B, C, 128, W]; ox, oy [B, N] px; og [B, N, N_GEO]; omask [B, N] True = real;
+        nxt [B, N, NXT_M] the tie partner slots (headread.next_heads, -1 = none)."""
         B, _C, Hh, W = x.shape
         x = x.float() / 255.0                               # uint8 in: maps, 255 - grey
         fm = self.cnn(x)                                    # [B, c, 32, W/4]
@@ -132,6 +155,27 @@ class HeadReader(nn.Module):
         rel = torch.stack([(ox[:, :, None] - ox[:, None, :]).abs() / H.SP,
                            (oy[:, :, None] - oy[:, None, :]).abs() / H.SP], -1)
         out["pair"] = sc + self.prel(rel)[..., 0]
+        if self.cfg.get("tiep"):
+            M = nxt.shape[2]
+            valid = nxt >= 0
+            ji = nxt.clamp(min=0)
+            bi = torch.arange(B, device=x.device)[:, None, None]
+            hj = h[bi, ji]                                          # [B, N, M, d]
+            xj, yj = ox[bi, ji], oy[bi, ji]
+            xi, yi = ox[:, :, None].expand_as(xj), oy[:, :, None].expand_as(yj)
+            P = self.mid.shape[0]
+            mx = ((xi + xj) / 2)[..., None].expand(B, N, M, P)
+            my = ((yi + yj) / 2)[..., None] + self.mid
+            g = torch.stack([2 * (mx + 0.5) / W - 1, 2 * (my + 0.5) / Hh - 1], -1).reshape(B, N * M * P, 1, 2)
+            sm = F.grid_sample(fm, g.to(fm.dtype), mode="bilinear", padding_mode="zeros", align_corners=False)
+            sm = sm.reshape(B, fm.shape[1], N, M, P).permute(0, 2, 3, 4, 1).reshape(B, N, M, -1)
+            rel = torch.stack([(xj - xi) / H.SP / 10, (yi - yj) / 4, ((yi - yj).abs() < 2).float(),
+                               ((yi - yj).abs() / 4 - 1).clamp(min=0)], -1)
+            z = F.relu(self.tq(h)[:, :, None] + self.tk(hj) + self.tmid(sm) + self.trel(rel)
+                       + self.tslot[:M])
+            ls = self.tout(F.relu(self.th(z)))[..., 0]
+            ls = ls.masked_fill(~valid, -1e4)
+            out["tiep"] = torch.cat([self.tnone(h), self.tend(h), ls], -1)
         return out
 
 
@@ -235,6 +279,8 @@ def make_item(rec, root, rng, train=True):
         og[:, 0] += dy / 32
         og[:, 1] -= dy / 4 / 8
     tg = np.full((n, len(H.TG_FIELDS)), -1, np.int64)
+    nxt = H.next_heads([objs[i] for i in keep])
+    pos_in = {i: a for a, i in enumerate(keep)}
     for a, i in enumerate(keep):
         t = rec["tg"][i]
         if t is None:
@@ -242,13 +288,25 @@ def make_item(rec, root, rng, train=True):
         x = objs[i]["x"]
         if (x0 > 0 and x < x0 + EDGE) or (x1 < W and x >= x1 - EDGE):
             continue
-        t = list(t)
+        t = list(t) + [-1] * (len(H.TG_FIELDS) - len(t))      # round-1 records: no tiej
         if dy and t[1] >= 0:
             absp = int(round(H.pos_of_y(objs[i]["y"]))) + t[1] - H.DPOS
             nd = absp - int(round(H.pos_of_y(objs[i]["y"] + dy))) + H.DPOS
             t[1] = nd if 0 <= nd <= 2 * H.DPOS else -1
+        # tie partner target -> slot: 0 no tie, 1 the staff's end (only when the crop holds
+        # it), 2 + k the k-th next head (the partner inside the crop and the window)
+        tj = t[10]
+        if tj == H.TIE_NONE:
+            t[10] = 0
+        elif tj == H.TIE_END:
+            t[10] = 1 if x1 >= W else -1
+        elif tj >= 0:
+            sl = [k for k, j in enumerate(nxt[a]) if j >= 0 and j == pos_in.get(tj, -2)]
+            t[10] = 2 + sl[0] if sl else -1
+        else:
+            t[10] = -1
         tg[a] = t
-    return inp, ox, oy, og, tg
+    return inp, ox, oy, og, tg, nxt
 
 
 def collate(items):
@@ -260,14 +318,16 @@ def collate(items):
     og = torch.zeros(B, N, H.N_GEO)
     om = torch.zeros(B, N, dtype=torch.bool)
     tg = torch.full((B, N, len(H.TG_FIELDS)), -1, dtype=torch.long)
-    for b, (_i, x_, y_, g_, t_) in enumerate(items):
+    nx = torch.full((B, N, H.NXT_M), -1, dtype=torch.long)
+    for b, (_i, x_, y_, g_, t_, n_) in enumerate(items):
         n = len(x_)
         ox[b, :n] = torch.from_numpy(x_)
         oy[b, :n] = torch.from_numpy(y_)
         og[b, :n] = torch.from_numpy(g_)
         om[b, :n] = True
         tg[b, :n] = torch.from_numpy(t_)
-    return x, ox, oy, og, om, tg
+        nx[b, :n] = torch.from_numpy(n_)
+    return x, ox, oy, og, om, tg, nx
 
 
 def losses(out, tg, ox, om):
@@ -277,6 +337,10 @@ def losses(out, tg, ox, om):
         t = tg[..., fi]
         if (t >= 0).any():
             L[k] = F.cross_entropy(out[k][t >= 0], t[t >= 0])
+    if "tiep" in out:
+        t = tg[..., 10]
+        if (t >= 0).any():
+            L["tiep"] = F.cross_entropy(out["tiep"][t >= 0], t[t >= 0])
     ev, bar, kind = tg[..., 8], tg[..., 9], tg[..., 0]
     isnote = (ev >= 0) & ((kind == 1) | (kind == 2))
     valid = isnote[:, :, None] & isnote[:, None, :] & (bar[:, :, None] == bar[:, None, :]) & \
@@ -325,7 +389,12 @@ def cmd_train(a):
     wsum = sum(s[2] for s in tr_sets)
     _W.update(a=a, sets=tr_sets)
     dev = torch.device(a.device)
-    model = HeadReader(layers=a.layers).to(dev)
+    model = HeadReader(layers=a.layers, kinds=a.kinds, tiep=a.tiep).to(dev)
+    if a.init:
+        # fine-tuning: the weights of a trained model, a fresh optimizer and schedule
+        ck0 = torch.load(a.init, map_location="cpu", weights_only=False, pickle_module=_PickleModule)
+        model.load_state_dict(ck0["model"])
+        say(f"init from {a.init} (sha256 {sha256(a.init)[:16]}, step {ck0.get('step')})")
     say(f"params {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M")
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01)
     start = 0
@@ -342,15 +411,37 @@ def cmd_train(a):
             return a.lr * (s + 1) / a.warmup
         return a.lr * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * (s - a.warmup) / max(1, a.steps - a.warmup))))
 
+    # --min-group SETS:Q: Q items of every batch come from SETS (drawn by their weights), the
+    # others from all sets with weights such that every set's expected share stays its weight
+    # (the user's rule: >= 30 % real NBA + Haydn scans in every batch)
+    names = [t[0] for t in tr_sets]
+    grp, gq = set(), 0
+    if a.min_group:
+        g_, q_ = a.min_group.split(":")
+        grp, gq = set(g_.split(",")), int(q_)
+        assert grp <= set(names) and 0 < gq <= a.batch, a.min_group
+    w_all = [t[2] for t in tr_sets]
+    w_grp = [t[2] if t[0] in grp else 0.0 for t in tr_sets]
+    wg = sum(w_grp)
+    w_rest = [max(0.0, a.batch * w / wsum - (gq * wq / wg if wg else 0.0))
+              for w, wq in zip(w_all, w_grp)]
+    if gq:
+        say("per batch: %d from %s, %d from all with weights %s" % (
+            gq, sorted(grp), a.batch - gq, json.dumps({n: round(w, 4) for n, w in zip(names, w_rest)})))
+
+    def draw(prng, ws):
+        x, acc, si = prng.random() * sum(ws), 0.0, 0
+        for si, w in enumerate(ws):
+            acc += w
+            if x < acc:
+                break
+        return si
+
     def plan(step):
         prng = random.Random(f"{a.seed}/pick/{step}")
         picks = []
-        for _ in range(a.batch):
-            x, acc, si = prng.random() * wsum, 0.0, 0
-            for si, s in enumerate(tr_sets):
-                acc += s[2]
-                if x < acc:
-                    break
+        for k in range(a.batch):
+            si = draw(prng, w_grp if k < gq else (w_rest if gq else w_all))
             picks.append((si, prng.randrange(len(tr_sets[si][3]))))
         return step, picks
 
@@ -367,18 +458,21 @@ def cmd_train(a):
     run = collections.defaultdict(float)
     nrun = 0
     share = collections.Counter()
+    gmin = a.batch
     for step in range(start, a.steps):
         _s, items = q.popleft().get()
         if nxt < a.steps:
             q.append(pool.apply_async(_build, (plan(nxt),)))
             nxt += 1
-        for _si, _ri in plan(step)[1]:
+        pk = plan(step)[1]
+        for _si, _ri in pk:
             share[tr_sets[_si][0]] += 1
-        x, ox, oy, og, om, tg = (t.to(dev) for t in collate(items))
+        gmin = min(gmin, sum(1 for _si, _ri in pk if tr_sets[_si][0] in (grp or {"nba", "hparts", "pfs", "bk"})))
+        x, ox, oy, og, om, tg, nx = (t.to(dev) for t in collate(items))
         for g in opt.param_groups:
             g["lr"] = lr_at(step)
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=a.amp):
-            out = model(x, ox, oy, og, om)
+            out = model(x, ox, oy, og, om, nx)
         out = {k: v.float() for k, v in out.items()}
         L = losses(out, tg, ox, om)
         loss = sum(LOSS_W[k] * v for k, v in L.items())
@@ -405,23 +499,42 @@ def cmd_train(a):
     pool.close()
     say("share of picks per set: " + json.dumps({k: round(v / sum(share.values()), 4)
                                                  for k, v in sorted(share.items())}))
+    say(f"fewest items of the real group ({sorted(grp or {'nba', 'hparts', 'pfs', 'bk'})}) in one batch: "
+        f"{gmin} of {a.batch}")
     # validation: per-candidate accuracy on the held-out staves (full strips up to CW wide crops)
     model.eval()
     acc = collections.Counter()
+    if a.val_max:
+        va = va[::max(1, len(va) // a.val_max)][:a.val_max]
     with torch.no_grad():
         for i in range(0, len(va), a.batch):
             items = [make_item(r, root, random.Random(0), train=False) for root, r in va[i:i + a.batch]]
-            x, ox, oy, og, om, tg = (t.to(dev) for t in collate(items))
+            x, ox, oy, og, om, tg, nx = (t.to(dev) for t in collate(items))
             with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=a.amp):
-                out = model(x, ox, oy, og, om)
+                out = model(x, ox, oy, og, om, nx)
             out = {k: v.float() for k, v in out.items()}
+            isbar = og[..., 11] > 0.5
             for k, fi in (("kind", 0), ("dpos", 1), ("acc", 2), ("val", 3), ("dots", 4), ("tup", 5),
-                          ("tie", 6), ("ferm", 7)):
+                          ("tie", 6), ("ferm", 7), ("tiep", 10), ("barline", 0), ("tiepos", 10),
+                          ("barfalse", 0)):
+                if k.startswith("tiep") and "tiep" not in out:
+                    continue
                 t = tg[..., fi]
                 m = t >= 0
+                if k == "kind":
+                    m = m & ~isbar
+                elif k == "barline":
+                    m = m & isbar
+                elif k == "barfalse":
+                    m = m & isbar & (t == 0)            # the candidates that are no bar boundary
+                elif k == "tiepos":
+                    m = m & (t >= 1)                    # the tied heads only
+                o = out["tiep" if k.startswith("tiep") else ("kind" if k.startswith("bar") else k)]
                 acc[k + "_n"] += int(m.sum())
-                acc[k + "_ok"] += int((out[k].argmax(-1)[m] == t[m]).sum())
-    say("val " + json.dumps({k: round(acc[k + "_ok"] / max(1, acc[k + "_n"]), 4) for k in HEAD_SIZES}))
+                acc[k + "_ok"] += int((o.argmax(-1)[m] == t[m]).sum())
+    say("val " + json.dumps({k[:-3]: round(acc[k] / max(1, acc[k[:-3] + "_n"]), 4)
+                             for k in sorted(acc) if k.endswith("_ok")}))
+    say("val n " + json.dumps({k[:-2]: acc[k] for k in sorted(acc) if k.endswith("_n")}))
     say(f"done {a.steps} steps {time.time() - t0:.0f}s")
 
 
@@ -440,27 +553,49 @@ def probs_of(model, maps, grey, objs, cuts, device="cpu"):
     oy = torch.tensor([[o["y"] for o in objs]], dtype=torch.float32, device=device)
     og = torch.from_numpy(geo)[None].to(device)
     om = torch.ones(1, len(objs), dtype=torch.bool, device=device)
+    nxt = H.next_heads(objs)
     with torch.no_grad():
-        out = model(x, ox, oy, og, om)
+        out = model(x, ox, oy, og, om, torch.from_numpy(nxt)[None].to(device))
     pr = {k: torch.softmax(v[0].float(), -1).cpu().numpy() for k, v in out.items() if k != "pair"}
     pr["pair"] = torch.sigmoid(out["pair"][0].float()).cpu().numpy()
+    if "tiep" in pr:
+        pr["nxt"] = nxt
     return pr
 
 
-def read_staff(model, maps, grey, bar_q=None, conf_min=0.0, tie_rule=True):
+# assembly variants (cmd_read --variants NAME:LETTERS,...): t = tie rule, f = full-bar rest rule,
+# F = round 1's tie flag instead of the tie partner head, P = flag x partner (headread.assemble
+# ties="flagpair"), A = every barline candidate is a bar boundary (round 1) instead of the
+# model's barline decision
+def variant_opts(letters):
+    return dict(tie_rule="t" in letters, rest_rule="f" in letters,
+                ties="flag" if "F" in letters else ("flagpair" if "P" in letters else "auto"),
+                bars="all" if "A" in letters else "auto")
+
+
+def finish(bars):
+    """the trailing segment after the final barline is dropped when it has no event."""
+    if len(bars) > 1 and bars[-1]["toks"] == ["|"]:
+        bars = bars[:-1]
+    return bars
+
+
+def read_staff(model, maps, grey, bar_q=None, conf_min=0.0, tie_rule=True, variants=None, **kw):
     """-> (bars [assemble dicts, the trailing segment after the final barline dropped when it
-    has no event], objs, cuts)."""
+    has no event], objs, cuts); with variants ({name: assemble options}) bars is
+    {name: bars}."""
     objs, cuts = H.propose(maps)
     pr = probs_of(model, maps, grey, objs, cuts)
     if pr is None:
-        return [], objs, cuts
-    bars = H.assemble(objs, cuts, pr, bar_q=bar_q, conf_min=conf_min, tie_rule=tie_rule)
-    if len(bars) > 1 and bars[-1]["toks"] == ["|"]:
-        bars = bars[:-1]
-    return bars, objs, cuts
+        return ({k: [] for k in variants} if variants else []), objs, cuts
+    if variants:
+        return {k: finish(H.assemble(objs, cuts, pr, bar_q=bar_q, conf_min=conf_min, **o))
+                for k, o in variants.items()}, objs, cuts
+    return finish(H.assemble(objs, cuts, pr, bar_q=bar_q, conf_min=conf_min, tie_rule=tie_rule,
+                             **kw)), objs, cuts
 
 
-def job_r(model, r, maps, grey, bar_q=None):
+def job_r(model, r, maps, grey, bar_q=None, rules=True, ties="auto", bars="auto"):
     """reader_job --headread: the sequence reader's decoded staff r with its bars replaced by the
     head reader's (clef, key, time and context tokens stay).  Per-token p = the bar's confidence,
     0 for an open bar; r["hr"] = the head reader's bars (headread.assemble dicts)."""
@@ -471,7 +606,8 @@ def job_r(model, r, maps, grey, bar_q=None):
             hdr.append(t)
         else:
             break
-    bars, _objs, _cuts = read_staff(model, maps, grey, bar_q=bar_q)
+    bars, _objs, _cuts = read_staff(model, maps, grey, bar_q=bar_q, tie_rule=rules, rest_rule=rules,
+                                    ties=ties, bars=bars)
     ids, p = [T.TOK[t] for t in hdr], [1.0] * len(hdr)
     for b in bars:
         c = 0.0 if b["open"] else max(float(b["conf"]), 1e-6)
@@ -491,14 +627,24 @@ def cmd_read(a):
     movements = json.load(open(a.movements)) if a.movements else {}
     k, n = (int(x) for x in a.shard.split("/"))
     rows = ME.load_rows(a.labels)
-    out = open(a.out, "w")
+    variants = None
+    outs = {}
+    if a.variants:
+        variants = {}
+        for v in a.variants.split(","):
+            name, letters = (v.split(":") + [""])[:2]
+            variants[name] = variant_opts(letters)
+            outs[name] = open(a.out.replace(".staves.jsonl", "") + f"-{name}.staves.jsonl", "w")
+    else:
+        outs[None] = open(a.out, "w")
+    pm = H.pages_mod(a.pages_mod)
+    test_res = {int(x) for x in a.test_pages.split(",") if x}
     for i, r in enumerate(rows):
         if i % n != k:
             continue
-        if a.pages_mod:
-            m_, v_ = (int(x) for x in a.pages_mod.split(":"))
+        if pm:
             pi = H.page_index(r["id"])
-            if pi is None or pi % m_ != v_:
+            if pi is None or pi % pm[0] not in pm[1]:
                 continue
         if a.val_set:
             # only the validation staves of a training set (is_val of its annotation key; the set
@@ -506,7 +652,7 @@ def cmd_read(a):
             name = r.get("src", "") if a.val_set == "src" else a.val_set
             if not is_val({"key": [name, r.get("src", ""), r["id"], r["j"]]}):
                 continue
-            if a.val_set == "src" and H.page_index(r["id"]) is not None and H.page_index(r["id"]) % 4 == 1:
+            if a.val_set == "src" and H.page_index(r["id"]) is not None and H.page_index(r["id"]) % 4 in test_res:
                 continue                    # the Haydn parts' test pages never trained
         z = np.load(R.strip_file(r["_dir"], r["id"]))
         maps, grey = z[f"m{r['j']}"], z[f"g{r['j']}"]
@@ -522,15 +668,19 @@ def cmd_read(a):
             if "/" in t_:
                 num, den = (int(x) for x in t_.split("/"))
                 bar_q = Fraction(4 * num, den)
-        bars, objs, cuts = read_staff(model, maps, grey, bar_q=bar_q, tie_rule=not a.no_tie_rule)
+        res, objs, cuts = read_staff(model, maps, grey, bar_q=bar_q, tie_rule=not a.no_tie_rule,
+                                     variants=variants)
         lab_bars, _truth = ME.label_bars(r)
-        rd = ["<bos>"] + [t for b in bars for t in b["toks"]] + ["<eos>"]
-        out.write(json.dumps({"id": r["id"], "j": r["j"], "src": r.get("src"), "unit": r.get("unit"),
-                              "mvt": r["mvt"], "n_lab": len(lab_bars), "n_rd": len(bars), "rd": rd,
-                              "conf": [b["conf"] for b in bars], "open": [b["open"] for b in bars],
-                              "notes": [b["notes"] for b in bars]}) + "\n")
-        out.flush()
-    out.close()
+        for name, out in outs.items():
+            bars = res[name] if variants else res
+            rd = ["<bos>"] + [t for b in bars for t in b["toks"]] + ["<eos>"]
+            out.write(json.dumps({"id": r["id"], "j": r["j"], "src": r.get("src"), "unit": r.get("unit"),
+                                  "mvt": r["mvt"], "n_lab": len(lab_bars), "n_rd": len(bars), "rd": rd,
+                                  "conf": [b["conf"] for b in bars], "open": [b["open"] for b in bars],
+                                  "notes": [b["notes"] for b in bars]}) + "\n")
+            out.flush()
+    for out in outs.values():
+        out.close()
 
 
 def main():
@@ -553,6 +703,13 @@ def main():
                    help="transformer layers over the candidates (0: each candidate alone, the ablation)")
     b.add_argument("--amp", action="store_true",
                    help="bf16 autocast (the RX 9060: CNN fwd+bwd 0.2 s instead of 0.78 s per batch of 16)")
+    b.add_argument("--kinds", type=int, default=5,
+                   help="6: the barline candidates are classified too (round 2, headread.K_BAR)")
+    b.add_argument("--tiep", action="store_true", help="the tie partner head (round 2)")
+    b.add_argument("--val-max", type=int, default=0, help="validate on at most N staves (smoke tests)")
+    b.add_argument("--init", default="", help="start from this model's weights (fine-tuning)")
+    b.add_argument("--min-group", default="",
+                   help="SETS:Q, e.g. nba,hparts,pfs,bk:5: Q items of every batch from these sets")
     b.set_defaults(fn=cmd_train)
     b = sub.add_parser("read")
     b.add_argument("--model", required=True)
@@ -565,6 +722,11 @@ def main():
                    help="keep ties to a rest or to another staff position (headread.assemble tie_rule)")
     b.add_argument("--val-set", default="",
                    help="read only the validation staves (1 in 20) of this training set name")
+    b.add_argument("--test-pages", default="1",
+                   help="--val-set src: page index residues mod 4 never trained (round 1: 1; round 2: 1,3)")
+    b.add_argument("--variants", default="",
+                   help="NAME:LETTERS,...: one staves file OUT-NAME.staves.jsonl per assembly variant "
+                   "(t tie rule, f full-bar rest rule, F round-1 tie flag, A every barline candidate)")
     b.add_argument("--shard", default="0/1")
     b.add_argument("--threads", type=int, default=1)
     b.set_defaults(fn=cmd_read)

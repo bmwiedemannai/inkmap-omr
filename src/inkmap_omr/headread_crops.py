@@ -62,7 +62,8 @@ def main():
         maps, grey = z[f"m{r['j']}"], z[f"g{r['j']}"]
         objs, cuts = H.propose(maps)
         pr = HM.probs_of(model, maps, grey, objs, cuts)
-        edges = [0] + cuts + [maps.shape[2]]
+        ucuts = [int(round(x)) for x, ok, _c in H.bar_decisions(objs, pr) if ok] if pr is not None else cuts
+        edges = [0] + ucuts + [maps.shape[2]]
         x0 = max(0, edges[b["bar"]] - 16)
         x1 = min(maps.shape[2], edges[min(b["bar"] + 1, len(edges) - 1)] + 16)
         img = cv2.cvtColor(grey[:, x0:x1], cv2.COLOR_GRAY2BGR)
@@ -70,8 +71,13 @@ def main():
         for i, o in enumerate(objs):
             if o["typ"] == H.TYP_BAR or not x0 <= o["x"] < x1 or pr is None:
                 continue
-            kind = H.KINDS[int(pr["kind"][i].argmax())]
+            kind = H.KINDS[int(pr["kind"][i][:H.K_BAR].argmax())]
             cv2.circle(img, (int((o["x"] - x0) * 3), int(o["y"] * 3)), 14, col[kind], 2)
+        if pr is not None:
+            # barline candidates: green = bar boundary, red = not (round-2 models)
+            for x, ok, _c in H.bar_decisions(objs, pr):
+                if x0 <= x < x1:
+                    cv2.line(img, (int((x - x0) * 3), 4), (int((x - x0) * 3), 30), (0, 160, 0) if ok else (0, 0, 220), 3)
         W = max(img.shape[1], 900)
         tile = np.full((img.shape[0] + 66, W, 3), 255, np.uint8)
         tile[:img.shape[0], :img.shape[1]] = img

@@ -151,18 +151,49 @@ def main():
     ap.add_argument("--fit-calib", default=None, help="write the Platt fit of this run to FILE")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dump", default=None)
+    ap.add_argument("--tie-text", default=None,
+                    help="the checked BWV 248 text (headread_text): the NBA label bars' ties replaced by "
+                    "the text's (applied after --overrides); the NBA labels leave out most ties over a barline")
+    ap.add_argument("--carry", action="store_true",
+                    help="carry a tie on a staff's last note to the next system's first note "
+                    "(headread.carry_ties): dropped when that note is not on the tied pitch step")
+    ap.add_argument("--overrides", default=None,
+                    help="labelfix overrides.jsonl (round 2, part A): corrected labels; the "
+                    "apply_overrides.py next to it is used")
     a = ap.parse_args()
     rows = ME.load_rows(a.labels)
+    ov = None
+    if a.overrides:
+        import os
+        sys.path.insert(0, os.path.dirname(os.path.abspath(a.overrides)))
+        from apply_overrides import Overrides
+        ov = Overrides(a.overrides)
+        ov.apply_rows(rows)
     if a.pages_mod:
         m_, v_ = (int(x) for x in a.pages_mod.split(":"))
         rows = [r for r in rows if page_index(r["id"]) is not None and page_index(r["id"]) % m_ == v_]
     m9, new = load_staves(a.m9), load_staves(a.new)
+    carry = None
+    if a.carry:
+        # ties on a staff's last note checked against the next system's first note (headread.
+        # carry_ties); the clefs from M9's reading (as reader_job --headread takes them)
+        from .headread import carry_ties, next_staff
+        clefs = {}
+        for k, x in m9.items():
+            c = next((t[5:] for t in x["rd"] if t.startswith("clef:")), None)
+            if c:
+                clefs[k] = c
+        carry = carry_ties(new, next_staff(ME.load_rows(a.labels)), clefs)
     homr = {}
     if a.homr:
         for line in open(a.homr):
             x = json.loads(line)
             homr[(x.get("src"), x["id"], x["j"], x["bar"])] = x
     hn = HomrNBA(a.homr_nba) if a.homr_nba else None
+    btext = None
+    if a.tie_text:
+        from .headread_text import BwvText, retie_row_bars
+        btext = BwvText(a.tie_text)
     cal = json.load(open(a.calib)) if a.calib else None
     st = Counter()
     calib = []
@@ -170,6 +201,9 @@ def main():
     for r in rows:
         key = (r.get("src"), r["id"], r["j"])
         lab_bars, truth = ME.label_bars(r)
+        if btext is not None and r.get("src") in ("nba", "nba2"):
+            lab_bars, nch = retie_row_bars(r, lab_bars, btext, only=[t is not None for t in truth])
+            st["tie_text_bars_changed"] += nch
         xm, xn = m9.get(key), new.get(key)
         st["staves"] += 1
         mb = ME.split_bars(xm["rd"]) if xm else None
@@ -273,6 +307,10 @@ def main():
         dump.close()
     pct = lambda x, y: round(100 * x / y, 2) if y else None
     out = {"counts": dict(sorted(st.items())), "conf_min": a.conf_min}
+    if ov is not None:
+        out["overrides"] = {"file": a.overrides, "applied": dict(sorted(ov.applied.items()))}
+    if carry is not None:
+        out["carry"] = dict(sorted(carry.items()))
     s = st
     out["standalone"] = {
         "m9": {"staves_compared": s["staves_m9_compared"], "bars": s["m9_bars"],

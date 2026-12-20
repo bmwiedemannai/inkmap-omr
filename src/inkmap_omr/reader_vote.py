@@ -9,7 +9,7 @@ when it declines to answer, and (reader_job) whether its reading equals homr's. 
 per bar: accepted or open, with the readers that agree, a reason and a confidence.
 
 Rule (a parameter; a preset name or the spec itself):
-    RULE := ALL [ ";" K ":" ANY ] [ "+ctx" ]        ALL, ANY := reader["@"min_conf] ("," ...)*
+    RULE := ALL [ ";" K ":" ANY ] [ "+ctx" ] [ "+tie" ]     ALL, ANY := reader["@"min_conf] ("," ...)*
 The first reader of ALL is the anchor: its reading is the one accepted (homr: homr's bar is
 confirmed; m9: M9's reading).  Every other reader of ALL must agree with the anchor, and at least
 K readers of ANY must agree too.  A reader "agrees" when it has a reading, is not open, its
@@ -46,22 +46,31 @@ import sys
 READERS = ("homr", "m9", "v4", "head", "graph")
 # presets (thresholds of r3 and the r5 candidates: chosen on NBA heldout4 + Haydn parts old test
 # split only, work/readerx/vote.md)
-# (thresholds: round-1 models head g1 / graph g3; they are re-picked for other models)
+# Thresholds are picked per model pair on the tuning sets only (NBA heldout4 + Haydn parts test
+# split; work/readerx/vote.md).  Round 2 (head t2f0s0, graph r3c0): the confirmer "head or graph"
+# is at least as precise as v4 at every threshold on agent A's tie-blind labels, so r3 has none;
+# r3o keeps the pick on the round-1 labels.  Round 1 (head g1, graph g3): head 0.999, graph 0.99.
 PRESETS = {
     "r0": "homr,m9;1:v4",                       # production: M9 = homr, v4 confirms
     "r1": "homr,m9;1:v4,head,graph",            # M9 = homr and (v4 or head or graph)
     "r2": "homr,m9,head@0.8",                   # M9 = homr and head >= 0.8
-    "r3": "homr,m9;1:head@0.999,graph@0.99",    # M9 = homr and (head or graph) at thresholds
-    "r5": "homr,m9;1:v4,head@0.999,graph@0.99",  # r0 or r3: v4 or a confident head / graph
+    "r3": "homr,m9;1:head,graph",               # M9 = homr and (head or graph) at thresholds
+    "r3o": "homr,m9;1:head@0.98,graph",         # r3 with the threshold picked on the old labels
     "r6": "homr;2:m9,v4,head,graph",            # homr confirmed by any two readers (M9 or not)
-    "r0n": "m9,v4",                             # no homr: production's confirmer alone
-    "r4": "m9;2:v4,head,graph",                 # no homr: M9 + two of {v4, head, graph}
-    "r4t": "m9;2:v4,head@0.98,graph",           # r4 with the head threshold
     # +ctx: the head reader counts only where M9's clef / key is an independent reader's too
     "r1c": "homr,m9;1:v4,head,graph+ctx",
     "r2c": "homr,m9,head@0.8+ctx",
-    "r5c": "homr,m9;1:v4,head@0.999,graph@0.99+ctx",
+    "r3c": "homr,m9;1:head,graph+ctx",
     "r6c": "homr;2:m9,v4,head,graph+ctx",
+    # no homr
+    "r0n": "m9,v4",                             # production's confirmer alone
+    "r4": "m9;2:v4,head,graph",                 # M9 + two of {v4, head, graph}
+    "r7n": "m9,graph",                          # the graph reader confirms (reads barline ties)
+    "r8n": "m9,head",                           # the head reader confirms
+    "r9n": "m9,head,graph",                     # both
+    # round 1 (g1 / g3) thresholds, kept for the record
+    "r5c": "homr,m9;1:v4,head@0.999,graph@0.99+ctx",
+    "r4t": "m9;2:v4,head@0.98,graph",
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 
@@ -69,9 +78,17 @@ STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 def parse_rule(spec):
     """preset name or spec -> {"name", "spec", "all": [(reader, thr)], "k", "any": [...]}."""
     name = spec
-    spec = PRESETS.get(spec, spec)
-    ctx = spec.endswith("+ctx")
-    body = spec[:-4] if ctx else spec
+    flags = set()
+
+    def strip(x):
+        while x.endswith(("+ctx", "+tie")):
+            flags.add(x[-3:])
+            x = x[:-4]
+        return x
+    body = strip(spec)
+    body = strip(PRESETS.get(body, body))      # a preset name may carry flags too ("r1c+tie")
+    spec = body + "".join(f"+{f}" for f in sorted(flags))
+    ctx = "ctx" in flags
 
     def items(s):
         out = []
@@ -97,7 +114,8 @@ def parse_rule(spec):
     names = [r for r, _ in al + an]
     if len(set(names)) != len(names):
         raise ValueError(f"vote rule {spec!r}: a reader named twice")
-    return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx}
+    return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx,
+            "tie": "tie" in flags}
 
 
 def own_status(op, thr):
@@ -211,6 +229,9 @@ def decide(rule, ops, checks=None):
             accepted, reasons = False, ["ledger"]
         elif "m9" in agree and checks.get("heads") is False:
             accepted, reasons = False, ["heads"]
+        elif rule.get("tie") and "homr" in names and checks.get("tie") is True:
+            # +tie: a reader that reads ties (head, graph) has homr's notes but other ties
+            accepted, reasons = False, ["tie"]
     cs = [conf_of(r) for r in used if conf_of(r) is not None]
     return {"accepted": accepted, "agree": agree,
             "reason": "accepted" if accepted else ";".join(reasons),
@@ -283,9 +304,9 @@ def vote_job(outs, rule, ledger=None, homr=True):
     res["bars"] = dict(sorted(bars.items()))
     res["vote"] = {"rule": rule["name"], "spec": rule["spec"],
                    "readers": {name: {"model": o.get("model"), "model_sha256": o.get("model_sha256"),
-                                      **({"headread": o["headread"],
-                                          "headread_sha256": o["headread_sha256"]}
-                                         if o.get("headread") else {})}
+                                      **{k: o[k] for k in ("headread", "headread_sha256",
+                                                           "headread_rules", "headread_ties",
+                                                           "headread_bars") if k in o}}
                                for name, o in sorted(outs.items())}}
     for key in ("ledger_check", "head_check"):
         res.pop(key, None)
