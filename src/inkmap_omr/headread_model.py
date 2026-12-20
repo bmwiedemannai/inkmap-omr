@@ -376,7 +376,9 @@ def cmd_train(a):
         x, ox, oy, og, om, tg = (t.to(dev) for t in collate(items))
         for g in opt.param_groups:
             g["lr"] = lr_at(step)
-        out = model(x, ox, oy, og, om)
+        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=a.amp):
+            out = model(x, ox, oy, og, om)
+        out = {k: v.float() for k, v in out.items()}
         L = losses(out, tg, ox, om)
         loss = sum(LOSS_W[k] * v for k, v in L.items())
         opt.zero_grad()
@@ -409,7 +411,9 @@ def cmd_train(a):
         for i in range(0, len(va), a.batch):
             items = [make_item(r, root, random.Random(0), train=False) for root, r in va[i:i + a.batch]]
             x, ox, oy, og, om, tg = (t.to(dev) for t in collate(items))
-            out = model(x, ox, oy, og, om)
+            with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=a.amp):
+                out = model(x, ox, oy, og, om)
+            out = {k: v.float() for k, v in out.items()}
             for k, fi in (("kind", 0), ("dpos", 1), ("acc", 2), ("val", 3), ("dots", 4), ("tup", 5),
                           ("tie", 6), ("ferm", 7)):
                 t = tg[..., fi]
@@ -544,6 +548,8 @@ def main():
     b.add_argument("--workers", type=int, default=5)
     b.add_argument("--save-every", type=int, default=1000)
     b.add_argument("--log-every", type=int, default=100)
+    b.add_argument("--amp", action="store_true",
+                   help="bf16 autocast (the RX 9060: CNN fwd+bwd 0.2 s instead of 0.78 s per batch of 16)")
     b.set_defaults(fn=cmd_train)
     b = sub.add_parser("read")
     b.add_argument("--model", required=True)
