@@ -38,6 +38,7 @@ N_REL = len(G.REL)
 N_CLS = [c for _a, _b, c in G.REL.values()]
 OFFS = np.cumsum([0] + N_CLS)[:-1].tolist()
 N_OUT = sum(N_CLS)
+GEO_USED = None              # set by load_data: geometry numbers every part of the training data has
 
 
 def block(i, o):
@@ -50,11 +51,14 @@ class PairNet(nn.Module):
     prefix of graph_nodes.REL; its outputs are padded with -1e4 for the newer relations, which
     graph_read does not ask it for)."""
 
-    def __init__(self, width=32, n_rel=None, n_out=None, n_geo=None):
+    def __init__(self, width=32, n_rel=None, n_out=None, n_geo=None, geo_used=None):
         super().__init__()
         n_rel = n_rel or N_REL
         n_out = n_out or N_OUT
         self.n_geo = n_geo or G.N_GEO
+        # geometry numbers the training data had (older sets: 20; the rest were zero in training
+        # and are zeroed here too)
+        self.geo_used = geo_used or self.n_geo
         self.n_rel, self.n_out = n_rel, n_out
         w = width
         self.cnn = nn.Sequential(block(G.N_CH, w), nn.MaxPool2d(2), block(w, 2 * w), nn.MaxPool2d(2),
@@ -69,7 +73,10 @@ class PairNet(nn.Module):
     def forward(self, img, geo, rel):
         x = self.cnn(img)
         x = torch.cat([x.mean((2, 3)), x.amax((2, 3))], 1)
-        g = self.geo(geo[:, :self.n_geo].clamp(-20, 20))
+        geo = geo[:, :self.n_geo]
+        if self.geo_used < self.n_geo:
+            geo = torch.cat([geo[:, :self.geo_used], geo.new_zeros(geo.shape[0], self.n_geo - self.geo_used)], 1)
+        g = self.geo(geo.clamp(-20, 20))
         lo = self.head(torch.cat([x, g, self.rel(rel.clamp(max=self.n_rel - 1))], 1))
         if self.n_out < N_OUT:
             lo = torch.cat([lo, lo.new_full((lo.shape[0], N_OUT - self.n_out), -1e4)], 1)
@@ -125,10 +132,13 @@ def load_data(dirs):
     tgt = np.empty(n, np.uint8)
     src = np.empty(n, np.int64)
     o = 0
+    global GEO_USED
+    GEO_USED = G.N_GEO
     for f, j, k in zip(files, metas, sizes):
         with np.load(f) as z:
             img[o:o + k] = z["img"]
             gz = z["geo"]
+            GEO_USED = min(GEO_USED, gz.shape[1])
             geo[o:o + k] = 0
             geo[o:o + k, :gz.shape[1]] = gz
             rel[o:o + k] = z["rel"]
@@ -211,7 +221,8 @@ def cmd_train(a):
             "args": vars(a)}
     print(json.dumps(info, indent=1), flush=True)
     tri = np.flatnonzero(tr)
-    model = PairNet(a.width).to(dev)
+    model = PairNet(a.width, geo_used=GEO_USED).to(dev)
+    info["geo_used"] = GEO_USED
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.steps, pct_start=0.05)
     # the crops stay in host memory (uint8; a batch is a few MB), the rest on the device
@@ -291,7 +302,7 @@ def cmd_train(a):
     info["seconds"] = round(time.time() - t0)
     path = os.path.join(a.out, "graph.pt")
     torch.save({"model": model.state_dict(), "width": a.width, "rel": list(G.REL), "n_cls": N_CLS,
-                "crop": G.CROP, "n_ch": G.N_CH, "n_geo": G.N_GEO}, path)
+                "crop": G.CROP, "n_ch": G.N_CH, "n_geo": G.N_GEO, "geo_used": GEO_USED}, path)
     info["sha256"] = sha256(path)
     json.dump(info, open(os.path.join(a.out, "train.json"), "w"), indent=1, sort_keys=True)
     print(json.dumps({"val": acc, "sha256": info["sha256"], "real_share_drawn": info["real_share_drawn"]},
@@ -302,7 +313,10 @@ def load(path, device="cpu"):
     ck = torch.load(path, map_location=device, weights_only=False)
     k = len(ck["rel"])
     assert ck["rel"] == list(G.REL)[:k], "relation list is not a prefix of graph_nodes.REL"
-    m = PairNet(ck["width"], n_rel=k, n_out=sum(ck["n_cls"]), n_geo=ck.get("n_geo", 20))
+    # checkpoints before geo_used was recorded (g1: 20 numbers; g2: 24 numbers of which the
+    # training set ds4 had 20) used 20
+    m = PairNet(ck["width"], n_rel=k, n_out=sum(ck["n_cls"]), n_geo=ck.get("n_geo", 20),
+                geo_used=ck.get("geo_used") or 20)
     m.load_state_dict(ck["model"])
     m.eval()
     m.rels = list(ck["rel"])
