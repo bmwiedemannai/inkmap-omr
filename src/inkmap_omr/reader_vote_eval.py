@@ -23,6 +23,11 @@ uses.
            Right bars marked: homr-right marked (homr sets) / anchor-right marked.
   sweep    thresholds of the head and graph readers for a rule template (tuning sets only).
 
+Labellings (score --labels): old; fix = agent A's corrected labels; tt = NBA labels with the ties of
+the checked BWV 248 text (agent C round 2: the v4-decoded NBA labels leave out 57 % of the ties
+over a barline; staves --tie-text DIR), A's verdicts on top (a bar A replaced or dropped keeps
+A's version).  NBA with --homr-nba: homr's readings give the production agreement (pitch level,
+as reader_job) and homr right per labelling with its ties.
 Labels: --overrides FILE (agent A's labelfix/overrides.jsonl through its apply_overrides.py,
 variants "print") gives the corrected truth next to the old one (truth_fix, None = dropped;
 BWV also homr_right_fix); score --labels fix uses it and leaves dropped bars out.
@@ -55,6 +60,7 @@ def _key_str(toks):
 
 def staves_dump(a):
     from . import reader_markeval as ME
+    from . import reader_tokens as T
     rows = ME.load_rows(a.labels)
     if a.pages_mod:
         m_, v_ = (int(x) for x in a.pages_mod.split(":"))
@@ -64,6 +70,15 @@ def staves_dump(a):
             return int(tail) if tail.isdigit() else None
         rows = [r for r in rows if pidx(r) is not None and pidx(r) % m_ == v_]
     ov = load_overrides(a.overrides) if a.overrides else None
+    btext = None
+    if a.tie_text:
+        # the checked BWV 248 text's ties (graph_labels.text_ties, agent C, round 2): the NBA
+        # labels leave out most ties over a barline
+        from .graph_labels import BwvText, text_ties
+        from .graph_eval import retie_tokens
+        btext = BwvText(a.tie_text)
+    hn = HomrNBA(a.homr_nba) if a.homr_nba else None
+    tstat = collections.Counter()
     staves = {}
     for name in ("m9", "v4", "head", "graph"):
         path = getattr(a, name)
@@ -86,6 +101,32 @@ def staves_dump(a):
             lab, truth = ME.label_bars(r)
             # corrected labels: a replaced bar gets the fixed tokens, a dropped one no truth
             lab_fix, truth_fix = ov.label_bars(r) if ov else (None, None)
+            lab_tt = None
+            if btext is not None:
+                # text ties on the label; agent A's verdicts (from the print) on top: a bar A
+                # replaced or dropped keeps A's version
+                lab_tt = []
+                for b, lb in enumerate(lab):
+                    tb = r["bars"][b].get("bar") if b < len(r["bars"]) else None
+                    tt = text_ties((T.parse(lb)[3] or [[]])[0],
+                                   btext.bar(int(r.get("mvt") or 0), r.get("voice") or "", tb,
+                                             r["bars"][b].get("truth"))) \
+                        if tb is not None and truth[b] is not None else {}
+                    nb = retie_tokens(lb, tt) if tt else lb
+                    if truth[b] is not None:
+                        tstat["tt_bars_changed"] += nb != lb
+                    if ov is not None and truth[b] is not None and \
+                            (truth_fix[b] is None or lab_fix[b] != lb):
+                        tstat["tt_bars_A_on_top"] += 1
+                        # agent C's order (A first, then the text's ties) for comparison
+                        if truth_fix[b] is not None:
+                            tc = text_ties((T.parse(lab_fix[b])[3] or [[]])[0],
+                                           btext.bar(int(r.get("mvt") or 0), r.get("voice") or "",
+                                                     tb, r["bars"][b].get("truth"))) if tb else {}
+                            nc = retie_tokens(lab_fix[b], tc) if tc else lab_fix[b]
+                            tstat["tt_bars_order_differs"] += nc != lab_fix[b]
+                        nb = lab_fix[b] if truth_fix[b] is not None else None
+                    lab_tt.append(nb)
             per = {}
             for name, d in staves.items():
                 x = d.get(key)
@@ -108,15 +149,87 @@ def staves_dump(a):
                         op["conf"] = x["conf"][b]
                         op["open"] = (x.get("open") or [None] * len(bars))[b]
                     ops[name] = op
-                rec = {"set": a.set, "bar": f"{key[0]}/{key[1]}/{key[2]}/{b}", "truth": norm(lb),
-                       "ops": ops}
+                rec = {"set": a.set, "kind": "staves", "bar": f"{key[0]}/{key[1]}/{key[2]}/{b}",
+                       "truth": norm(lb), "ops": ops}
                 if ov is not None:
                     rec["truth_fix"] = norm(lab_fix[b]) if truth_fix[b] is not None else None
+                if lab_tt is not None:
+                    rec["truth_tt"] = norm(lab_tt[b]) if lab_tt[b] is not None else None
+                if hn is not None:
+                    he = hn.entries(r.get("src"), r.get("mvt"), r.get("voice"),
+                                    r["bars"][b].get("bar") if b < len(r["bars"]) else None)
+                    if he is not None:
+                        # homr's bar: the readers' production agreement (pitch level), and
+                        # homr right per labelling (with its ties: what homr's score prints)
+                        hp = note_set(he, False)
+                        ops["homr"] = {}
+                        for name, op in ops.items():
+                            if name == "homr":
+                                continue
+                            te = tok_entries(per[name][1][b], r["clef"], r["key"])
+                            op["homr"] = te is not None and note_set(te, False) == hp
+                        ht = note_set(he, True)
+
+                        def hright(lb_):
+                            if lb_ is None:
+                                return None
+                            le = tok_entries(lb_, r["clef"], r["key"])
+                            return le is not None and note_set(le, True) == ht
+                        rec["homr_right"] = hright(lb)
+                        if ov is not None and truth_fix[b] is not None:
+                            rec["homr_right_fix"] = hright(lab_fix[b])
+                        if lab_tt is not None and lab_tt[b] is not None:
+                            rec["homr_right_tt"] = hright(lab_tt[b])
                 out.write(json.dumps(rec, sort_keys=True) + "\n")
                 n += 1
     os.replace(a.dump + ".tmp", a.dump)
     print(f"{a.set}: {len(rows)} staves, {n} scored bars -> {a.dump}"
-          + (f"; overrides {dict(sorted(ov.applied.items()))}" if ov else ""))
+          + (f"; overrides {dict(sorted(ov.applied.items()))}" if ov else "")
+          + (f"; text ties {dict(sorted(tstat.items()))}" if btext else ""))
+
+
+class HomrNBA:
+    """homr's reading of the NBA / NBA2 score (work/orch/<mvt>/norm/<src>-homr-<part>.json
+    measures through merged/<part>.json, as headread_score.HomrNBA): the raw entries [onset,
+    midi, dur, tie, ...] of a row's bar, None where homr has no bar there."""
+
+    def __init__(self, root):
+        self.root, self.memo = root, {}
+
+    def entries(self, src, mvt, part, bar):
+        k = (src, mvt, part)
+        if k not in self.memo:
+            nf = os.path.join(self.root, str(mvt), "norm", f"{src}-homr-{part}.json")
+            mf = os.path.join(self.root, str(mvt), "merged", f"{part}.json")
+            self.memo[k] = None
+            if os.path.exists(nf) and os.path.exists(mf):
+                mp = json.load(open(mf))["maps"].get(f"{src}-homr-{part}")
+                if mp is not None:
+                    self.memo[k] = (json.load(open(nf))["measures"], mp)
+        v = self.memo[k]
+        if v is None or not bar or not 0 < bar <= len(v[1]) or v[1][bar - 1] is None \
+                or v[1][bar - 1] >= len(v[0]):
+            return None
+        return v[0][v[1][bar - 1]]
+
+
+def note_set(entries, ties):
+    """norm measure entries -> frozenset of (onset, midi, dur[, tie]) of the notes (rests out):
+    pitch level as reader_job compares with homr; ties=True also the tie to the next note."""
+    return frozenset((Fraction(e[0]), e[1], Fraction(e[2])) + ((bool(e[3]),) if ties else ())
+                     for e in entries if e[1] is not None)
+
+
+def tok_entries(toks, clef, key):
+    """a bar's tokens -> norm measure entries (reader_tokens.to_measures with the row's clef and
+    key), None when the clef cannot be written."""
+    from . import reader_tokens as T
+    if clef not in T.CLEF_BOTTOM:
+        return None
+    bars = T.parse(["<bos>"] + list(toks))[3]
+    if not bars:
+        return []
+    return T.to_measures(bars[:1], clef, key)[0][0]
 
 
 def load_overrides(path):
@@ -168,6 +281,15 @@ def job_dump(a):
     v3 = json.load(open(f"{W}/synth/e11c/model_v3/reader_rows_v3_bwvscan.json"))
     off = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in v3}
     ov = load_overrides(a.overrides) if a.overrides else None
+    btext = None
+    if a.tie_text:
+        # the checked BWV 248 text's ties (graph_labels.text_ties, agent C, round 2): the NBA
+        # labels leave out most ties over a barline
+        from .graph_labels import BwvText, text_ties
+        from .graph_eval import retie_tokens
+        btext = BwvText(a.tie_text)
+    hn = HomrNBA(a.homr_nba) if a.homr_nba else None
+    tstat = collections.Counter()
     fix = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in ov.bwv_rows(v3)} \
         if ov else None
     n = 0
@@ -248,21 +370,33 @@ def as_reader(a):
 # ---------------------------------------------------------------------------------------------
 # scoring
 
+def truth_of(rec, labels):
+    """the bar's truth under a labelling: old, fix (agent A), tt (text ties + A on top); a
+    labelling the record lacks falls back to fix, then old."""
+    if labels == "tt" and "truth_tt" in rec:
+        return rec["truth_tt"]
+    if labels in ("fix", "tt") and "truth_fix" in rec:
+        return rec["truth_fix"]
+    return rec["truth"]
+
+
 def right_of(rec, reader, labels="old"):
     """is the reader's reading of the bar right?  Precomputed flags (rec["right"], e.g. from
     eval_adapt rows) or the reading against the truth."""
     if "right" in rec:
-        fl = rec.get("right_fix", rec["right"]) if labels == "fix" else rec["right"]
+        fl = rec.get("right_fix", rec["right"]) if labels != "old" else rec["right"]
         return bool(fl.get(reader))
     reading = (rec["ops"].get(reader) or {}).get("reading")
-    t = rec.get("truth_fix", rec["truth"]) if labels == "fix" else rec["truth"]
-    if "homr_right" in rec:                       # reader_job sets: pitch-level events
+    t = truth_of(rec, labels)
+    if rec.get("kind") != "staves" and "homr_right" in rec:     # reader_job sets: events
         return reading is not None and same(ev_read(reading), ev_truth(t))
     return reading is not None and reading == t
 
 
 def homr_right_of(rec, labels="old"):
-    if labels == "fix" and "homr_right_fix" in rec:
+    if labels == "tt" and "homr_right_tt" in rec:
+        return rec["homr_right_tt"]
+    if labels in ("fix", "tt") and "homr_right_fix" in rec:
         return rec["homr_right_fix"]
     return rec.get("homr_right")
 
@@ -276,11 +410,15 @@ def score_rule(recs, rule, labels="old"):
     anchor = rule["all"][0][0]
     c = collections.Counter()
     homr_set = any("homr_right" in r for r in recs)
+    if not homr_set and anchor == "homr":
+        return {"bars": len(recs), "na": "no homr"}
     for rec in recs:
-        if labels == "fix" and "truth_fix" in rec and rec["truth_fix"] is None:
+        if labels != "old" and "truth_fix" in rec and rec["truth_fix"] is None:
             continue                               # dropped by the label check
+        if labels == "tt" and "truth_tt" in rec and rec["truth_tt"] is None:
+            continue
         ops = dict(rec["ops"])
-        if homr_set:
+        if homr_set and "homr_right" in rec:
             ops["homr"] = {}
         d = V.decide(rule, ops, rec.get("checks"))
         c["bars"] += 1
@@ -375,6 +513,10 @@ def main(argv=None):
     for r in ("m9", "v4", "head", "graph"):
         s.add_argument(f"--{r}", default=None, required=(r == "m9"))
     s.add_argument("--overrides", default=None)
+    s.add_argument("--tie-text", default=None,
+                   help="checked BWV 248 text dir (graph_labels.BwvText): a third labelling, truth_tt")
+    s.add_argument("--homr-nba", default=None,
+                   help="work/orch: homr's NBA readings (production agreement, homr right per labelling)")
     s.add_argument("--dump", required=True)
     j = sub.add_parser("job")
     j.add_argument("--set", default="bwv")
@@ -395,13 +537,13 @@ def main(argv=None):
     c.add_argument("--dump", required=True)
     c.add_argument("--rules", required=True)
     c.add_argument("--rules-file", default=None)
-    c.add_argument("--labels", choices=("old", "fix"), default="old")
+    c.add_argument("--labels", choices=("old", "fix", "tt"), default="old")
     c.add_argument("--out", required=True)
     w = sub.add_parser("sweep")
     w.add_argument("--dump", required=True)
     w.add_argument("--template", required=True)
     w.add_argument("--grid", default="0,0.5,0.8,0.9,0.95,0.98,0.99")
-    w.add_argument("--labels", choices=("old", "fix"), default="old")
+    w.add_argument("--labels", choices=("old", "fix", "tt"), default="old")
     w.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     {"staves": staves_dump, "job": job_dump, "rows": rows_dump, "as-reader": as_reader,
