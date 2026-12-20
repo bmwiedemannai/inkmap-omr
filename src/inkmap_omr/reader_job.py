@@ -62,6 +62,7 @@ reader (--vote-graph) read the same maps; the bars are M9's, "agrees" is the rul
 is the accepted one, "reason", "conf" (weakest link), "status": {reader: agrees / differs / open /
 low_conf / missing}}, "readers": {reader: {"reading", "conf", "open", "homr"}}, "checks": {"fill",
 "heads", "ledger"}, "confirm" (v4 = homr); top level "vote": {"rule", "spec", "readers": models}.
+Every reader's bar carries "ctx" (clef/key its positions became pitches with) in vote mode only.
 A bar without an entry has no reader opinion (no staff found near it, a
 clef the reader cannot write, or no partner in the alignment): that is not
 "agrees".
@@ -761,6 +762,10 @@ def main():
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
+                if a.vote:
+                    # the clef and key the staff's positions became pitches with (the head
+                    # reader's are M9's): reader_vote's +ctx asks an independent reader for them
+                    result[mine[n]["id"]]["ctx"] = f"{clef}/{key}"
                 if st.get("hr_open") is not None:
                     result[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
                 if st.get("gbars") is not None:

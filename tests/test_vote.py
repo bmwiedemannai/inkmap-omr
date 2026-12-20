@@ -69,6 +69,23 @@ def test_decide_no_homr_rules():
     assert d["accepted"] and d["conf"] is None
 
 
+def test_ctx_head_needs_an_independent_clef():
+    def o(reading, homr, ctx):
+        return dict(op(reading, homr), ctx=ctx)
+    # homr, M9 and the head reader share a clef error; the graph reader reads another clef
+    ops = {"homr": {}, "m9": o("A", True, "alto/2"), "head": o("A", True, "alto/2"),
+           "v4": o("R", False, "treble/2"), "graph": o("B", False, "treble/2")}
+    assert V.decide(V.parse_rule("r2"), ops)["accepted"]
+    d = V.decide(V.parse_rule("r2c"), ops)
+    assert not d["accepted"] and d["reason"] == "head_ctx_unconfirmed"
+    ops["graph"]["ctx"] = "alto/2"              # an independent reader read the same clef
+    assert V.decide(V.parse_rule("r2c"), ops)["accepted"]
+    # no ctx anywhere (labelled staves): no constraint
+    ops = {"m9": op("A"), "head": op("A")}
+    assert V.decide(V.parse_rule("m9,head+ctx"), ops)["accepted"]
+    assert V.parse_rule("r1c")["ctx"] and not V.parse_rule("r1")["ctx"]
+
+
 def test_checks_veto_in_production_order():
     ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
     r0 = V.parse_rule("r0")
@@ -76,6 +93,11 @@ def test_checks_veto_in_production_order():
     assert V.decide(r0, ops, {"fill": True, "ledger": True, "heads": False})["reason"] == "ledger"
     assert V.decide(r0, ops, {"fill": None, "ledger": None, "heads": False})["reason"] == "heads"
     assert V.decide(r0, ops, {"fill": True, "ledger": False, "heads": None})["accepted"]
+    # M9's checks do not veto a bar whose accepted reading M9 does not share (r6)
+    ops6 = {"homr": {}, "m9": op("X", False), "v4": op("A", True), "head": op("A", True)}
+    d = V.decide(V.parse_rule("r6"), ops6, {"fill": False, "heads": False, "ledger": False})
+    assert d["accepted"] and d["agree"] == ["homr", "v4", "head"]
+    assert V.decide(V.parse_rule("r6"), ops6, {"ledger": True})["reason"] == "ledger"
     # ledger is a check of homr's notes: no veto for a rule without homr
     ops = {"m9": op("A"), "v4": op("A")}
     assert V.decide(V.parse_rule("r0n"), ops, {"ledger": True})["accepted"]

@@ -15,6 +15,8 @@ uses.
            truth and homr_right from the offline v3 rows and the merged bar maps (as
            work/reader-v4/tools/bwv_score.py); readings compared with the truth up to one
            whole-octave shift of the bar (bwv_score.same).
+  rows     Ricordi Gloria (eval_adapt.py: numbers only, gpuai): eval_adapt rows per reader
+           (reader_right of each reader's reading, homr_right) joined with the vote outputs.
   score    dumps x rules -> per set and rule: bars, agreed, wrong among agreed, marked share,
            right bars marked.  Wrong: a rule anchored on homr accepts homr's bar, wrong when
            homr is wrong (bwv_score); anchored on M9, wrong when M9's reading is wrong.
@@ -28,6 +30,8 @@ Usage:
   reader_vote_eval.py staves --set NAME --labels DIR[,DIR] [--pages-mod 4:1] --m9 F [--v4 F]
                        [--head F] [--graph F] --dump OUT.jsonl
   reader_vote_eval.py job --set bwv --dir VOTEDIR --dump OUT.jsonl [--work W]
+  reader_vote_eval.py as-reader VOTE.json --reader head --out V.json   (for eval_adapt)
+  reader_vote_eval.py rows --set ric --rows m9=A.json,... --votes ricordi/m01=V.json,... --dump D
   reader_vote_eval.py score --dump F[,F] --rules 'r0 r1 homr,m9;1:v4,head' [--labels old|fix] --out OUT.json
   reader_vote_eval.py sweep --dump F[,F] --template 'm9;1:head@{h},graph@{g}' --grid 0,0.5,0.9
 """
@@ -195,10 +199,58 @@ def job_dump(a):
     print(f"{a.set}: {n} bars with a truth -> {a.dump}")
 
 
+def rows_dump(a):
+    """Ricordi (eval_adapt.py, numbers only): the vote outputs of the jobs and, per reader,
+    eval_adapt --json rows of a copy of the vote output whose "reading" is that reader's
+    (reader_right per bar) -> records with homr_right and right per reader."""
+    right = {}
+    for item in a.rows.split(","):
+        name, path = item.split("=", 1)
+        for row in json.load(open(path))["rows"]:
+            if "homr_right" not in row:
+                continue
+            k = (row["src"], row["mvt"], row["id"])
+            right.setdefault(k, {"homr_right": row["homr_right"], "right": {}})
+            right[k]["right"][name] = bool(row.get("reader_right"))
+    n = 0
+    with open(a.dump + ".tmp", "w", encoding="utf-8") as out:
+        for item in a.votes.split(","):
+            src_mvt, path = item.split("=", 1)
+            src, mvt = src_mvt.split("/")
+            vo = json.load(open(path))
+            for key in sorted(vo["bars"]):
+                k = (src, int(mvt.lstrip("m")), key)
+                if k not in right:
+                    continue
+                val = vo["bars"][key]
+                rec = {"set": a.set, "bar": f"{src}/{mvt}/{key}", "homr_right": right[k]["homr_right"],
+                       "right": right[k]["right"], "ops": val["readers"], "checks": val.get("checks")}
+                out.write(json.dumps(rec, sort_keys=True) + "\n")
+                n += 1
+    os.replace(a.dump + ".tmp", a.dump)
+    print(f"{a.set}: {n} bars with a truth -> {a.dump}")
+
+
+def as_reader(a):
+    """a vote output with "reading" = one reader's reading (for eval_adapt's reader_right)."""
+    vo = json.load(open(a.vote))
+    for b in vo["bars"].values():
+        b["reading"] = (b["readers"].get(a.reader) or {}).get("reading") or ""
+    with open(a.out + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(vo, f, indent=1, sort_keys=True)
+    os.replace(a.out + ".tmp", a.out)
+
+
 # ---------------------------------------------------------------------------------------------
 # scoring
 
-def right_of(rec, reading, labels="old"):
+def right_of(rec, reader, labels="old"):
+    """is the reader's reading of the bar right?  Precomputed flags (rec["right"], e.g. from
+    eval_adapt rows) or the reading against the truth."""
+    if "right" in rec:
+        fl = rec.get("right_fix", rec["right"]) if labels == "fix" else rec["right"]
+        return bool(fl.get(reader))
+    reading = (rec["ops"].get(reader) or {}).get("reading")
     t = rec.get("truth_fix", rec["truth"]) if labels == "fix" else rec["truth"]
     if "homr_right" in rec:                       # reader_job sets: pitch-level events
         return reading is not None and same(ev_read(reading), ev_truth(t))
@@ -224,11 +276,8 @@ def score_rule(recs, rule, labels="old"):
         d = V.decide(rule, ops, rec.get("checks"))
         c["bars"] += 1
         hr = homr_right_of(rec, labels)
-        m9r = right_of(rec, (ops.get("m9") or {}).get("reading"), labels)
-        if anchor == "homr":
-            ok = bool(hr)
-        else:
-            ok = right_of(rec, (ops.get(anchor) or {}).get("reading"), labels)
+        m9r = right_of(rec, "m9", labels)
+        ok = bool(hr) if anchor == "homr" else right_of(rec, anchor, labels)
         c["anchor_right"] += ok
         c["m9_right"] += m9r
         if d["accepted"]:
@@ -318,6 +367,15 @@ def main(argv=None):
     j.add_argument("--dir", required=True)
     j.add_argument("--work", default="/home/tester/git/music/work")
     j.add_argument("--dump", required=True)
+    o = sub.add_parser("rows")
+    o.add_argument("--set", default="ric")
+    o.add_argument("--rows", required=True, help="READER=eval_adapt.json,...")
+    o.add_argument("--votes", required=True, help="SRC/mNN=vote.json,...")
+    o.add_argument("--dump", required=True)
+    x = sub.add_parser("as-reader")
+    x.add_argument("vote")
+    x.add_argument("--reader", required=True)
+    x.add_argument("--out", required=True)
     c = sub.add_parser("score")
     c.add_argument("--dump", required=True)
     c.add_argument("--rules", required=True)
@@ -331,7 +389,8 @@ def main(argv=None):
     w.add_argument("--labels", choices=("old", "fix"), default="old")
     w.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    {"staves": staves_dump, "job": job_dump, "score": cmd_score, "sweep": cmd_sweep}[a.cmd](a)
+    {"staves": staves_dump, "job": job_dump, "rows": rows_dump, "as-reader": as_reader,
+     "score": cmd_score, "sweep": cmd_sweep}[a.cmd](a)
 
 
 if __name__ == "__main__":
