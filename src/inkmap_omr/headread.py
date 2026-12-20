@@ -100,6 +100,7 @@ NXT_WIN = 96.0               # sp: ... within this distance (a tie over a wide o
                              # spans up to ~70 spaces: 18 % of the NBA ties are over 24) ...
 NXT_MIN = 0.5                # sp: ... and more than this far right (not a head of the same chord)
 NOALIGN = 50.0               # barline selection: cost of a label bar its segment cannot align
+CLUSTER_FIRST = os.environ.get("HEADREAD_CLUSTER_FIRST", "0") == "1"   # the r2s0/r2s1 labels (ann3)
 
 
 def pos_of_y(y):
@@ -494,16 +495,32 @@ def select_cuts(objs, cuts, units):
         return nat, cache, "natural"
     if nb == 1:
         return [], cache, "natural"
-    # the choice runs over clusters of candidates (cut_clusters), each standing for its last
-    # candidate: two candidates with nothing between them give the same bars, not two choices
-    P = [cl[-1] for cl in cut_clusters(objs, cuts)]
-    if len(P) < nb - 1:
-        P = list(range(K))
-    sel, how = _dp_cuts(P, nb, cost)
-    if sel is None and len(P) < K:
+    if CLUSTER_FIRST:
+        # r2s0/r2s1 labels: the choice runs over clusters of candidates (cut_clusters), each
+        # standing for its last candidate.  This also merges an empty real bar (a whole-bar rest
+        # the detector missed) into one boundary: on the Haydn parts the model then learnt to
+        # reject such barlines
+        P = [cl[-1] for cl in cut_clusters(objs, cuts)]
+        if len(P) < nb - 1:
+            P = list(range(K))
+        sel, how = _dp_cuts(P, nb, cost)
+        if sel is None and len(P) < K:
+            sel, how = _dp_cuts(list(range(K)), nb, cost)
+        if sel is not None:
+            return sel, cache, how
+    else:
+        # the choice over all candidates; only where that is not unique and there are more
+        # candidates than nb, over clusters (two lines of a repeat sign with nothing between them
+        # are one choice, not two equal ones)
         sel, how = _dp_cuts(list(range(K)), nb, cost)
-    if sel is not None:
-        return sel, cache, how
+        if sel is not None:
+            return sel, cache, how
+        if K > nb:
+            P = [cl[-1] for cl in cut_clusters(objs, cuts)]
+            if nb - 1 <= len(P) < K:
+                sel, how2 = _dp_cuts(P, nb, cost)
+                if sel is not None:
+                    return sel, cache, "dp_clusters"
     if K == nb:
         # no unique choice: with nb cuts the natural one (round 1)
         return nat, cache, "natural_fallback"
@@ -584,7 +601,7 @@ def label_staff(maps, bar_toks, use):
     clus = cut_clusters(objs, cuts)
     last_of = {c: cl[-1] for cl in clus for c in cl}
     canon = [last_of[c] for c in bnd]
-    if len(set(canon)) == len(canon):
+    if (CLUSTER_FIRST or how == "dp_clusters") and len(set(canon)) == len(canon):
         bnd = canon
     edges = [-1] + bnd + [None]
     bar_of_cut = {}

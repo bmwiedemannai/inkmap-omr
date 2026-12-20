@@ -128,15 +128,34 @@ def test_repeat_sign_pair_is_one_boundary_its_last_line():
               width=680)
     toks = [["p2", "d2", "p4", "d2", "|"], ["p4", "d2", "p6", "d2", "|"], ["p2", "d2", "p8", "d2", "|"]]
     objs, cuts, tg, st = H.label_staff(m, toks, [True] * 3)
-    assert st["staves_cuts_dp"] == 1 and st["bars_aligned"] == 3, st
+    assert st["staves_cuts_dp_clusters"] == 1 and st["bars_aligned"] == 3, st
     bars = [H.KINDS[t["kind"]] for o, t in zip(objs, tg) if o["typ"] == H.TYP_BAR]
     assert bars == ["bar", "false", "bar", "bar"], bars
-    # without the final barline the natural choice, moved to the cluster's last line
-    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6), (460, 2), (540, 8)], bars=[200, 400, 420], width=680)
-    objs, cuts, tg, st = H.label_staff(m, toks, [True] * 3)
+    # without the final barline the natural choice (round 1)
+    m2 = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6), (460, 2), (540, 8)], bars=[200, 400, 420], width=680)
+    objs, cuts, tg, st = H.label_staff(m2, toks, [True] * 3)
     assert st["staves_cuts_natural"] == 1 and st["bars_aligned"] == 3, st
     bars = [H.KINDS[t["kind"]] for o, t in zip(objs, tg) if o["typ"] == H.TYP_BAR]
-    assert bars == ["bar", "false", "bar"], bars
+    assert bars == ["bar", "bar", "false"], bars
+    # the r2s0/r2s1 labels (clusters first): the cluster's last line, also in the natural choice
+    H.CLUSTER_FIRST = True
+    try:
+        _o, _c, tg1, st = H.label_staff(m, toks, [True] * 3)
+        assert st["staves_cuts_dp"] == 1
+        _o, _c, tg2, st = H.label_staff(m2, toks, [True] * 3)
+        assert [H.KINDS[t["kind"]] for o, t in zip(_o, tg2) if o["typ"] == H.TYP_BAR] == ["bar", "false", "bar"]
+    finally:
+        H.CLUSTER_FIRST = False
+
+
+def test_empty_bar_keeps_both_barlines():
+    # A | (an empty bar: its whole rest not detected) | C, with a final barline: both barlines of
+    # the empty bar are bar boundaries (the r2s0/r2s1 labels called the first one false)
+    m = strip(heads=[(60, 2), (140, 4), (360, 2), (440, 8)], bars=[200, 240, 520], width=600)
+    toks = [["p2", "d2", "p4", "d2", "|"], ["r", "d1", "|"], ["p2", "d2", "p8", "d2", "|"]]
+    objs, cuts, tg, st = H.label_staff(m, toks, [True] * 3)
+    bars = [H.KINDS[t["kind"]] if t else None for o, t in zip(objs, tg) if o["typ"] == H.TYP_BAR]
+    assert bars == ["bar", "bar", "bar"], (bars, st)
 
 
 def test_tie_partner_targets():
