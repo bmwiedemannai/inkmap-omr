@@ -236,26 +236,35 @@ def main():
                     mp_ = pitch_set(mb[bi], r["clef"], r["key"])
                     np_ = pitch_set(nb[bi], r["clef"], r["key"]) if n_ok and ns != "open" else None
                     homr[hk] = {"right": hb == lp, "agree_m9": hb == mp_,
-                                "agree_new": np_ is not None and hb == np_}
+                                "agree_new": np_ is not None and hb == np_,
+                                # pitch-level right (the bar as a set of (onset, midi, duration),
+                                # as homr is compared): the vote's wrong counts use these
+                                "m9_pright": mp_ == lp, "new_pright": np_ is not None and np_ == lp,
+                                "agree_m9_new": np_ is not None and np_ == mp_}
             if hk in homr and m_ok:
                 h = homr[hk]
                 hr = h.get("right")
                 ha_m9 = h.get("agree_m9")
                 ha_new = h.get("agree_new")
+                mpr, npr = h.get("m9_pright", mr), h.get("new_pright", nr if n_ok else False)
                 st["h_bars"] += 1
+                st["h_m9_pwrong"] += not mpr
                 if ha_m9:
                     st["h_agree_m9"] += 1
-                    st["h_agree_m9_wrong"] += not mr
+                    st["h_agree_m9_wrong"] += not mpr
                 if ns in ("agree", "disagree") and ha_new:
                     st["h_agree_new"] += 1
-                    st["h_agree_new_wrong"] += not nr
+                    st["h_agree_new_wrong"] += not npr
                 st["h_right"] += bool(hr)
-                if ha_m9 and ns == "agree":
+                if ha_m9 and h.get("agree_m9_new", ns == "agree"):
                     st["vote3_agree"] += 1
-                    st["vote3_agree_wrong"] += not mr
+                    st["vote3_agree_wrong"] += not mpr
                 if ha_m9:
-                    # M9 + homr agree: does the head reader confirm, or catch?
-                    st[f"h2_{ns}_m9{'right' if mr else 'wrong'}"] += 1
+                    # M9 + homr agree: does the head reader confirm (pitch level), or catch?
+                    hs = "open" if ns in ("open", "nobar") and ns == "open" else ns
+                    if ns in ("agree", "disagree"):
+                        hs = "agree" if h.get("agree_m9_new") else "disagree"
+                    st[f"h2_{hs}_m9{'right' if mpr else 'wrong'}"] += 1
                 rec.update(homr_right=hr, homr_agree_m9=ha_m9, homr_agree_new=ha_new)
             rec["state"] = ns
             if dump:
@@ -295,7 +304,7 @@ def main():
         "false_alarm_nobar": s["x_nobar_m9right"],
         "false_alarm_pct": pct(m9r - s["x_agree_m9right"], m9r)}
     if homr or hn is not None:
-        out["homr"] = {k: s[k] for k in ("h_bars", "h_right", "h_agree_m9", "h_agree_m9_wrong", "h_agree_new",
+        out["homr"] = {k: s[k] for k in ("h_bars", "h_right", "h_m9_pwrong", "h_agree_m9", "h_agree_m9_wrong", "h_agree_new",
                                           "h_agree_new_wrong", "vote3_agree", "vote3_agree_wrong")}
         out["homr"]["m9_homr_agreed_by_new_state"] = {k[3:]: v for k, v in sorted(s.items())
                                                       if k.startswith("h2_")}
