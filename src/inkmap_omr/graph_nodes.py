@@ -171,10 +171,42 @@ def nodes(maps):
             nd["split"] = len(parts)
             out.append(nd)
         del cls_px
+    snap_ledgers(out)
     out.sort(key=lambda d: (round(d["cx"], 2), round(d["cy"], 2), d["kind"]))
     for i, d in enumerate(out):
         d["i"] = i
     return out
+
+
+def snap_ledgers(nds):
+    """positions of heads beyond the staff from their nearest ledger line: the detector gives
+    the part of a head that touches a ledger to the ledger, so the head's centre moves off the
+    line by 1-3 px and the plain formula reads a head in the space by a ledger one step too far
+    out (round g1, Haydn parts: 77 of 79 position errors were ledger heads, 75 of them one step
+    out).  A ledger overlapping the head (columns) gives an even position (a line); the head is
+    on it (centre within 2 px), or in the space above / below it (2-6.5 px)."""
+    ledgers = [d for d in nds if d["kind"] == "ledger"]
+    for h in nds:
+        if h["kind"] != "head" or -1 <= h["pos"] <= 9:
+            continue
+        near = [l for l in ledgers if l["x1"] >= h["x0"] - 2 and l["x0"] <= h["x1"] + 2
+                and abs(l["cy"] - h["cy"]) <= 7]
+        if not near:
+            continue
+        l = min(near, key=lambda l: (abs(l["cy"] - h["cy"]), l["i"] if "i" in l else 0, l["cx"]))
+        pl = 2 * int(round((P0_ROW - l["cy"]) / PX_SP))
+        d = l["cy"] - h["cy"]                    # > 0: the head is above the line
+        if abs(d) < 2:
+            p = pl
+        elif 2 <= d <= 6.5:
+            p = pl + 1
+        elif -6.5 <= d <= -2:
+            p = pl - 1
+        else:
+            continue
+        if p != h["pos"]:
+            h["pos_raw"] = h["pos"]
+            h["pos"] = p
 
 
 def barlines(maps, nds=None):
