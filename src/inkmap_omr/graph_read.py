@@ -101,8 +101,11 @@ def clef_key(nds, x_first):
     the clef is the union of the clef pieces around the largest piece that is at least a space
     wide; its kind is the majority of that union, a C clef's line the middle of the union."""
     pre = [d for d in nds if d["cx"] < x_first]
+    # not the system bracket left of the staff (the strip starts 1.5 spaces before the staff's
+    # left end; bracket pieces are classed C clef at times) nor a "C clef" taller than 5 spaces
     pieces = [d for d in pre if d["kind"] == "clef" and d["sub"] != "8"
-              and abs(d["cy"] - G.CENTRE) <= 4 * G.PX_SP]
+              and abs(d["cy"] - G.CENTRE) <= 4 * G.PX_SP and d["x0"] >= 1.2 * G.PX_SP
+              and not (d["sub"] == "c" and d["y1"] - d["y0"] + 1 > 5 * G.PX_SP)]
     wide = [d for d in pieces if d["x1"] - d["x0"] + 1 >= G.PX_SP]
     clef, conf = None, 1.0
     if wide:
