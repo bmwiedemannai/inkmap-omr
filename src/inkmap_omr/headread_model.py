@@ -559,11 +559,13 @@ def probs_of(model, maps, grey, objs, cuts, device="cpu"):
 
 
 # assembly variants (cmd_read --variants NAME:LETTERS,...): t = tie rule, f = full-bar rest rule,
-# F = round 1's tie flag instead of the tie partner head, A = every barline candidate is a bar
-# boundary (round 1) instead of the model's barline decision
+# F = round 1's tie flag instead of the tie partner head, P = flag x partner (headread.assemble
+# ties="flagpair"), A = every barline candidate is a bar boundary (round 1) instead of the
+# model's barline decision
 def variant_opts(letters):
     return dict(tie_rule="t" in letters, rest_rule="f" in letters,
-                ties="flag" if "F" in letters else "auto", bars="all" if "A" in letters else "auto")
+                ties="flag" if "F" in letters else ("flagpair" if "P" in letters else "auto"),
+                bars="all" if "A" in letters else "auto")
 
 
 def finish(bars):

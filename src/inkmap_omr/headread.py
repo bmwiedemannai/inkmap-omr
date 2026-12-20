@@ -906,13 +906,16 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
     (kind "bar" against "false"; each decision's probability goes into the confidence of the bars
     it bounds or splits), "all" = between every candidate (round 1), "auto" = model when the model
     has the class.  ties: "pair" = from the tie partner head (round 2), "flag" = the per-head tie
-    flag (round 1), "auto" = pair when the model has it.
+    flag (round 1), "flagpair" = whether a tie starts from the flag, where it goes from the
+    partner head (p = p_flag * p(partner at the same position in the next event | a partner)),
+    "auto" = pair when the model has it.
     tie_rule: pair: a tie is the probability of a partner head at the same staff position in the
     next event (after the staff's last event: of the staff's end), off = 1 - p(no tie);
     flag: round 1's rule (a tie whose next event is a rest or a note without the tied position
     is dropped, the staff's last note keeps its tie).  rest_rule: a bar of one whole rest is the
     full-bar rest r d1.  Bars: len(accepted cuts) + 1."""
     tie_pair = "tiep" in pr and ties != "flag"
+    tie_fp = tie_pair and ties == "flagpair"
     bdec = bar_decisions(objs, pr, bars)
     ucuts = [x for x, ok, _c in bdec if ok]
     nb = len(ucuts) + 1
@@ -1024,14 +1027,20 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
             for i, ps in e["_c"]:
                 P, J = pr["tiep"][i], pr["nxt"][i]
                 if not tie_rule:
-                    q = 1.0 - float(P[0])
-                elif nx is None:
+                    q = float(pr["tie"][i][1]) if tie_fp else 1.0 - float(P[0])
+                    pt = max(pt, q)
+                    continue
+                if nx is None:
                     q = float(P[1])
                 elif nx["kind"] != "note":
                     q = 0.0
                 else:
                     tgt = {j for j, qs in nx["_c"] if qs & ps}
                     q = float(sum(P[2 + s] for s, j in enumerate(J) if j >= 0 and int(j) in tgt))
+                if tie_fp:
+                    # flagpair: whether a tie starts here from the tie flag, where it goes from the
+                    # partner head (its distribution over the partners, without "no tie")
+                    q = float(pr["tie"][i][1]) * q / max(1e-9, 1.0 - float(P[0]))
                 pt = max(pt, q)
             e["tie"] = pt > 0.5
             c = max(pt, 1.0 - pt)

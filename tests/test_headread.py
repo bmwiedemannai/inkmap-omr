@@ -288,6 +288,10 @@ def test_tie_from_the_partner_head():
     assert bars[0]["toks"].count("~") == 2              # p2 -> p4 kept without the rule
     bars = H.assemble(objs, cuts, pr, ties="flag")
     assert sum(b["toks"].count("~") for b in bars) == 0  # the flag says no tie anywhere
+    pr["tie"] = np.stack([onehot(2, 1)] * n)            # the flag: a tie starts at every note
+    tp[hs[1], 2 + 0], tp[hs[1], 0] = 0.3, 0.7          # partner p4 -> p4 weak, but the only partner
+    bars = H.assemble(objs, cuts, pr, ties="flagpair")
+    assert [b["toks"].count("~") for b in bars] == [1, 1], bars  # p4 over the barline, the end
 
 
 def test_carry_tie_to_the_next_system():
