@@ -23,8 +23,9 @@ uses.
            Right bars marked: homr-right marked (homr sets) / anchor-right marked.
   sweep    thresholds of the head and graph readers for a rule template (tuning sets only).
 
-Labels: --overrides FILE (agent A's labelfix/overrides.jsonl through its apply_overrides.py)
-gives the corrected truth next to the old one (truth_fix); score --labels fix uses it.
+Labels: --overrides FILE (agent A's labelfix/overrides.jsonl through its apply_overrides.py,
+variants "print") gives the corrected truth next to the old one (truth_fix, None = dropped;
+BWV also homr_right_fix); score --labels fix uses it and leaves dropped bars out.
 
 Usage:
   reader_vote_eval.py staves --set NAME --labels DIR[,DIR] [--pages-mod 4:1] --m9 F [--v4 F]
@@ -62,9 +63,7 @@ def staves_dump(a):
             tail = r["id"].rsplit("-", 1)[-1]
             return int(tail) if tail.isdigit() else None
         rows = [r for r in rows if pidx(r) is not None and pidx(r) % m_ == v_]
-    fix = None
-    if a.overrides:
-        fix = load_overrides(a.overrides)
+    ov = load_overrides(a.overrides) if a.overrides else None
     staves = {}
     for name in ("m9", "v4", "head", "graph"):
         path = getattr(a, name)
@@ -82,11 +81,11 @@ def staves_dump(a):
         return _key_str(ME.norm_bar(ME.strip_marks(toks)))
     n = 0
     with open(a.dump + ".tmp", "w", encoding="utf-8") as out:
-        rows_fix = fix(rows) if fix else None
-        for ri, r in enumerate(rows):
+        for r in rows:
             key = (r.get("src"), r["id"], r["j"])
             lab, truth = ME.label_bars(r)
-            lab_fix = ME.label_bars(rows_fix[ri])[0] if rows_fix else None
+            # corrected labels: a replaced bar gets the fixed tokens, a dropped one no truth
+            lab_fix, truth_fix = ov.label_bars(r) if ov else (None, None)
             per = {}
             for name, d in staves.items():
                 x = d.get(key)
@@ -111,25 +110,21 @@ def staves_dump(a):
                     ops[name] = op
                 rec = {"set": a.set, "bar": f"{key[0]}/{key[1]}/{key[2]}/{b}", "truth": norm(lb),
                        "ops": ops}
-                if lab_fix is not None:
-                    rec["truth_fix"] = norm(lab_fix[b])
+                if ov is not None:
+                    rec["truth_fix"] = norm(lab_fix[b]) if truth_fix[b] is not None else None
                 out.write(json.dumps(rec, sort_keys=True) + "\n")
                 n += 1
     os.replace(a.dump + ".tmp", a.dump)
-    print(f"{a.set}: {len(rows)} staves, {n} scored bars -> {a.dump}")
+    print(f"{a.set}: {len(rows)} staves, {n} scored bars -> {a.dump}"
+          + (f"; overrides {dict(sorted(ov.applied.items()))}" if ov else ""))
 
 
 def load_overrides(path):
-    """agent A's labelfix: apply_overrides.py next to the overrides file, its function on label
-    rows (filled in once labelfix/DONE exists)."""
-    import importlib.util
-    here = os.path.dirname(os.path.abspath(path))
-    spec = importlib.util.spec_from_file_location("apply_overrides",
-                                                  os.path.join(here, "apply_overrides.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    fn = getattr(mod, "apply_overrides")
-    return lambda rows: fn(rows, path)
+    """agent A's label check (work/readerx/labelfix): apply_overrides.Overrides next to the
+    overrides file (variants "print": readers are scored against what is printed)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
+    from apply_overrides import Overrides
+    return Overrides(path)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -170,8 +165,11 @@ def same(r, t):
 
 def job_dump(a):
     W = a.work
-    off = {(r["source"], r["movement"], r["part"], r["bar"]): r
-           for r in json.load(open(f"{W}/synth/e11c/model_v3/reader_rows_v3_bwvscan.json"))}
+    v3 = json.load(open(f"{W}/synth/e11c/model_v3/reader_rows_v3_bwvscan.json"))
+    off = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in v3}
+    ov = load_overrides(a.overrides) if a.overrides else None
+    fix = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in ov.bwv_rows(v3)} \
+        if ov else None
     n = 0
     with open(a.dump + ".tmp", "w", encoding="utf-8") as out:
         for mvt in (1, 5, 12, 23):
@@ -193,10 +191,16 @@ def job_dump(a):
                         rec = {"set": a.set, "bar": f"m{mvt}-{src}-{v}/{key}", "truth": o["truth"],
                                "homr_right": bool(o["homr_right"]), "ops": val["readers"],
                                "checks": val.get("checks"), "src": src}
+                        if fix is not None:
+                            f_ = fix[(f"bwv248/{src}", mvt, v, bar)]
+                            rec["truth_fix"] = f_.get("truth")
+                            rec["homr_right_fix"] = bool(f_["homr_right"]) \
+                                if f_.get("truth") is not None and f_.get("homr_right") is not None else None
                         out.write(json.dumps(rec, sort_keys=True) + "\n")
                         n += 1
     os.replace(a.dump + ".tmp", a.dump)
-    print(f"{a.set}: {n} bars with a truth -> {a.dump}")
+    print(f"{a.set}: {n} bars with a truth -> {a.dump}"
+          + (f"; overrides {dict(sorted(ov.applied.items()))}" if ov else ""))
 
 
 def rows_dump(a):
@@ -263,6 +267,9 @@ def homr_right_of(rec, labels="old"):
     return rec.get("homr_right")
 
 
+CONF_BINS = ((0.99, "ge0.99"), (0.9, "0.9-0.99"), (0.5, "0.5-0.9"), (0.0, "lt0.5"))
+
+
 def score_rule(recs, rule, labels="old"):
     """counts of one rule over one set's records."""
     rule = V.parse_rule(rule) if isinstance(rule, str) else rule
@@ -270,6 +277,8 @@ def score_rule(recs, rule, labels="old"):
     c = collections.Counter()
     homr_set = any("homr_right" in r for r in recs)
     for rec in recs:
+        if labels == "fix" and "truth_fix" in rec and rec["truth_fix"] is None:
+            continue                               # dropped by the label check
         ops = dict(rec["ops"])
         if homr_set:
             ops["homr"] = {}
@@ -283,6 +292,11 @@ def score_rule(recs, rule, labels="old"):
         if d["accepted"]:
             c["agreed"] += 1
             c["wrong_among_agreed"] += not ok
+            # the vote's confidence on accepted bars: bars and wrong ones per bin
+            cf = d["conf"]
+            b = "none" if cf is None else next(lab for lo, lab in CONF_BINS if cf >= lo)
+            c[f"conf_{b}_n"] += 1
+            c[f"conf_{b}_wrong"] += not ok
         else:
             c["marked"] += 1
             c["right_marked"] += ok
@@ -366,6 +380,7 @@ def main(argv=None):
     j.add_argument("--set", default="bwv")
     j.add_argument("--dir", required=True)
     j.add_argument("--work", default="/home/tester/git/music/work")
+    j.add_argument("--overrides", default=None)
     j.add_argument("--dump", required=True)
     o = sub.add_parser("rows")
     o.add_argument("--set", default="ric")
