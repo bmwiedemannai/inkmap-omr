@@ -38,8 +38,12 @@ from .reader_markeval import label_bars, load_rows, norm_bar, split_bars, strip_
 
 
 def OVERRIDE_HOOK(mod, rows):
-    """placeholder until agent A's interface is known (set in round 2 once labelfix/DONE exists)."""
-    raise SystemExit("labelfix overrides: interface not wired yet")
+    """agent A's corrected labels (work/readerx/labelfix): Overrides().apply_rows(rows) in place
+    (replaced bars get the fixed tokens, dropped / unclear bars are not scored)."""
+    ov = mod.Overrides()
+    ov.apply_rows(rows)
+    print("overrides applied:", dict(ov.applied), file=sys.stderr)
+    return rows
 
 
 def bar_eq(a, b):

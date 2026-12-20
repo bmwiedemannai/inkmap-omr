@@ -411,7 +411,10 @@ def decode(nds, segs, cands, P, bar_q=None):
         s = by[a]
         near = [e for e in events if e["kind"] == "note" and e["x0"] - 1.5 * G.PX_SP <= s["cx"] <= e["x1"] + 1.5 * G.PX_SP]
         if near:
-            e = min(near, key=lambda e: abs(e["x"] - s["cx"]))
+            # nearest in x; between events of one column (two voices) the one whose head is
+            # nearest the script (above: the upper voice)
+            e = min(near, key=lambda e: (abs(e["x"] - s["cx"]) + 0.1 * min(abs(h["cy"] - s["cy"]) for h in e["_heads"]),
+                                         e["x"]))
             e["ferm"] = True
             e["conf"] *= float(p[1])
     # bars
