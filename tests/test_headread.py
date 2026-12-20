@@ -121,6 +121,24 @@ def test_final_barline_and_false_candidate_in_the_last_bar():
     assert bars == ["bar", "false", "bar"], (bars, st)
 
 
+def test_repeat_sign_pair_is_one_boundary_its_last_line():
+    # A | B :|| C | : the repeat sign's two lines are 2.5 spaces apart (two candidates, nothing
+    # between them): one boundary, its last line; with a final barline the choice runs by clusters
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6), (460, 2), (540, 8)], bars=[200, 400, 420, 600],
+              width=680)
+    toks = [["p2", "d2", "p4", "d2", "|"], ["p4", "d2", "p6", "d2", "|"], ["p2", "d2", "p8", "d2", "|"]]
+    objs, cuts, tg, st = H.label_staff(m, toks, [True] * 3)
+    assert st["staves_cuts_dp"] == 1 and st["bars_aligned"] == 3, st
+    bars = [H.KINDS[t["kind"]] for o, t in zip(objs, tg) if o["typ"] == H.TYP_BAR]
+    assert bars == ["bar", "false", "bar", "bar"], bars
+    # without the final barline the natural choice, moved to the cluster's last line
+    m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6), (460, 2), (540, 8)], bars=[200, 400, 420], width=680)
+    objs, cuts, tg, st = H.label_staff(m, toks, [True] * 3)
+    assert st["staves_cuts_natural"] == 1 and st["bars_aligned"] == 3, st
+    bars = [H.KINDS[t["kind"]] for o, t in zip(objs, tg) if o["typ"] == H.TYP_BAR]
+    assert bars == ["bar", "false", "bar"], bars
+
+
 def test_tie_partner_targets():
     # p4 tied over the barline to p4; the last note tied out of the staff; a slur-like p2 -> p6
     m = strip(heads=[(60, 2), (140, 4), (260, 4), (340, 6)], bars=[200], width=480)

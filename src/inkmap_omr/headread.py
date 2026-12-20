@@ -422,6 +422,20 @@ def _segment(objs, cuts, lo, hi):
     return [i for i, o in enumerate(objs) if o["typ"] != TYP_BAR and a <= o["x"] < b]
 
 
+def cut_clusters(objs, cuts):
+    """the barline candidates grouped into clusters: consecutive candidates with no head or rest
+    candidate between them (the lines of a double bar or a repeat sign further apart than
+    CUT_MERGE, a section line next to a barline).  -> list of lists of cut indices."""
+    xs = [o["x"] for o in objs if o["typ"] != TYP_BAR]
+    out = []
+    for c in range(len(cuts)):
+        if c and not any(cuts[c - 1] <= x < cuts[c] for x in xs):
+            out[-1].append(c)
+        else:
+            out.append([c])
+    return out
+
+
 def select_cuts(objs, cuts, units):
     """which barline candidates are the label's bar boundaries.  units: per label bar its
     alignment units, or a reason string (not alignable).  -> (boundaries: nb - 1 cut indices,
@@ -467,6 +481,28 @@ def select_cuts(objs, cuts, units):
         return nat, cache, "natural"
     if nb == 1:
         return [], cache, "natural"
+    # the choice runs over clusters of candidates (cut_clusters), each standing for its last
+    # candidate: two candidates with nothing between them give the same bars, not two choices
+    P = [cl[-1] for cl in cut_clusters(objs, cuts)]
+    if len(P) < nb - 1:
+        P = list(range(K))
+    sel, how = _dp_cuts(P, nb, cost)
+    if sel is None and len(P) < K:
+        sel, how = _dp_cuts(list(range(K)), nb, cost)
+    if sel is not None:
+        return sel, cache, how
+    if K == nb:
+        # no unique choice: with nb cuts the natural one (round 1)
+        return nat, cache, "natural_fallback"
+    return None, cache, how
+
+
+def _dp_cuts(P, nb, cost):
+    """2-best dynamic programme over the choices of nb - 1 boundaries among the cut indices P
+    (cost(lo, hi, bar) of a bar's segment) -> (sorted cut indices, "dp") or (None, reason)."""
+    K = len(P)
+    if K < nb - 1:
+        return None, "barcount"
     d = K - (nb - 1)
     INF = float("inf")
     # f[k][i]: up to 2 best (cost, back) for bars 0..k with bar k closed by cut i
@@ -478,7 +514,7 @@ def select_cuts(objs, cuts, units):
         del L[2:]
     for i in range(0, d + 1):
         f[0][i] = []
-        push(f[0][i], cost(-1, i, 0), None)
+        push(f[0][i], cost(-1, P[i], 0), None)
     for k in range(1, nb - 1):
         for i in range(k, k + d + 1):
             f[k][i] = []
@@ -486,25 +522,24 @@ def select_cuts(objs, cuts, units):
                 if ip >= i:
                     continue
                 for r, (c, _b) in enumerate(L):
-                    push(f[k][i], c + cost(ip, i, k), (ip, r))
+                    push(f[k][i], c + cost(P[ip], P[i], k), (ip, r))
     fin = []
     for ip, L in f[nb - 2].items():
         for r, (c, _b) in enumerate(L):
-            push(fin, c + cost(ip, None, nb - 1), (ip, r))
-    if not fin or fin[0][0] >= INF or (len(fin) > 1 and fin[1][0] - fin[0][0] < MARGIN):
-        # no unique choice: with nb cuts the natural one (round 1), else the staff is left out
-        if K == nb:
-            return nat, cache, "natural_fallback"
-        return None, cache, "ambiguous"
+            push(fin, c + cost(P[ip], None, nb - 1), (ip, r))
+    if not fin or fin[0][0] >= INF:
+        return None, "noselect"
+    if len(fin) > 1 and fin[1][0] - fin[0][0] < MARGIN:
+        return None, "ambiguous"
     out = []
     ip, r = fin[0][1]
     for k in range(nb - 2, -1, -1):
-        out.append(ip)
+        out.append(P[ip])
         _c, back = f[k][ip][r]
         if back is None:
             break
         ip, r = back
-    return sorted(out), cache, "dp"
+    return sorted(out), "dp"
 
 
 def label_staff(maps, bar_toks, use):
@@ -531,6 +566,13 @@ def label_staff(maps, bar_toks, use):
         st["staves_" + how] += 1
         return objs, cuts, tg, st
     st["staves_cuts_" + how] += 1
+    # a boundary stands for its cluster: the cluster's last candidate is the boundary, the others
+    # are not (the same bars; one convention for the model to learn)
+    clus = cut_clusters(objs, cuts)
+    last_of = {c: cl[-1] for cl in clus for c in cl}
+    canon = [last_of[c] for c in bnd]
+    if len(set(canon)) == len(canon):
+        bnd = canon
     edges = [-1] + bnd + [None]
     bar_of_cut = {}
     aligned = [False] * nb             # the bar's content fits its segment (margin or not)
@@ -639,11 +681,17 @@ def label_staff(maps, bar_toks, use):
                 ev_x = [objs[j]["x"] for j in _segment(objs, cuts, edges[b], None)]
             last = max(ev_x) if ev_x else -np.inf
             if o["x"] > last:
+                # the final barline: the last candidate of the first cluster after the last event;
+                # the others of that cluster are not; later ones unknown
                 first_after = min(x for k, x in enumerate(bx) if objs[k]["typ"] == TYP_BAR and x > last)
-                if o["x"] == first_after:
+                fc = last_of[cuts.index(int(round(first_after)))]
+                if c == fc:
                     t["kind"] = K_BAR
                     tg[i] = t
                     st["cut_final"] += 1
+                elif last_of[c] == fc:
+                    tg[i] = t
+                    st["cut_false"] += 1
                 continue
         tg[i] = t
         st["cut_false"] += 1
