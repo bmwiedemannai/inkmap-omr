@@ -28,6 +28,10 @@ def main():
     ap.add_argument("--merged-root", required=True,
                     help="W with W/merged/<v>.json (mvt 1) and W/mvt/<m>/merged/<v>.json")
     ap.add_argument("--editions", required=True, help="directory of editions.py (fmt_to_events)")
+    ap.add_argument("--prod", default=None,
+                    help="a production reader_job run (M9 confirmed by v4, head and ledger checks): its "
+                    "'agrees' is the production decision; counted: production-agreed bars the head reader "
+                    "confirms (agrees with M9) and their wrong ones")
     ap.add_argument("--conf-min", type=float, default=0.0)
     ap.add_argument("--out", required=True)
     ap.add_argument("--dump", default=None)
@@ -77,6 +81,9 @@ def main():
                 if not os.path.exists(fm):
                     continue
                 m9 = json.load(open(fm))["bars"]
+                prod = {}
+                if a.prod and os.path.exists(os.path.join(a.prod, b)):
+                    prod = json.load(open(os.path.join(a.prod, b)))["bars"]
                 new = json.load(open(fn))["bars"] if os.path.exists(fn) else {}
                 maps = json.load(open(os.path.join(mdir, "merged", f"{v}.json")))["maps"].get(
                     f"{src}-homr-{v}", [])
@@ -127,6 +134,20 @@ def main():
                     if hm and mn:
                         st["vote3_agree"] += 1
                         st["vote3_agree_wrong"] += not m_ok
+                    xp = prod.get(key)
+                    if xp is not None:
+                        # production: agrees = homr and M9 (confirmed by v4, checks) agree; its
+                        # reading is M9's; right/wrong as homr_right (the agreed reading is homr's)
+                        st["prod_bars"] += 1
+                        st["prod_agreed"] += bool(xp["agrees"])
+                        st["prod_agreed_wrong"] += bool(xp["agrees"]) and not hr
+                        st["prod_homr_wrong"] += not hr
+                        st["prod_homr_wrong_marked"] += not hr and not xp["agrees"]
+                        if xp["agrees"]:
+                            st[f"prod_{state}_{'right' if hr else 'wrong'}"] += 1
+                        pn = bool(xp["agrees"]) and mn
+                        st["prod_new_agreed"] += pn
+                        st["prod_new_agreed_wrong"] += pn and not hr
                     if dump:
                         dump.write(json.dumps({"mvt": mvt, "src": src, "v": v, "key": key, "bar": bar,
                                                "truth": o["truth"], "homr": o.get("homr"),
@@ -166,6 +187,8 @@ def main():
                     "homr_m9_agreed_by_new_state": {k[3:]: v for k, v in sorted(s.items())
                                                     if k.startswith("h2_")}},
            "calibration": {"ece": e, "bins": tab, "n": len(calib)}, "conf_min": a.conf_min}
+    if a.prod:
+        out["production"] = {k: s[k] for k in sorted(s) if k.startswith("prod_")}
     json.dump(out, open(a.out, "w"), indent=1, sort_keys=True)
     print(json.dumps({k: v for k, v in out.items() if k not in ("counts", "per_src")}, indent=1,
                      sort_keys=True))
