@@ -1027,7 +1027,9 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
                     cand.append((i, {p0, p0 + 1} if k == "note2" else {p0}))
                     if k == "note2":
                         heads.append((p0 + 1, None))
-                heads = sorted(set(heads))
+                # (an accidental is None or an int: sort by position, then no accidental first;
+                # sorting the bare tuples crashed when two heads share a position, one without)
+                heads = sorted(set(heads), key=lambda h: (h[0], h[1] is not None, h[1] or 0))
                 if len({p for p, _a in heads}) != len(heads):
                     out[b]["why"].append("pos_clash")
                 lti = np.log(pr["tie"][ii] + 1e-9).sum(0)

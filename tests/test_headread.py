@@ -331,6 +331,27 @@ def test_carry_tie_to_the_next_system():
     assert new[("bkp-fl", "p-001", 1)]["rd"].count("~") == 0          # p2 -> a rest: a slur
 
 
+def test_two_heads_on_one_position_with_and_without_accidental():
+    # a chord whose two heads land on one staff position, one with a sharp: assemble sorted the
+    # (position, accidental) tuples and crashed comparing None with 1; now the bar is open (pos_clash)
+    m = strip(heads=[(60, 4), (64, 4)], bars=[300])
+    objs, cuts = H.propose(m)
+    hs = [i for i, o in enumerate(objs) if o["typ"] == H.TYP_HEAD]
+    if len(hs) < 2:                                     # touching heads merged by the detector maps
+        objs = [dict(objs[hs[0]]), dict(objs[hs[0]], x=objs[hs[0]]["x"] + 1)] + \
+            [o for o in objs if o["typ"] != H.TYP_HEAD]
+        objs.sort(key=lambda o: (o["x"], -o["y"], o["typ"]))
+        hs = [i for i, o in enumerate(objs) if o["typ"] == H.TYP_HEAD]
+    n = len(objs)
+    pr = probs(objs, [1 if o["typ"] == H.TYP_HEAD else 0 for o in objs])
+    pr["acc"][hs[0]] = onehot(6, 1)                    # one head with a sharp, the other without
+    pr["acc"][hs[1]] = onehot(6, 0)
+    pr["pair"] = np.zeros((n, n))
+    pr["pair"][hs[0], hs[1]] = pr["pair"][hs[1], hs[0]] = 0.99
+    bars = H.assemble(objs, cuts, pr)
+    assert bars[0]["open"] == "pos_clash", bars[0]
+
+
 def test_text_ties_and_retie():
     """the BWV 248 text's ties (headread_text, ported from graphread 1b72ecf)"""
     from fractions import Fraction as F_
