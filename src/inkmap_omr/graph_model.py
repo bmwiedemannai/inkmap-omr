@@ -11,7 +11,9 @@ over its relation's slice only.
 Training data: graph_labels build parts (npz).  Sampling weight per sample = source weight
 (--real-share of every batch from the real sources, the rest synthetic; inside each side by
 the --src weights) x relation balance (every relation gets at least --rel-floor of its side's
-weight where it has samples).  The sampler and the model are seeded; a fixed share of staves
+weight where it has samples).  Round 2: every batch holds exactly round(batch x real-share)
+real samples (two draws, real and synthetic; round 1 drew the share only on average); the
+drawn share per source is written to train.json (drawn_share).  The sampler and the model are seeded; a fixed share of staves
 (by sample index hash) is held out for validation and per-relation temperature scaling.
 
 Usage:
@@ -238,10 +240,24 @@ def cmd_train(a):
     t0 = time.time()
     real_drawn = 0
     is_real_t = torch.tensor([names[s] in real for s in src], dtype=torch.bool)
+    # every batch: exactly n_real real samples (two draws)
+    rmask = is_real_t[t_tri]
+    w_r, w_s = wt * rmask, wt * ~rmask
+    n_real = int(round(a.batch * a.real_share)) if w_r.sum() > 0 and w_s.sum() > 0 else None
+    src_t = torch.from_numpy(src)
+    drawn_src = torch.zeros(len(names), dtype=torch.int64)
+    real_min, real_max = a.batch, 0
     model.train()
     for step in range(1, a.steps + 1):
-        idx = t_tri[torch.multinomial(wt, a.batch, replacement=True, generator=gen)]
-        real_drawn += int(is_real_t[idx].sum())
+        if n_real is None:
+            idx = t_tri[torch.multinomial(wt, a.batch, replacement=True, generator=gen)]
+        else:
+            idx = torch.cat([t_tri[torch.multinomial(w_r, n_real, replacement=True, generator=gen)],
+                             t_tri[torch.multinomial(w_s, a.batch - n_real, replacement=True, generator=gen)]])
+        nr = int(is_real_t[idx].sum())
+        real_drawn += nr
+        real_min, real_max = min(real_min, nr), max(real_max, nr)
+        drawn_src += torch.bincount(src_t[idx], minlength=len(names))
         idd = idx.to(dev)
         x = t_img[idx].to(dev, non_blocking=True).float().div_(255)
         if a.flip_aug:
@@ -299,6 +315,8 @@ def cmd_train(a):
                              "temp": round(float(temps[r]), 3)}
     info["val"] = acc
     info["real_share_drawn"] = round(real_drawn / (a.steps * a.batch), 4)
+    info["real_share_batch_min_max"] = [round(real_min / a.batch, 4), round(real_max / a.batch, 4)]
+    info["drawn_share"] = {names[k]: round(int(drawn_src[k]) / (a.steps * a.batch), 4) for k in range(len(names))}
     info["seconds"] = round(time.time() - t0)
     path = os.path.join(a.out, "graph.pt")
     torch.save({"model": model.state_dict(), "width": a.width, "rel": list(G.REL), "n_cls": N_CLS,
