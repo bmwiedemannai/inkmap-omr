@@ -590,7 +590,7 @@ def read_staff(model, maps, grey, bar_q=None, conf_min=0.0, tie_rule=True, varia
                              **kw)), objs, cuts
 
 
-def job_r(model, r, maps, grey, bar_q=None, rules=True):
+def job_r(model, r, maps, grey, bar_q=None, rules=True, ties="auto", bars="auto"):
     """reader_job --headread: the sequence reader's decoded staff r with its bars replaced by the
     head reader's (clef, key, time and context tokens stay).  Per-token p = the bar's confidence,
     0 for an open bar; r["hr"] = the head reader's bars (headread.assemble dicts)."""
@@ -601,7 +601,8 @@ def job_r(model, r, maps, grey, bar_q=None, rules=True):
             hdr.append(t)
         else:
             break
-    bars, _objs, _cuts = read_staff(model, maps, grey, bar_q=bar_q, tie_rule=rules, rest_rule=rules)
+    bars, _objs, _cuts = read_staff(model, maps, grey, bar_q=bar_q, tie_rule=rules, rest_rule=rules,
+                                    ties=ties, bars=bars)
     ids, p = [T.TOK[t] for t in hdr], [1.0] * len(hdr)
     for b in bars:
         c = 0.0 if b["open"] else max(float(b["conf"]), 1e-6)

@@ -421,6 +421,13 @@ def main():
     ap.add_argument("--headread-rules", choices=("on", "off"), default="on",
                     help="the head reader's assembly rules (headread.assemble: tie rule and "
                     "full-bar rest rule); off = the model's own decisions")
+    ap.add_argument("--headread-ties", choices=("auto", "pair", "flag", "flagpair"), default="auto",
+                    help="the head reader's tie decision (headread.assemble ties): auto = the tie "
+                    "partner head when the model has one (round 2), flagpair = whether a tie starts "
+                    "from the tie flag, where it goes from the partner head")
+    ap.add_argument("--headread-bars", choices=("auto", "all"), default="auto",
+                    help="auto: the model's barline decision (round-2 models); all: every barline "
+                    "candidate is a bar boundary (round 1)")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -602,7 +609,8 @@ def main():
                 if hr_model is not None:
                     from .headread_model import job_r
                     r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part),
-                              rules=a.headread_rules == "on")
+                              rules=a.headread_rules == "on", ties=a.headread_ties,
+                              bars=a.headread_bars)
                 own_clef, own_key, rb = staff_bars(r)
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
                 # and the ink report count them
@@ -721,7 +729,8 @@ def main():
         out = {"version": 1, "model": os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
                **({"headread": os.path.basename(a.headread), "headread_sha256": sha256(a.headread),
-                   "headread_rules": a.headread_rules}
+                   "headread_rules": a.headread_rules, "headread_ties": a.headread_ties,
+                   "headread_bars": a.headread_bars}
                   if a.headread else {}),
                "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
                "detector_runtime": runtime,
