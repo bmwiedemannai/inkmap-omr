@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Gate of the vote rules (reader_vote.py) on labelled sets (round 2, 20 Dec 2026).
+
+Two steps: a per-bar dump per set (every reader's opinion and the truth), then the rules scored
+on the dumps.  The rules are applied by reader_vote.decide, the same function reader_job --vote
+uses.
+
+  staves   labelled staves (reader_markeval rows: NBA heldout4, Haydn parts), the readers'
+           staves files (M9 / v4: reader_markeval --staves; head reader: headread_model read;
+           graph: graph_read eval).  A reader has a bar only where its staff has the label's
+           bar count (as markeval); reading = the bar's marks-agnostic tokens (strip_marks +
+           norm_bar: headread_score / graph_eval equality); conf / open: the head reader's
+           per-bar conf and open, the graph's bars[b]; M9 and v4 have none.  No homr.
+  job      reader_job --vote outputs (or reader_vote combine) of the BWV 248 held-out gate:
+           truth and homr_right from the offline v3 rows and the merged bar maps (as
+           work/reader-v4/tools/bwv_score.py); readings compared with the truth up to one
+           whole-octave shift of the bar (bwv_score.same).
+  score    dumps x rules -> per set and rule: bars, agreed, wrong among agreed, marked share,
+           right bars marked.  Wrong: a rule anchored on homr accepts homr's bar, wrong when
+           homr is wrong (bwv_score); anchored on M9, wrong when M9's reading is wrong.
+           Right bars marked: homr-right marked (homr sets) / anchor-right marked.
+  sweep    thresholds of the head and graph readers for a rule template (tuning sets only).
+
+Labels: --overrides FILE (agent A's labelfix/overrides.jsonl through its apply_overrides.py)
+gives the corrected truth next to the old one (truth_fix); score --labels fix uses it.
+
+Usage:
+  reader_vote_eval.py staves --set NAME --labels DIR[,DIR] [--pages-mod 4:1] --m9 F [--v4 F]
+                       [--head F] [--graph F] --dump OUT.jsonl
+  reader_vote_eval.py job --set bwv --dir VOTEDIR --dump OUT.jsonl [--work W]
+  reader_vote_eval.py score --dump F[,F] --rules 'r0 r1 homr,m9;1:v4,head' [--labels old|fix] --out OUT.json
+  reader_vote_eval.py sweep --dump F[,F] --template 'm9;1:head@{h},graph@{g}' --grid 0,0.5,0.9
+"""
+import argparse
+import collections
+import json
+import os
+import sys
+from fractions import Fraction
+
+from . import reader_vote as V
+
+
+def _key_str(toks):
+    return " ".join(toks)
+
+
+# ---------------------------------------------------------------------------------------------
+# staves sets
+
+def staves_dump(a):
+    from . import reader_markeval as ME
+    rows = ME.load_rows(a.labels)
+    if a.pages_mod:
+        m_, v_ = (int(x) for x in a.pages_mod.split(":"))
+
+        def pidx(r):
+            tail = r["id"].rsplit("-", 1)[-1]
+            return int(tail) if tail.isdigit() else None
+        rows = [r for r in rows if pidx(r) is not None and pidx(r) % m_ == v_]
+    fix = None
+    if a.overrides:
+        fix = load_overrides(a.overrides)
+    staves = {}
+    for name in ("m9", "v4", "head", "graph"):
+        path = getattr(a, name)
+        if not path:
+            continue
+        d = {}
+        for f in path.split(","):
+            with open(f, encoding="utf-8") as fh:
+                for line in fh:
+                    x = json.loads(line)
+                    d[(x.get("src"), x["id"], x["j"])] = x
+        staves[name] = d
+
+    def norm(toks):
+        return _key_str(ME.norm_bar(ME.strip_marks(toks)))
+    n = 0
+    with open(a.dump + ".tmp", "w", encoding="utf-8") as out:
+        rows_fix = fix(rows) if fix else None
+        for ri, r in enumerate(rows):
+            key = (r.get("src"), r["id"], r["j"])
+            lab, truth = ME.label_bars(r)
+            lab_fix = ME.label_bars(rows_fix[ri])[0] if rows_fix else None
+            per = {}
+            for name, d in staves.items():
+                x = d.get(key)
+                if x is None:
+                    continue
+                bars = ME.split_bars(x["rd"])
+                if len(bars) != len(lab):
+                    continue
+                per[name] = (x, bars)
+            for b, (lb, tr) in enumerate(zip(lab, truth)):
+                if tr is None:
+                    continue
+                ops = {}
+                for name, (x, bars) in per.items():
+                    op = {"reading": norm(bars[b]), "conf": None, "open": None}
+                    if "bars" in x:                        # graph_read eval
+                        op["conf"] = x["bars"][b].get("conf")
+                        op["open"] = x["bars"][b].get("open")
+                    elif "conf" in x:                      # headread_model read
+                        op["conf"] = x["conf"][b]
+                        op["open"] = (x.get("open") or [None] * len(bars))[b]
+                    ops[name] = op
+                rec = {"set": a.set, "bar": f"{key[0]}/{key[1]}/{key[2]}/{b}", "truth": norm(lb),
+                       "ops": ops}
+                if lab_fix is not None:
+                    rec["truth_fix"] = norm(lab_fix[b])
+                out.write(json.dumps(rec, sort_keys=True) + "\n")
+                n += 1
+    os.replace(a.dump + ".tmp", a.dump)
+    print(f"{a.set}: {len(rows)} staves, {n} scored bars -> {a.dump}")
+
+
+def load_overrides(path):
+    """agent A's labelfix: apply_overrides.py next to the overrides file, its function on label
+    rows (filled in once labelfix/DONE exists)."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(path))
+    spec = importlib.util.spec_from_file_location("apply_overrides",
+                                                  os.path.join(here, "apply_overrides.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    fn = getattr(mod, "apply_overrides")
+    return lambda rows: fn(rows, path)
+
+
+# ---------------------------------------------------------------------------------------------
+# reader_job sets (BWV 248 held-out)
+
+def ev_read(s):
+    out = set()
+    for tok in (s or "").split():
+        if tok == "R":
+            continue
+        on, rest = tok.split(":")
+        p, du = rest.split("/")
+        out.add((Fraction(on), int(p), Fraction(du)))
+    return frozenset(out)
+
+
+def ev_truth(t):
+    from .baralign import fmt_to_events
+    if t is None:
+        return None
+    if t == "R":
+        return frozenset()
+    return frozenset((Fraction(o), p, Fraction(du)) for o, p, du, _t in fmt_to_events(t)
+                     if p is not None)
+
+
+def same(r, t):
+    """bwv_score.same: equal up to one whole-octave shift of the bar."""
+    if r == t:
+        return True
+    if t is None or len(r) != len(t) or not r:
+        return False
+    for k in (-24, -12, 12, 24):
+        if frozenset((o, p + k, du) for o, p, du in r) == t:
+            return True
+    return False
+
+
+def job_dump(a):
+    W = a.work
+    off = {(r["source"], r["movement"], r["part"], r["bar"]): r
+           for r in json.load(open(f"{W}/synth/e11c/model_v3/reader_rows_v3_bwvscan.json"))}
+    n = 0
+    with open(a.dump + ".tmp", "w", encoding="utf-8") as out:
+        for mvt in (1, 5, 12, 23):
+            mdir = W if mvt == 1 else f"{W}/mvt/{mvt}"
+            for src in ("bga", "sibley"):
+                for v in "SATB":
+                    f = os.path.join(a.dir, f"m{mvt}-{src}-{v}.reader.json")
+                    if not os.path.exists(f):
+                        continue
+                    vo = json.load(open(f))
+                    maps = json.load(open(f"{mdir}/merged/{v}.json"))["maps"].get(f"{src}-homr-{v}", [])
+                    back = {i: b + 1 for b, i in enumerate(maps) if i is not None}
+                    for key in sorted(vo["bars"]):
+                        val = vo["bars"][key]
+                        bar = back.get(int(key.rsplit("/b", 1)[1]) - 1)
+                        o = off.get((f"bwv248/{src}", mvt, v, bar)) if bar else None
+                        if o is None or o.get("truth") is None or o["homr_right"] is None:
+                            continue
+                        rec = {"set": a.set, "bar": f"m{mvt}-{src}-{v}/{key}", "truth": o["truth"],
+                               "homr_right": bool(o["homr_right"]), "ops": val["readers"],
+                               "checks": val.get("checks"), "src": src}
+                        out.write(json.dumps(rec, sort_keys=True) + "\n")
+                        n += 1
+    os.replace(a.dump + ".tmp", a.dump)
+    print(f"{a.set}: {n} bars with a truth -> {a.dump}")
+
+
+# ---------------------------------------------------------------------------------------------
+# scoring
+
+def right_of(rec, reading, labels="old"):
+    t = rec.get("truth_fix", rec["truth"]) if labels == "fix" else rec["truth"]
+    if "homr_right" in rec:                       # reader_job sets: pitch-level events
+        return reading is not None and same(ev_read(reading), ev_truth(t))
+    return reading is not None and reading == t
+
+
+def homr_right_of(rec, labels="old"):
+    if labels == "fix" and "homr_right_fix" in rec:
+        return rec["homr_right_fix"]
+    return rec.get("homr_right")
+
+
+def score_rule(recs, rule, labels="old"):
+    """counts of one rule over one set's records."""
+    rule = V.parse_rule(rule) if isinstance(rule, str) else rule
+    anchor = rule["all"][0][0]
+    c = collections.Counter()
+    homr_set = any("homr_right" in r for r in recs)
+    for rec in recs:
+        ops = dict(rec["ops"])
+        if homr_set:
+            ops["homr"] = {}
+        d = V.decide(rule, ops, rec.get("checks"))
+        c["bars"] += 1
+        hr = homr_right_of(rec, labels)
+        m9r = right_of(rec, (ops.get("m9") or {}).get("reading"), labels)
+        if anchor == "homr":
+            ok = bool(hr)
+        else:
+            ok = right_of(rec, (ops.get(anchor) or {}).get("reading"), labels)
+        c["anchor_right"] += ok
+        c["m9_right"] += m9r
+        if d["accepted"]:
+            c["agreed"] += 1
+            c["wrong_among_agreed"] += not ok
+        else:
+            c["marked"] += 1
+            c["right_marked"] += ok
+            if hr is not None:
+                c["homr_right_marked"] += bool(hr)
+        if hr is not None:
+            c["homr_right"] += bool(hr)
+    c["marked_pct"] = round(100 * c["marked"] / c["bars"], 2) if c["bars"] else None
+    c["wrong_pct"] = round(100 * c["wrong_among_agreed"] / c["agreed"], 3) if c["agreed"] else None
+    return dict(sorted(c.items()))
+
+
+def load_dumps(paths):
+    by = collections.defaultdict(list)
+    for p in paths.split(","):
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                by[r["set"]].append(r)
+    return dict(sorted(by.items()))
+
+
+def cmd_score(a):
+    sets = load_dumps(a.dump)
+    rules = a.rules.split()                      # specs hold commas: space-separated
+    if a.rules_file:
+        rules += [line.strip() for line in open(a.rules_file) if line.strip()
+                  and not line.startswith("#")]
+    res = {"labels": a.labels, "rules": {r: V.PRESETS.get(r, r) for r in rules}, "sets": {}}
+    for name, recs in sets.items():
+        res["sets"][name] = {r: score_rule(recs, r, a.labels) for r in rules}
+    with open(a.out + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=1, sort_keys=True)
+    os.replace(a.out + ".tmp", a.out)
+    print(f"labels: {a.labels}")
+    print("| set | rule | bars | agreed | wrong among agreed | marked | right marked | homr-right marked |")
+    print("|---|---|---|---|---|---|---|---|")
+    for name, per in res["sets"].items():
+        for r, c in per.items():
+            print(f"| {name} | {r} | {c['bars']} | {c.get('agreed', 0)} | {c.get('wrong_among_agreed', 0)}"
+                  f" ({c['wrong_pct']} %) | {c['marked_pct']} % | {c.get('right_marked', 0)} | "
+                  f"{c.get('homr_right_marked', '-') if 'homr_right' in c else '-'} |")
+
+
+def cmd_sweep(a):
+    sets = load_dumps(a.dump)
+    grid = [float(x) for x in a.grid.split(",")]
+    res = []
+    for h in grid:
+        for g in grid:
+            rule = a.template.format(h=h, g=g)
+            row = {"rule": rule, "h": h, "g": g}
+            for name, recs in sets.items():
+                c = score_rule(recs, rule, a.labels)
+                row[name] = [c.get("agreed", 0), c.get("wrong_among_agreed", 0)]
+            res.append(row)
+            if "{g}" not in a.template:
+                break
+        if "{h}" not in a.template:
+            break
+    with open(a.out + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=1, sort_keys=True)
+    os.replace(a.out + ".tmp", a.out)
+    for row in res:
+        print(row["rule"], " ".join(f"{k}={v[0]}/{v[1]}" for k, v in row.items()
+                                    if isinstance(v, list)))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("staves")
+    s.add_argument("--set", required=True)
+    s.add_argument("--labels", required=True)
+    s.add_argument("--pages-mod", default=None)
+    for r in ("m9", "v4", "head", "graph"):
+        s.add_argument(f"--{r}", default=None, required=(r == "m9"))
+    s.add_argument("--overrides", default=None)
+    s.add_argument("--dump", required=True)
+    j = sub.add_parser("job")
+    j.add_argument("--set", default="bwv")
+    j.add_argument("--dir", required=True)
+    j.add_argument("--work", default="/home/tester/git/music/work")
+    j.add_argument("--dump", required=True)
+    c = sub.add_parser("score")
+    c.add_argument("--dump", required=True)
+    c.add_argument("--rules", required=True)
+    c.add_argument("--rules-file", default=None)
+    c.add_argument("--labels", choices=("old", "fix"), default="old")
+    c.add_argument("--out", required=True)
+    w = sub.add_parser("sweep")
+    w.add_argument("--dump", required=True)
+    w.add_argument("--template", required=True)
+    w.add_argument("--grid", default="0,0.5,0.8,0.9,0.95,0.98,0.99")
+    w.add_argument("--labels", choices=("old", "fix"), default="old")
+    w.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    {"staves": staves_dump, "job": job_dump, "score": cmd_score, "sweep": cmd_sweep}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
