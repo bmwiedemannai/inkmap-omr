@@ -134,8 +134,27 @@ class HeadReader(nn.Module):
         return out
 
 
+class _Unpickler(__import__("pickle").Unpickler):
+    """checkpoints of runs started as `python -m inkmap_omr.headread_model` hold their args with
+    the command function pickled as __main__.cmd_train: found here from any __main__."""
+
+    def find_class(self, mod, name):
+        if mod == "__main__":
+            return globals().get(name, None)
+        return super().find_class(mod, name)
+
+
+class _PickleModule:
+    Unpickler = _Unpickler
+    __name__ = "headread_pickle"
+
+    @staticmethod
+    def load(f, **kw):
+        return _Unpickler(f, **kw).load()
+
+
 def load(path, device="cpu"):
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck = torch.load(path, map_location="cpu", weights_only=False, pickle_module=_PickleModule)
     m = HeadReader(**ck["cfg"])
     m.load_state_dict(ck["model"])
     return m.to(device).eval(), ck
@@ -378,7 +397,7 @@ def cmd_train(a):
                        rp + ".tmp")
             os.replace(rp + ".tmp", rp)
             ck = {"model": model.state_dict(), "cfg": model.cfg, "step": step + 1,
-                  "args": vars(a)}
+                  "args": {k: v for k, v in vars(a).items() if k != "fn"}}
             torch.save(ck, os.path.join(a.out, "model.pt"))
     pool.close()
     say("share of picks per set: " + json.dumps({k: round(v / sum(share.values()), 4)
