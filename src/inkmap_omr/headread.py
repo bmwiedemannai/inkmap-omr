@@ -817,6 +817,23 @@ def cmd_stats(a):
 
 # ---------------------------------------------------------------- assembly
 
+def bar_decisions(objs, pr, bars="auto"):
+    """[(x, is a bar boundary, confidence)] per barline candidate: the model's decision (kind
+    "bar" against "false") when it has the class and bars != "all", else every candidate."""
+    bar_model = pr["kind"].shape[1] > K_BAR and bars != "all"
+    out = []
+    for i, o in enumerate(objs):
+        if o["typ"] != TYP_BAR:
+            continue
+        if bar_model:
+            pb, pf = float(pr["kind"][i][K_BAR]), float(pr["kind"][i][0])
+            p = pb / max(pb + pf, 1e-12)
+            out.append((o["x"], p >= 0.5, max(p, 1 - p)))
+        else:
+            out.append((o["x"], True, 1.0))
+    return out
+
+
 def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=True, ties="auto",
              bars="auto"):
     """per-candidate probabilities (dict of numpy arrays [N, classes] + pair [N, N]; round 2 also
@@ -833,19 +850,8 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
     flag: round 1's rule (a tie whose next event is a rest or a note without the tied position
     is dropped, the staff's last note keeps its tie).  rest_rule: a bar of one whole rest is the
     full-bar rest r d1.  Bars: len(accepted cuts) + 1."""
-    nk = pr["kind"].shape[1]
     tie_pair = "tiep" in pr and ties != "flag"
-    bar_model = nk > K_BAR and bars != "all"
-    bdec = []                                   # (x, accepted, confidence) per barline candidate
-    for i, o in enumerate(objs):
-        if o["typ"] != TYP_BAR:
-            continue
-        if bar_model:
-            pb, pf = float(pr["kind"][i][K_BAR]), float(pr["kind"][i][0])
-            p = pb / max(pb + pf, 1e-12)
-            bdec.append((o["x"], p >= 0.5, max(p, 1 - p)))
-        else:
-            bdec.append((o["x"], True, 1.0))
+    bdec = bar_decisions(objs, pr, bars)
     ucuts = [x for x, ok, _c in bdec if ok]
     nb = len(ucuts) + 1
     out = [{"ev": [], "conf": 1.0, "why": []} for _ in range(nb)]

@@ -151,8 +151,18 @@ def main():
     ap.add_argument("--fit-calib", default=None, help="write the Platt fit of this run to FILE")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dump", default=None)
+    ap.add_argument("--overrides", default=None,
+                    help="labelfix overrides.jsonl (round 2, part A): corrected labels; the "
+                    "apply_overrides.py next to it is used")
     a = ap.parse_args()
     rows = ME.load_rows(a.labels)
+    ov = None
+    if a.overrides:
+        import os
+        sys.path.insert(0, os.path.dirname(os.path.abspath(a.overrides)))
+        from apply_overrides import Overrides
+        ov = Overrides(a.overrides)
+        ov.apply_rows(rows)
     if a.pages_mod:
         m_, v_ = (int(x) for x in a.pages_mod.split(":"))
         rows = [r for r in rows if page_index(r["id"]) is not None and page_index(r["id"]) % m_ == v_]
@@ -273,6 +283,8 @@ def main():
         dump.close()
     pct = lambda x, y: round(100 * x / y, 2) if y else None
     out = {"counts": dict(sorted(st.items())), "conf_min": a.conf_min}
+    if ov is not None:
+        out["overrides"] = {"file": a.overrides, "applied": dict(sorted(ov.applied.items()))}
     s = st
     out["standalone"] = {
         "m9": {"staves_compared": s["staves_m9_compared"], "bars": s["m9_bars"],
