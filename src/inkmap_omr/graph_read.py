@@ -13,8 +13,9 @@ head node, with a confidence per note and per bar and a reason where a bar is le
               a stem: open ("stemless")
   dots        each dot node goes to the head (or rest) it links to most strongly (> 0.5)
   accidental  each accidental node to the head it links to most strongly; its kind = its class
-  tie         head_tie > 0.5 and the arc's right end lands on a head of the same position (or
-              runs out of the strip); else it is a slur
+  tie         head_tie > 0.5 and the arc's right end lands on a head of the same position, or no
+              head is near its end and the staff's next head has the same position (an arc drawn
+              short or split at a barline), or the head is the staff's last; else it is a slur
   triplet     the event's heads' mean head_t3 > 0.5; fermata: script_ferm > 0.5, nearest event
   rests       rest_val argmax (0 = not a rest: dropped), dots as above
   bars        graph_nodes.bars; events in x order
@@ -293,8 +294,13 @@ def decode(nds, segs, cands, P, bar_q=None):
             c = by[arc]
             tgt = [g for g in all_heads if g["cx"] > h["cx"] + G.PX_SP and abs(g["cx"] - c["rx"]) <= 2.5 * G.PX_SP
                    and abs(g["cy"] - c["ry"]) <= 2 * G.PX_SP]
-            last = not any(g["cx"] > h["cx"] + G.PX_SP for g in all_heads)
-            if any(g["pos"] == h["pos"] for g in tgt) or (last and not tgt):
+            later = [g for g in all_heads if g["cx"] > h["cx"] + G.PX_SP]
+            last = not later
+            # the next head of the staff (an arc drawn short of it, or split at a barline, still
+            # ties when the next note has the same position)
+            nxt = min(later, key=lambda g: (g["cx"], g["cy"])) if later else None
+            nxt_same = nxt is not None and nxt["pos"] == h["pos"] and abs(nxt["cy"] - h["cy"]) <= 0.6 * G.PX_SP
+            if any(g["pos"] == h["pos"] for g in tgt) or (last and not tgt) or (not tgt and nxt_same):
                 e["tie"] = True
                 e["conf"] *= p
             else:
