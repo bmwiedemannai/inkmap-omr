@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Learned notation graph, part 5: scoring, standalone and as an extra signal next to M9.
+
+Per labelled staff (reader_markeval rows; a bar is scored where it is trained, as markeval)
+the graph reading (graph_read eval staves file) and M9's (reader_markeval --staves file, the
+same rows) are split into bars.  A staff whose reading has another bar count than the label
+is not compared (no answer for any of its bars); a graph bar marked open has no answer either.
+Equality is markeval's, marks-agnostic: notes_right = the events (rest / heads / value / dots /
+triplet), all_right = the bar's tokens without marks (ties, fermatas, voices, flags count).
+
+Figures (JSON + a markdown table on stdout):
+  standalone      bars, answered (share), open by reason, notes right / all right among the
+                  answered, all right over all bars
+  m9              M9 on the same bars: compared, notes / all right
+  signal          bars where graph and M9 both answer: agreed, wrong among agreed; of M9's
+                  wrong bars: graph disagrees (caught), open / no answer, agrees (missed); of
+                  M9's right bars: graph disagrees (false alarm), open / no answer
+  calibration     ECE (10 equal-width bins) of the graph's per-bar confidence against all right,
+                  over the answered bars and over every bar of a compared staff
+Usage:
+  graph_eval.py --labels DIR[,DIR] --graph G.jsonl --m9 M.jsonl --out OUT.json
+                [--split all|hparts-test] [--name NAME] [--sample N --sample-out S.jsonl]
+"""
+import argparse
+import json
+import sys
+import zlib
+from collections import Counter
+
+import numpy as np
+
+from . import reader_tokens as T
+from .reader_markeval import label_bars, load_rows, norm_bar, split_bars, strip_marks, ev_notes
+
+
+def bar_eq(a, b):
+    return norm_bar(strip_marks(a)) == norm_bar(strip_marks(b))
+
+
+def notes_eq(a, b):
+    ea = (T.parse(a)[3] or [[]])[0]
+    eb = (T.parse(b)[3] or [[]])[0]
+    return [ev_notes(e) for e in ea] == [ev_notes(e) for e in eb]
+
+
+def load_staves(path):
+    d = {}
+    for f in path.split(","):
+        for line in open(f):
+            x = json.loads(line)
+            d[(x.get("src"), x["id"], x["j"])] = x
+    return d
+
+
+def ece(conf, ok, bins=10):
+    conf, ok = np.asarray(conf, float), np.asarray(ok, float)
+    if not len(conf):
+        return None, []
+    e, tab = 0.0, []
+    for k in range(bins):
+        lo, hi = k / bins, (k + 1) / bins
+        m = (conf >= lo) & ((conf < hi) if k < bins - 1 else (conf <= hi))
+        if m.any():
+            e += m.sum() / len(conf) * abs(conf[m].mean() - ok[m].mean())
+            tab.append([round(lo, 1), int(m.sum()), round(float(conf[m].mean()), 4), round(float(ok[m].mean()), 4)])
+    return round(float(e), 4), tab
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--labels", required=True)
+    ap.add_argument("--graph", required=True)
+    ap.add_argument("--m9", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--split", choices=("all", "hparts-test"), default="all")
+    ap.add_argument("--name", default="")
+    ap.add_argument("--sample", type=int, default=0, help="seeded sample of N graph-wrong answered bars")
+    ap.add_argument("--sample-out", default=None)
+    a = ap.parse_args()
+    from .graph_labels import hparts_test
+    rows = [r for r in load_rows(a.labels) if a.split == "all" or hparts_test(r)]
+    gs, ms = load_staves(a.graph), load_staves(a.m9)
+    c = Counter()
+    conf_ans, ok_ans, conf_all, ok_all = [], [], [], []
+    wrong_bars = []
+    for r in rows:
+        k = (r.get("src"), r["id"], r["j"])
+        lab, truth = label_bars(r)
+        g, m = gs.get(k), ms.get(k)
+        c["staves"] += 1
+        g_cmp = g is not None and g["n_rd"] == len(lab)
+        m_cmp = m is not None and m["n_rd"] == len(lab)
+        c["staves_graph_compared"] += g_cmp
+        c["staves_m9_compared"] += m_cmp
+        gb = split_bars(g["rd"]) if g_cmp else None
+        mb = split_bars(m["rd"]) if m_cmp else None
+        for b, (lb, tr) in enumerate(zip(lab, truth)):
+            if tr is None:
+                continue
+            c["bars"] += 1
+            g_ans = g_cmp and g["bars"][b]["open"] is None
+            if g_cmp:
+                c["bars_graph_compared"] += 1
+                if not g_ans:
+                    c[f"open_{g['bars'][b]['open']}"] += 1
+            else:
+                c["open_staff_bar_count"] += 1
+            g_ok = g_cmp and bar_eq(lb, gb[b])
+            g_nok = g_cmp and notes_eq(lb, gb[b])
+            if g_cmp:
+                conf_all.append(g["bars"][b]["conf"])
+                ok_all.append(g_ok)
+            if g_ans:
+                c["graph_answered"] += 1
+                c["graph_all_right"] += g_ok
+                c["graph_notes_right"] += g_nok
+                conf_ans.append(g["bars"][b]["conf"])
+                ok_ans.append(g_ok)
+                if not g_ok:
+                    wrong_bars.append({"src": k[0], "id": k[1], "j": k[2], "bar": b, "lab": lb, "graph": gb[b],
+                                       "m9": mb[b] if m_cmp else None, "conf": g["bars"][b]["conf"],
+                                       "mvt": r.get("mvt"), "voice": r.get("voice")})
+            if m_cmp:
+                m_ok = bar_eq(lb, mb[b])
+                c["m9_compared"] += 1
+                c["m9_all_right"] += m_ok
+                c["m9_notes_right"] += notes_eq(lb, mb[b])
+                if g_ans:
+                    c["both_answer"] += 1
+                    agree = bar_eq(gb[b], mb[b])
+                    c["agreed"] += agree
+                    c["agreed_wrong"] += agree and not m_ok
+                    c["agreed_m9_right_graph_wrong"] += agree and m_ok and not g_ok
+                if not m_ok:
+                    c["m9_wrong"] += 1
+                    if g_ans:
+                        if bar_eq(gb[b], mb[b]):
+                            c["m9_wrong_graph_agrees"] += 1
+                        else:
+                            c["m9_wrong_caught"] += 1
+                            c["m9_wrong_caught_graph_right"] += g_ok
+                    else:
+                        c["m9_wrong_graph_no_answer"] += 1
+                else:
+                    c["m9_right"] += 1
+                    if g_ans:
+                        if bar_eq(gb[b], mb[b]):
+                            c["m9_right_graph_agrees"] += 1
+                        else:
+                            c["m9_right_false_alarm"] += 1
+                    else:
+                        c["m9_right_graph_no_answer"] += 1
+            else:
+                c["m9_no_answer"] += 1
+    e_ans, tab_ans = ece(conf_ans, ok_ans)
+    e_all, tab_all = ece(conf_all, ok_all)
+
+    def pct(x, y):
+        return round(100 * x / y, 2) if y else None
+    res = {"name": a.name, "counts": dict(sorted(c.items())),
+           "standalone": {"bars": c["bars"], "answered": c["graph_answered"],
+                          "answered_pct": pct(c["graph_answered"], c["bars"]),
+                          "notes_right_pct_of_answered": pct(c["graph_notes_right"], c["graph_answered"]),
+                          "all_right_pct_of_answered": pct(c["graph_all_right"], c["graph_answered"]),
+                          "all_right_pct_of_all": pct(c["graph_all_right"], c["bars"]),
+                          "open": {k[5:]: v for k, v in c.items() if k.startswith("open_")}},
+           "m9": {"compared": c["m9_compared"], "notes_right_pct": pct(c["m9_notes_right"], c["m9_compared"]),
+                  "all_right_pct": pct(c["m9_all_right"], c["m9_compared"])},
+           "signal": {"both_answer": c["both_answer"], "agreed": c["agreed"], "agreed_wrong": c["agreed_wrong"],
+                      "agreed_wrong_pct": pct(c["agreed_wrong"], c["agreed"]),
+                      "m9_wrong": c["m9_wrong"], "caught": c["m9_wrong_caught"],
+                      "caught_graph_right": c["m9_wrong_caught_graph_right"],
+                      "m9_wrong_no_answer": c["m9_wrong_graph_no_answer"],
+                      "m9_wrong_agreed": c["m9_wrong_graph_agrees"],
+                      "m9_right": c["m9_right"], "false_alarms": c["m9_right_false_alarm"],
+                      "m9_right_no_answer": c["m9_right_graph_no_answer"]},
+           "calibration": {"ece_answered": e_ans, "ece_compared": e_all, "bins_answered": tab_ans,
+                           "bins_compared": tab_all}}
+    if a.sample and a.sample_out:
+        wrong_bars.sort(key=lambda w: zlib.crc32(f"{w['src']}/{w['id']}/{w['j']}/{w['bar']}".encode()))
+        with open(a.sample_out, "w") as f:
+            for w in wrong_bars[:a.sample]:
+                f.write(json.dumps(w) + "\n")
+    json.dump(res, open(a.out, "w"), indent=1, sort_keys=True)
+    s, m, g = res["standalone"], res["m9"], res["signal"]
+    print(f"| {a.name} | {s['bars']} | {s['answered']} ({s['answered_pct']} %) | {s['notes_right_pct_of_answered']} % "
+          f"| {s['all_right_pct_of_answered']} % | {m['compared']} | {m['all_right_pct']} % | {g['agreed']} | "
+          f"{g['agreed_wrong']} ({g['agreed_wrong_pct']} %) | {g['caught']}+{g['m9_wrong_no_answer']} open / {g['m9_wrong']} | "
+          f"{g['false_alarms']}+{g['m9_right_no_answer']} open / {g['m9_right']} | {e_ans} |")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

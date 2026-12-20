@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""Learned notation graph, part 2: graph LABELS from bar token labels, and the training set.
+
+Real label sets give bar token sequences per staff strip (reader_real / reader_orchlabels /
+reader_n9 rows), synthetic sets the exact tokens of every staff (reader_data gen/maps:
+labels-*.jsonl + strips p<page>-<v>.npz, only pages whose staves were all found).  Neither
+carries primitive positions.  A bar gets graph labels only where its tokens can be matched to
+the detected primitives without ambiguity:
+
+  bar count   the staff's barline cut (graph_nodes.bars) gives the label's number of bars
+  heads       the label's heads (grace heads included, each event's heads bottom up) equal the
+              detected heads ordered by x column (heads within 0.6 spaces), then position,
+              position for position; one detected head too many is allowed when removing
+              exactly one head makes them equal (that head: "not a head")
+  rests       as many rest nodes as rests (one extra allowed as above: "not a rest")
+  order       the events ordered by x are the label's events in order
+  no v1/v2, no "?" flags, no small (cue) notes in the bar
+
+Then every relation of the bar is labelled from the truth by geometry: the stem nearest the
+head's side is its stem when its value has one (else every candidate stem is negative), the
+beam (or else flag) the stem's far end touches carries the stem's number of beams, the nearest
+accidental of the printed kind, the nearest dot right of the head, the arc starting at the
+head when the event is tied (single heads; tied chords leave their arcs unlabelled), heads of
+one event are one chord, the largest script over a fermata event is a fermata.  A pair whose
+truth cannot be told this way (two stems equally near, a stem touching two beams, no candidate
+of the printed kind) is left out; it is counted, as is every bar left out and why.
+
+Usage:
+  graph_labels.py build --real DIR[:SRC[:split]] ... --syn DIR ... --out DIR [--shard K/N]
+       [--keep-neg F] [--max-staves N]
+  graph_labels.py stat --out DIR
+Splits: "train" (default; NBA/BWV rows of held-out movements 1/5/12/23 and the tune-sharing
+9/17/64 are refused), "hparts-train" (Haydn parts: rows whose page number % 4 != 1).
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+import zlib
+from collections import Counter
+
+import numpy as np
+
+from . import reader_tokens as T
+from . import graph_nodes as G
+
+HELDOUT = {1, 5, 12, 23}
+TUNE_SHARED = {9, 17, 64}
+COL = 0.6 * G.PX_SP
+ACC_SUB = {1: "#", -1: "b", 0: "n", 2: "x"}
+BEAMS = {8: 1, 16: 2, 32: 3, 64: 4}
+
+
+def split_bar_tokens(toks):
+    bars, cur = [], []
+    for t in toks:
+        if t in ("<bos>", "<pad>") or t.startswith(("ctx:", "clef:", "key:", "time:")):
+            continue
+        if t == "<eos>":
+            break
+        cur.append(t)
+        if t == "|":
+            bars.append(cur)
+            cur = []
+    return bars
+
+
+def head_columns(heads):
+    """detected heads -> ordered as the tokens order them: x columns (centres within COL
+    of the column's last head), left to right, bottom up inside a column."""
+    hs = sorted(heads, key=lambda d: (d["cx"], -d["cy"]))
+    cols = []
+    for h in hs:
+        if cols and h["cx"] - cols[-1][-1]["cx"] <= COL:
+            cols[-1].append(h)
+        else:
+            cols.append([h])
+    out = []
+    for c in cols:
+        out += sorted(c, key=lambda d: (d["pos"], d["cx"]))
+    return out
+
+
+def label_heads(events):
+    """[(event index, head index or -1 for a grace, pos, acc, is grace)] in token order."""
+    out = []
+    for ei, e in enumerate(events):
+        for g in e.get("graces") or []:
+            out.append((ei, -1, g["pos"], g.get("acc"), True))
+        if e["kind"] == "note":
+            for hi, (pos, acc) in enumerate(e["heads"]):
+                out.append((ei, hi, pos, acc, False))
+    return out
+
+
+def _match_seq(lab_pos, det, key="pos"):
+    """det nodes whose `key` sequence equals lab_pos -> (det list, spurious node or None) or
+    None; one extra detected node allowed when exactly one removal fits."""
+    dp = [d[key] for d in det]
+    if dp == lab_pos:
+        return det, None
+    if len(det) == len(lab_pos) + 1:
+        fits = [k for k in range(len(det)) if dp[:k] + dp[k + 1:] == lab_pos]
+        if len(fits) == 1:
+            k = fits[0]
+            return det[:k] + det[k + 1:], det[k]
+    return None
+
+
+def match_bar(events, nds_bar):
+    """-> (assign dict node index -> info, spurious node indices, reason or None)."""
+    lh = label_heads(events)
+    heads = [d for d in nds_bar if d["kind"] == "head" and G._in_staff(d)]
+    det = head_columns(heads)
+    m = _match_seq([x[2] for x in lh], det)
+    if m is None:
+        return None, None, "heads"
+    det_h, sp_h = m
+    rests_l = [ei for ei, e in enumerate(events) if e["kind"] == "rest"]
+    rests_d = sorted([d for d in nds_bar if d["kind"] == "rest" and G._in_staff(d)],
+                     key=lambda d: d["cx"])
+    for d in rests_d:
+        d["_one"] = 0
+    mr = _match_seq([0] * len(rests_l), rests_d, key="_one")
+    if mr is None:
+        return None, None, "rests"
+    det_r, sp_r = mr
+    assign = {}
+    ev_x = {}
+    for (ei, hi, pos, acc, grace), d in zip(lh, det_h):
+        assign[d["i"]] = {"ev": ei, "head": hi, "grace": grace, "acc": acc}
+        if not grace:
+            ev_x.setdefault(ei, []).append(d["cx"])
+    for ei, d in zip(rests_l, det_r):
+        assign[d["i"]] = {"ev": ei, "rest": True}
+        ev_x[ei] = [d["cx"]]
+    xs = [np.mean(ev_x[ei]) for ei in range(len(events)) if ei in ev_x]
+    if len(xs) != len(events) or any(b < a - 0.5 * G.PX_SP for a, b in zip(xs, xs[1:])):
+        return None, None, "order"
+    spur = [d["i"] for d in (sp_h, sp_r) if d is not None]
+    return assign, spur, None
+
+
+def _near_side(h, s):
+    return min(abs(s["cx"] - h["x0"]), abs(s["cx"] - h["x1"]))
+
+
+def _touch(a, b, tol=1):
+    dx, dy = G._box_gap(a, b)
+    return dx <= tol and dy <= tol
+
+
+def bar_samples(events, nds, lo, hi, cands, st):
+    """labelled samples [(rel, a, b, target)] of one matched bar, or None (bar left out; the
+    reason is counted in st)."""
+    bar_nodes = [d for d in nds if lo <= d["cx"] <= hi]
+    assign, spur, why = match_bar(events, bar_nodes)
+    if assign is None:
+        st[f"bars_left_{why}"] += 1
+        return None
+    by_i = {d["i"]: d for d in nds}
+    in_bar = {d["i"] for d in bar_nodes}
+    out = []
+    ev_of = {i: a["ev"] for i, a in assign.items() if not a.get("rest")}
+    # candidate pairs of this bar, by relation and by first node
+    cb = {}
+    for rel, a, b in cands:
+        if a in in_bar:
+            cb.setdefault(rel, {}).setdefault(a, []).append(b)
+
+    def value_of(i):
+        a = assign[i]
+        e = events[a["ev"]]
+        if a.get("grace"):
+            g = [g for g in e["graces"]]
+            return g[0]["value"] if g else 8
+        return e["value"]
+
+    stem_of = {}
+    for i, a in assign.items():
+        if a.get("rest"):
+            continue
+        h = by_i[i]
+        cs = [by_i[s] for s in cb.get("head_stem", {}).get(i, [])]
+        v = value_of(i)
+        if v in (0, 1):
+            out += [("head_stem", i, s["i"], 0) for s in cs]
+            continue
+        if not cs:
+            st["pairs_left_head_stem_none"] += 1
+            continue
+        cs = sorted(cs, key=lambda s: (_near_side(h, s), s["i"]))
+        if len(cs) > 1 and _near_side(h, cs[1]) - _near_side(h, cs[0]) < 1.5:
+            st["pairs_left_head_stem_tie"] += 1
+            continue
+        stem_of[i] = cs[0]["i"]
+        out += [("head_stem", i, s["i"], int(s is cs[0])) for s in cs]
+    # beams / flags per stem
+    stem_val = {}
+    for i, s in stem_of.items():
+        stem_val.setdefault(s, set()).add(value_of(i))
+    for s, vals in stem_val.items():
+        if len(vals) != 1:
+            st["pairs_left_stem_values"] += 1
+            continue
+        n = BEAMS.get(next(iter(vals)), 0)
+        sb = [by_i[b] for b in cb.get("stem_beam", {}).get(s, [])]
+        sf = [by_i[b] for b in cb.get("stem_flag", {}).get(s, [])]
+        if n == 0:
+            out += [("stem_beam", s, b["i"], 0) for b in sb]
+            out += [("stem_flag", s, f["i"], 0) for f in sf]
+            continue
+        tb = [b for b in sb if _touch(by_i[s], b)]
+        tf = [f for f in sf if _touch(by_i[s], f)]
+        nl = {b["i"]: G.beam_lines(by_i[s], b) for b in tb}
+        if len(tb) == 1:
+            out += [("stem_beam", s, b["i"], n if b is tb[0] else 0) for b in sb]
+            out += [("stem_flag", s, f["i"], 0) for f in sf if f not in tf]
+        elif len(tb) > 1 and (len(tb) == n or sum(nl.values()) == n):
+            per = {b["i"]: 1 for b in tb} if len(tb) == n else nl
+            out += [("stem_beam", s, b["i"], per.get(b["i"], 0)) for b in sb]
+            out += [("stem_flag", s, f["i"], 0) for f in sf if f not in tf]
+        elif not tb and len(tf) == 1:
+            out += [("stem_flag", s, f["i"], n if f is tf[0] else 0) for f in sf]
+            out += [("stem_beam", s, b["i"], 0) for b in sb]
+        else:
+            st["pairs_left_stem_beam"] += 1
+    # spurious stems inside the bar that no matched head took: no beams / flags of a note
+    taken = set(stem_of.values())
+    for s in [d for d in bar_nodes if d["kind"] == "stem" and d["i"] not in taken]:
+        near_head = any(s["i"] in cb.get("head_stem", {}).get(i, []) for i in assign)
+        if not near_head:
+            out += [("stem_beam", s["i"], b, 0) for b in cb.get("stem_beam", {}).get(s["i"], [])]
+            out += [("stem_flag", s["i"], b, 0) for b in cb.get("stem_flag", {}).get(s["i"], [])]
+    # accidentals, dots, ties
+    for i, a in assign.items():
+        if a.get("rest"):
+            continue
+        h = by_i[i]
+        e = events[a["ev"]]
+        ca = [by_i[x] for x in cb.get("head_acc", {}).get(i, [])]
+        if a["acc"] is None:
+            out += [("head_acc", i, x["i"], 0) for x in ca]
+        else:
+            want = ACC_SUB.get(a["acc"])
+            ok = sorted([x for x in ca if x["sub"] == want],
+                        key=lambda x: (abs(x["cy"] - h["cy"]) + 0.5 * max(0, h["x0"] - x["x1"]), x["i"]))
+            if not ok:
+                st["pairs_left_head_acc_none"] += 1
+            else:
+                out += [("head_acc", i, x["i"], int(x is ok[0])) for x in ca]
+        cd = [by_i[x] for x in cb.get("head_dot", {}).get(i, [])]
+        dots = 0 if a.get("grace") else e.get("dots", 0)
+        if not dots:
+            out += [("head_dot", i, x["i"], 0) for x in cd]
+        else:
+            ok = sorted([x for x in cd if abs(x["cy"] - h["cy"]) <= 0.8 * G.PX_SP],
+                        key=lambda x: (x["cx"], x["i"]))
+            if not ok:
+                st["pairs_left_head_dot_none"] += 1
+            else:
+                pos_ = set(x["i"] for x in ok[:dots])
+                out += [("head_dot", i, x["i"], int(x["i"] in pos_)) for x in cd]
+        ct = [by_i[x] for x in cb.get("head_tie", {}).get(i, [])]
+        tied = e.get("tie") and not a.get("grace")
+        if not tied:
+            out += [("head_tie", i, x["i"], 0) for x in ct]
+        elif len(e["heads"]) > 1:
+            st["pairs_left_head_tie_chord"] += 1
+        else:
+            ok = sorted([x for x in ct if abs(x["ly"] - h["cy"]) <= 1.3 * G.PX_SP
+                         and x["lx"] - h["x1"] <= 1.5 * G.PX_SP],
+                        key=lambda x: (abs(x["lx"] - h["x1"]) + abs(x["ly"] - h["cy"]), x["i"]))
+            if not ok:
+                st["pairs_left_head_tie_none"] += 1
+            else:
+                out += [("head_tie", i, x["i"], int(x is ok[0])) for x in ct]
+    # chords
+    for i in ev_of:
+        for j in cb.get("head_head", {}).get(i, []):
+            if j in ev_of:
+                out.append(("head_head", i, j, int(ev_of[i] == ev_of[j]
+                                                     and not assign[i]["grace"]
+                                                     and not assign[j]["grace"])))
+    # rests
+    for i, a in assign.items():
+        if not a.get("rest"):
+            continue
+        e = events[a["ev"]]
+        out.append(("rest_val", i, -1, G.REST_VALUES.index(e["value"])))
+        r = by_i[i]
+        cd = [by_i[x] for x in cb.get("rest_dot", {}).get(i, [])]
+        if not e.get("dots"):
+            out += [("rest_dot", i, x["i"], 0) for x in cd]
+        else:
+            ok = sorted(cd, key=lambda x: (abs(x["cy"] - r["cy"]) + abs(x["x0"] - r["x1"]), x["i"]))
+            if ok:
+                out += [("rest_dot", i, x["i"], int(x is ok[0])) for x in cd]
+            else:
+                st["pairs_left_rest_dot_none"] += 1
+    for i in spur:
+        d = by_i[i]
+        out.append(("rest_val", i, -1, 0) if d["kind"] == "rest" else ("head_kind", i, -1, 2))
+    # node attributes of heads
+    for i, a in assign.items():
+        if a.get("rest"):
+            continue
+        e = events[a["ev"]]
+        out.append(("head_kind", i, -1, 1 if a["grace"] else 0))
+        out.append(("head_t3", i, -1, int(bool(e.get("tup")) and not a["grace"])))
+    # fermatas
+    scripts = [d for d in bar_nodes if d["kind"] == "script"]
+    ferm = [ei for ei, e in enumerate(events) if e.get("ferm")]
+    fpos = set()
+    for ei in ferm:
+        hx = [by_i[i] for i, a in assign.items() if a["ev"] == ei]
+        if not hx:
+            continue
+        x0 = min(d["x0"] for d in hx) - G.PX_SP
+        x1 = max(d["x1"] for d in hx) + G.PX_SP
+        c = sorted([s for s in scripts if s["x1"] >= x0 and s["x0"] <= x1],
+                   key=lambda s: (-s["area"], s["i"]))
+        if c:
+            fpos.add(c[0]["i"])
+        else:
+            st["pairs_left_fermata_none"] += 1
+    if ferm and len(fpos) != len(ferm):
+        out += [("script_ferm", s, -1, 1) for s in fpos]
+    else:
+        out += [("script_ferm", s["i"], -1, int(s["i"] in fpos)) for s in scripts]
+    return out
+
+
+COMMON = {("head_stem", 1), ("stem_beam", 1), ("stem_flag", 1)}
+
+
+def bar_cats(toks):
+    """categories of a label bar (for the matched-bar bias): run4 (4+ equal notes in a row),
+    b32 (32nds / 64ths), rest, chord, tie, dot, acc, t3, grace, voices_flags."""
+    ev = (T.parse(toks)[3] or [[]])[0]
+    from .ink_heads import run_length
+    c = []
+    if run_length(ev) >= 4:
+        c.append("run4")
+    if any(e["value"] in (32, 64) for e in ev):
+        c.append("b32")
+    for name, f in (("rest", lambda e: e["kind"] == "rest"),
+                    ("chord", lambda e: len(e.get("heads") or []) > 1),
+                    ("tie", lambda e: e.get("tie")), ("dot", lambda e: e.get("dots")),
+                    ("acc", lambda e: any(a is not None for _p, a in e.get("heads") or [])),
+                    ("t3", lambda e: e.get("tup")), ("grace", lambda e: e.get("graces"))):
+        if any(f(e) for e in ev):
+            c.append(name)
+    if bar_ok(toks):
+        c.append("voices_flags")
+    return c + ["all"]
+
+
+def bar_ok(toks):
+    """bars the graph labels can hold: no voices, flags or small notes."""
+    if any(t in ("v1", "v2", "sm") or t.startswith("?") for t in toks):
+        return "voices_flags"
+    return None
+
+
+def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.0, keep_common=1.0):
+    """one staff -> list of samples (img, geo, rel id, target)."""
+    nds = G.nodes(maps)
+    segs = G.bars(maps, nds)
+    st["staves"] += 1
+    st["bars_label"] += sum(use)
+    if len(segs) != len(bar_toks):
+        st["staves_left_bar_count"] += 1
+        st["bars_left_bar_count"] += sum(use)
+        return []
+    cands = G.candidates(nds)
+    stack = G.channel_stack(maps, grey)
+    by_i = {d["i"]: d for d in nds}
+    out = []
+    for b, ((lo, hi, _k), toks, u) in enumerate(zip(segs, bar_toks, use)):
+        if not u:
+            continue
+        cats = bar_cats(toks)
+        for c in cats:
+            st[f"cat_{c}_all"] += 1
+        why = bar_ok(toks)
+        if why:
+            st[f"bars_left_{why}"] += 1
+            continue
+        events = (T.parse(toks)[3] or [[]])[0]
+        if not events:
+            st["bars_left_empty"] += 1
+            continue
+        smp = bar_samples(events, nds, lo, hi, cands, st)
+        if smp is None:
+            continue
+        st["bars_matched"] += 1
+        for c in cats:
+            st[f"cat_{c}_matched"] += 1
+        for kind in ("rest", "note"):
+            if any(e["kind"] == kind for e in events):
+                st[f"bars_matched_with_{kind}"] += 1
+        for rel, a, bb, tgt in smp:
+            keep = keep_neg if G.REL[rel][1] is not None else keep_node
+            if (rel, tgt) in COMMON:
+                keep, tgt0 = keep_common, True
+            else:
+                tgt0 = tgt == 0
+            if tgt0 and keep < 1.0 and rel not in ("rest_val", "script_ferm"):
+                h = zlib.crc32(f"{key}/{b}/{rel}/{a}/{bb}".encode()) / 2 ** 32
+                if h >= keep:
+                    continue
+            img, g = G.crop(stack, rel, by_i[a], by_i[bb] if bb >= 0 else None, nds)
+            out.append((img, g, G.REL_ID[rel], tgt))
+            st[f"pairs_{rel}_{tgt}"] += 1
+    return out
+
+
+def real_rows(spec):
+    """DIR[:SRC[:split]] -> rows with '_dir', '_src' (label rows of a real set)."""
+    parts = spec.split(":")
+    d, src = parts[0], (parts[1] if len(parts) > 1 else os.path.basename(parts[0].rstrip("/")))
+    split = parts[2] if len(parts) > 2 else "train"
+    rows = []
+    for f in sorted(glob.glob(os.path.join(d, "labels-*of*.jsonl"))):
+        for line in open(f):
+            r = json.loads(line)
+            r["_dir"], r["_src"] = d, src
+            rows.append(r)
+    rows.sort(key=lambda r: (str(r.get("src")), r["id"], r["j"]))
+    out = []
+    for r in rows:
+        if split == "train":
+            if str(r.get("src", "")).startswith(("nba", "bga", "sibley", "bwv")) or \
+                    src.startswith(("nba", "bwv")):
+                if int(r.get("mvt") or 0) in HELDOUT | TUNE_SHARED:
+                    continue
+        elif split == "hparts-train":
+            if hparts_test(r):
+                continue
+        out.append(r)
+    return out
+
+
+def hparts_test(r):
+    """Haydn parts test split: the rows carry no Schoepfung number (only the bar index of the
+    part's whole line), so whole pages: page number (p-NNN) % 4 == 1."""
+    return int(r["id"].split("-")[-1]) % 4 == 1
+
+
+def real_staff(r, strips_dir=None):
+    from .reader_real import strip_file
+    d = strips_dir or r["_dir"]
+    z = np.load(strip_file(d, r["id"]))
+    s = r["sets"]["truth"]
+    lt = [T.VOCAB[t] for t in s["ids"]]
+    bars = [lt[lo:hi + 1] for lo, hi in s["spans"]]
+    fo = s.get("forced") or [True] * len(bars)
+    use = [bool(f and b.get("truth") is not None) for f, b in zip(fo, r["bars"])]
+    return z[f"m{r['j']}"], z[f"g{r['j']}"], bars, use
+
+
+def syn_staves(d):
+    """synthetic set -> [(strip file, j, bar tokens, key)] for pages whose staves were all found."""
+    found = {}
+    for f in sorted(glob.glob(os.path.join(d, "maps-*of*.jsonl"))):
+        for line in open(f):
+            m = json.loads(line)
+            found[(m["page"], m.get("v", 0))] = m["found"] == m["want"]
+    out = []
+    for f in sorted(glob.glob(os.path.join(d, "labels-*of*.jsonl"))):
+        for line in open(f):
+            p = json.loads(line)
+            for v in (0,):
+                if not found.get((p["page"], v)):
+                    continue
+                sf = os.path.join(d, "strips", f"p{p['page']}-{v}.npz")
+                if not os.path.exists(sf):
+                    continue
+                for j, s in enumerate(p["staves"]):
+                    out.append((sf, j, split_bar_tokens(s["tokens"]), f"{p['page']}-{v}-{j}"))
+    out.sort(key=lambda t: t[3])
+    return out
+
+
+def cmd_build(a):
+    import cv2
+    cv2.setNumThreads(1)
+    k, n = (int(x) for x in a.shard.split("/"))
+    os.makedirs(a.out, exist_ok=True)
+    jobs = []                       # (source name, kind, item)
+    for spec in a.real or []:
+        parts = spec.split(":")
+        strips = parts[3] if len(parts) > 3 else None
+        rows = real_rows(":".join(parts[:3]))
+        src = parts[1] if len(parts) > 1 else os.path.basename(parts[0].rstrip("/"))
+        if a.max_staves:
+            rows = rows[:a.max_staves]
+        jobs += [(src, "real", (r, strips)) for r in rows]
+    for d in a.syn or []:
+        items = syn_staves(d)
+        if a.max_staves:
+            items = items[:a.max_staves]
+        src = os.path.basename(d.rstrip("/"))
+        jobs += [(src, "syn", it) for it in items]
+    st_all = {}
+    imgs, geos, rels, tgts, srcs = [], [], [], [], []
+    src_names = sorted({j[0] for j in jobs})
+    for idx, (src, kind, item) in enumerate(jobs):
+        if idx % n != k:
+            continue
+        st = st_all.setdefault(src, Counter())
+        try:
+            if kind == "real":
+                r, strips = item
+                maps, grey, bars, use = real_staff(r, strips)
+                key = f"{src}/{r.get('src')}/{r['id']}/{r['j']}"
+            else:
+                sf, j, bars, key = item
+                z = np.load(sf)
+                if f"m{j}" not in z.files:
+                    st["staves_missing"] += 1
+                    continue
+                maps, grey = z[f"m{j}"], z[f"g{j}"]
+                use = [True] * len(bars)
+        except (OSError, KeyError) as e:
+            st["staves_error"] += 1
+            print(f"{src} {kind}: {e}", file=sys.stderr)
+            continue
+        smp = staff_samples(maps, grey, bars, use, st, key, keep_neg=a.keep_neg, keep_node=a.keep_node,
+                            keep_common=a.keep_common)
+        for img, g, rel, tgt in smp:
+            imgs.append(img)
+            geos.append(g)
+            rels.append(rel)
+            tgts.append(tgt)
+            srcs.append(src_names.index(src))
+    out = os.path.join(a.out, f"part-{k}of{n}")
+    np.savez(out + ".npz", img=np.array(imgs, np.uint8).reshape(-1, G.N_CH, G.CROP, G.CROP),
+             geo=np.array(geos, np.float32).reshape(-1, G.N_GEO),
+             rel=np.array(rels, np.uint8), tgt=np.array(tgts, np.uint8),
+             src=np.array(srcs, np.uint8))
+    json.dump({"sources": src_names, "stat": {s: dict(sorted(c.items())) for s, c in
+                                              sorted(st_all.items())}},
+              open(out + ".json", "w"), indent=1, sort_keys=True)
+    print(json.dumps({s: {kk: v for kk, v in c.items() if kk.startswith(("bars", "staves"))}
+                      for s, c in st_all.items()}, sort_keys=True))
+
+
+def cmd_stat(a):
+    tot = {}
+    for f in sorted(glob.glob(os.path.join(a.out, "part-*.json"))):
+        j = json.load(open(f))
+        for s, c in j["stat"].items():
+            tot.setdefault(s, Counter()).update(c)
+    print(json.dumps({s: dict(sorted(c.items())) for s, c in sorted(tot.items())}, indent=1))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("--real", nargs="*", help="DIR[:SRC[:split[:STRIPS]]]")
+    b.add_argument("--syn", nargs="*")
+    b.add_argument("--out", required=True)
+    b.add_argument("--shard", default="0/1")
+    b.add_argument("--keep-neg", type=float, default=1.0,
+                   help="share of negative pair samples kept (crc32 of the pair: deterministic)")
+    b.add_argument("--keep-node", type=float, default=1.0,
+                   help="share of class-0 head_kind / head_t3 node samples kept")
+    b.add_argument("--keep-common", type=float, default=1.0,
+                   help="share kept of the most frequent positives (head_stem 1, stem_beam 1, stem_flag 1)")
+    b.add_argument("--max-staves", type=int, default=0)
+    s = sub.add_parser("stat")
+    s.add_argument("--out", required=True)
+    a = ap.parse_args()
+    return {"build": cmd_build, "stat": cmd_stat}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

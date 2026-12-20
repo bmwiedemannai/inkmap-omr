@@ -158,6 +158,8 @@ MATCH = 4.0                # a found staff and a homr staff: centres this close 
 
 
 def sha256(path):
+    if path.startswith("graph:"):           # the learned notation graph (graph_read)
+        path = path[6:]
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
@@ -432,6 +434,8 @@ def main():
     # as a work manifest names them
     for name in ("model", "det") + (("confirm",) if a.confirm != "none" else ()):
         path = getattr(a, name)
+        if path.startswith("graph:"):
+            continue
         if not os.path.isabs(path) and not os.path.exists(path):
             setattr(a, name, D.paths.model(path))
     # read when torch's libgomp loads (torch is imported below, not before)
@@ -465,9 +469,17 @@ def main():
 
     def read_with(model_path, t0):
         """the reader_job output of one reader model (and the clock)."""
-        model, ck = load(model_path)
-        mode_in = ck.get("input", "maps")
-        prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
+        graph = None
+        if model_path.startswith("graph:"):
+            # the learned notation graph (graph_read, 20 Dec 2026): one note per head node, no
+            # decoder repairs; bars it leaves open carry "open" (the reason) in the output
+            from .graph_read import GraphReader
+            graph = GraphReader(model_path[6:])
+            model, ck, mode_in, prefix = None, {}, "maps", None
+        else:
+            model, ck = load(model_path)
+            mode_in = ck.get("input", "maps")
+            prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
         det = None
         det_sha = sha256(a.det)
         det_run, runtime = a.det, "onnx" if a.det.endswith(".onnx") else "torch"
@@ -575,17 +587,24 @@ def main():
                 maps, grey = D.strip(cls, gray, found[k], sp, K=K)
                 xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
                 t0 = tick("staves", t0)
-                if n_dec != a.threads:
-                    torch.set_num_threads(n_dec)
-                r = read_strip(model, xin, "cpu", prefix=prefix)
-                t0 = tick("read", t0)
-                if lens:
-                    repair_fill(model, r, lens)
-                t0 = tick("repair", t0)
-                if n_dec != a.threads:
-                    torch.set_num_threads(a.threads)
-                if a.run_repair == "on":
-                    apply_run_repair(r, maps, bar_q=usual_q.get(part))
+                gbars = None
+                if graph is not None:
+                    res = graph.read(maps, grey, bar_q=usual_q.get(part))
+                    r = {"ids": res["ids"], "p": res["p"]}
+                    gbars = res["bars"]
+                    t0 = tick("read", t0)
+                else:
+                    if n_dec != a.threads:
+                        torch.set_num_threads(n_dec)
+                    r = read_strip(model, xin, "cpu", prefix=prefix)
+                    t0 = tick("read", t0)
+                    if lens:
+                        repair_fill(model, r, lens)
+                    t0 = tick("repair", t0)
+                    if n_dec != a.threads:
+                        torch.set_num_threads(a.threads)
+                    if a.run_repair == "on":
+                        apply_run_repair(r, maps, bar_q=usual_q.get(part))
                 own_clef, own_key, rb = staff_bars(r)
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
                 # and the ink report count them
@@ -596,7 +615,7 @@ def main():
                 if a.ink_report == "on" and model_path == a.model:
                     ink = ink_by_bar(r, maps, grey)
                 rbs = []
-                if a.shift_check and model_path == a.model:
+                if a.shift_check and model_path == a.model and graph is None:
                     # --shift-check: the same strip moved up and down; a bar whose
                     # notes change is near a decision edge (a head between a line
                     # and a space, a ledger line seen or not)
@@ -613,7 +632,7 @@ def main():
                 staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
-                               "heads": hc, "ink": ink, "place": place})
+                               "heads": hc, "ink": ink, "place": place, "gbars": gbars})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
                      "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
@@ -684,6 +703,11 @@ def main():
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
+                if st.get("gbars") is not None:
+                    gb = st["gbars"][st["place"][i]]
+                    result[mine[n]["id"]]["conf"] = gb["conf"]
+                    if gb["open"]:
+                        result[mine[n]["id"]]["open"] = gb["open"]
                 if st.get("ink") is not None:
                     result[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
@@ -693,7 +717,8 @@ def main():
                     result[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
                 pages[st["page"]]["bars_aligned"] += 1
-        out = {"version": 1, "model": os.path.basename(os.path.dirname(model_path)) + "/"
+        out = {"version": 1, "model": ("graph:" if graph is not None else "")
+               + os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
                "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
                "detector_runtime": runtime,
