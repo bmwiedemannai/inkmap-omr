@@ -93,7 +93,7 @@ class HeadReader(nn.Module):
         self.norm0 = nn.LayerNorm(d)
         lay = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=0.1, batch_first=True,
                                          norm_first=True)
-        self.enc = nn.TransformerEncoder(lay, layers)
+        self.enc = nn.TransformerEncoder(lay, max(1, layers)) if layers else None
         self.normf = nn.LayerNorm(d)
         self.out = nn.ModuleDict({k: nn.Linear(d, n) for k, n in HEAD_SIZES.items()})
         self.q = nn.Linear(d, 64)
@@ -123,7 +123,8 @@ class HeadReader(nn.Module):
         am = far | ~omask[:, None, :]
         am = am & ~torch.eye(N, dtype=torch.bool, device=x.device)[None]
         am = am.repeat_interleave(self.cfg["heads"], 0)
-        h = self.enc(h, mask=am)
+        if self.cfg["layers"]:
+            h = self.enc(h, mask=am)
         h = self.normf(h)
         out = {k: m(h) for k, m in self.out.items()}
         q, k = self.q(h), self.k(h)
@@ -324,7 +325,7 @@ def cmd_train(a):
     wsum = sum(s[2] for s in tr_sets)
     _W.update(a=a, sets=tr_sets)
     dev = torch.device(a.device)
-    model = HeadReader().to(dev)
+    model = HeadReader(layers=a.layers).to(dev)
     say(f"params {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M")
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01)
     start = 0
@@ -548,6 +549,8 @@ def main():
     b.add_argument("--workers", type=int, default=5)
     b.add_argument("--save-every", type=int, default=1000)
     b.add_argument("--log-every", type=int, default=100)
+    b.add_argument("--layers", type=int, default=4,
+                   help="transformer layers over the candidates (0: each candidate alone, the ablation)")
     b.add_argument("--amp", action="store_true",
                    help="bf16 autocast (the RX 9060: CNN fwd+bwd 0.2 s instead of 0.78 s per batch of 16)")
     b.set_defaults(fn=cmd_train)
