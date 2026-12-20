@@ -46,6 +46,28 @@ from . import reader_real as R
 
 
 DYN_CLASS = {"sf": "sf/fz", "fz": "sf/fz"}
+MARKS_AGNOSTIC = False
+
+
+def strip_marks(toks):
+    """bar tokens without the mark tokens (a:*, dyn:*, sm) and grace notes (g [acc] pP dD)."""
+    out, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "g":
+            i += 1
+            while i < len(toks) and (toks[i] in T.ACCS or (toks[i][0] == "p" and toks[i][1:].lstrip("-").isdigit())):
+                i += 1
+            if i < len(toks) and toks[i][0] == "d" and toks[i][1:].isdigit():
+                i += 1
+            continue
+        if t.startswith(("a:", "dyn:")) or t == "sm":
+            i += 1
+            continue
+        out.append(t)
+        i += 1
+    return out
+
 
 
 def dyn_class(d):
@@ -114,7 +136,11 @@ def compare(lab_bars, rd_bars, truth, st):
         re_ = (T.parse(rb)[3] or [[]])[0]
         notes_ok = [ev_notes(e) for e in le] == [ev_notes(e) for e in re_]
         st["bars_notes_right"] += notes_ok
-        st["bars_all_right"] += norm_bar(lb) == norm_bar(rb)
+        st["bars_all_right_tokens"] += norm_bar(lb) == norm_bar(rb)
+        if MARKS_AGNOSTIC:
+            st["bars_all_right"] += norm_bar(strip_marks(lb)) == norm_bar(strip_marks(rb))
+        else:
+            st["bars_all_right"] += norm_bar(lb) == norm_bar(rb)
         lf, rf = Counter(bar_flags(lb)), Counter(bar_flags(rb))
         for m in set(lf) | set(rf):            # flags count per bar
             tp = min(lf[m], rf[m])
@@ -150,6 +176,7 @@ def summary(st):
     return {"marks": out, "bars": b,
             "notes_right": round(st["bars_notes_right"] / b, 4) if b else None,
             "all_right": round(st["bars_all_right"] / b, 4) if b else None,
+            "all_right_tokens": round(st["bars_all_right_tokens"] / b, 4) if b else None,
             "counts": dict(sorted((k, v) for k, v in st.items() if "|" not in k))}
 
 
@@ -165,6 +192,10 @@ def main():
     ap.add_argument("--merge", nargs="*")
     ap.add_argument("--staves", default=None)
     ap.add_argument("--pair", nargs="*")
+    ap.add_argument("--marks-agnostic", choices=("on", "off"), default="off",
+                    help="on: all_right without mark tokens on both sides (labels that cannot hold marks, "
+                    "e.g. marks-agnostic rows made by reader v4: every staccato or dynamic a marks reader "
+                    "writes would make the bar wrong); the all-tokens figure stays as all_right_tokens")
     ap.add_argument("--no-flags", action="store_true",
                     help="decode with the flag tokens of vocabulary v6 "
                     "switched off (output bias -1e9): the notes and marks "
@@ -187,6 +218,8 @@ def main():
                     "gets the missing note; an overfull bar that fills when exactly one choice of "
                     "16ths is halved gets them as 32nds; the raw reading stays as rd_raw")
     a = ap.parse_args()
+    global MARKS_AGNOSTIC
+    MARKS_AGNOSTIC = a.marks_agnostic == "on"
     if a.pair:
         return pair(a)
     if a.merge:
@@ -258,7 +291,8 @@ def main():
         rb = split_bars(rt)
         compare(lab_bars, rb, truth, st)
         if sf:
-            row = {"id": r["id"], "j": r["j"], "n_lab": len(lab_bars),
+            row = {"id": r["id"], "j": r["j"], "src": r.get("src"), "unit": r.get("unit"),
+                   "n_lab": len(lab_bars),
                    "n_rd": len(rb), "rd": rt}
             if ferm:
                 row["fermata_arc"] = ferm
@@ -300,13 +334,14 @@ def load_rows(labels):
 def pair(a):
     """Score each model's staves file on the staves every model reads with
     the label's bar count (same bars for all)."""
-    rows = {(r["id"], r["j"]): r for r in load_rows(a.labels)}
+    # (src, id, j): with several prints in --labels the rows share page ids (p-001 ...)
+    rows = {(r.get("src"), r["id"], r["j"]): r for r in load_rows(a.labels)}
     reads = []
     for f in a.pair:
         d = {}
         for line in open(f):
             x = json.loads(line)
-            d[(x["id"], x["j"])] = x
+            d[(x.get("src"), x["id"], x["j"])] = x
         reads.append(d)
     keys = sorted(k for k in rows
                   if all(k in d and d[k]["n_rd"] == d[k]["n_lab"]
