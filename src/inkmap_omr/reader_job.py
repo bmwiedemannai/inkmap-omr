@@ -62,7 +62,9 @@ reader (--vote-graph) read the same maps; the bars are M9's, "agrees" is the rul
 is the accepted one, "reason", "conf" (weakest link), "status": {reader: agrees / differs / open /
 low_conf / missing}}, "readers": {reader: {"reading", "conf", "open", "homr"}}, "checks": {"fill",
 "heads", "ledger"}, "confirm" (v4 = homr); top level "vote": {"rule", "spec", "readers": models}.
-Every reader's bar carries "ctx" (clef/key its positions became pitches with) in vote mode only.
+Every reader's bar carries, in vote mode only, "ctx" (clef/key its positions became pitches with),
+"reading_t" (its reading with "~" after a note tied to the next, a bar's last note into the next
+bar included) and "homr_t" (that tie-aware reading equals homr's: reader_vote +tie).
 A bar without an entry has no reader opinion (no staff found near it, a
 clef the reader cannot write, or no partner in the alignment): that is not
 "agrees".
@@ -199,6 +201,39 @@ def reader_keys(mm, shift=0):
     k = tuple(sorted({(Fraction(e[0]), e[1] + shift, Fraction(e[2])) for e in mm
                       if e[1] is not None}))
     return k or ("R",)
+
+
+def homr_bar_ties(notes):
+    """--vote: homr_bar's key with the ties: sorted tuple of (onset, midi, dur, tied to the next
+    note); a bar's last note tied into the next bar carries its tie ("tie" of a manifest note
+    is the tie's start, as norm.py's and reader_tokens.to_voices's tie flag)."""
+    cur, last, out = defaultdict(Fraction), {}, []
+    for n in notes:
+        v, du = n.get("voice") or "1", Fraction(n["dur"])
+        if n.get("chord") and v in last:
+            on = last[v]
+        else:
+            on = cur[v]
+            cur[v] = on + du
+        last[v] = on
+        if not n.get("rest") and n.get("step"):
+            midi = 12 * (n["octave"] + 1) + STEP[n["step"]] + (n.get("alter") or 0)
+            out.append((on, midi, du, bool(n.get("tie"))))
+    return tuple(sorted(set(out))) or ("R",)
+
+
+def reader_keys_ties(mm, shift=0):
+    """--vote: reader_keys with the tie flag of every note (to_voices: tied to the next note)."""
+    k = tuple(sorted({(Fraction(e[0]), e[1] + shift, Fraction(e[2]), bool(e[3])) for e in mm
+                      if e[1] is not None}))
+    return k or ("R",)
+
+
+def text_ties(key):
+    """--vote: text() with "~" after a note tied to the next one."""
+    if key == ("R",):
+        return "R"
+    return " ".join(f"{float(o):g}:{p}/{float(d):g}" + ("~" if t else "") for o, p, d, t in key)
 
 
 def text(key):
@@ -761,6 +796,11 @@ def main():
                 if best is None or same > best[0]:
                     best = (same, keys, idx, shift)
             _same, rkeys, idx, oct_shift = best
+            if a.vote:
+                # the tie-aware keys (reader_vote +tie): the reader's ties against homr's
+                rkeys_t = [reader_keys_ties(m, oct_shift) for m in mm]
+                template_t = [homr_bar_ties(mine[n]["notes"]) if n in mine else ("R",)
+                              for n in numbers]
             moved = []                     # per shifted reading: its keys, or None
             for rb2 in st["rbs"]:
                 if len(rb2) != len(rb):
@@ -780,6 +820,9 @@ def main():
                     # the clef and key the staff's positions became pitches with (the head
                     # reader's are M9's): reader_vote's +ctx asks an independent reader for them
                     result[mine[n]["id"]]["ctx"] = f"{clef}/{key}"
+                    j_ = numbers.index(n)
+                    result[mine[n]["id"]]["reading_t"] = text_ties(rkeys_t[i])
+                    result[mine[n]["id"]]["homr_t"] = rkeys_t[i] == template_t[j_]
                 if st.get("hr_open") is not None:
                     result[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
                 if st.get("gbars") is not None:

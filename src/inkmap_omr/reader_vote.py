@@ -9,7 +9,8 @@ when it declines to answer, and (reader_job) whether its reading equals homr's. 
 per bar: accepted or open, with the readers that agree, a reason and a confidence.
 
 Rule (a parameter; a preset name or the spec itself):
-    RULE := ALL [ ";" K ":" ANY ] [ "+ctx" ] [ "+tie" ]     ALL, ANY := reader["@"min_conf] ("," ...)*
+    RULE := ALL [ ";" K ":" ANY ] [ "+ctx" ] [ "+tie" | "+tie1" | "+tieall" ]
+    ALL, ANY := reader["@"min_conf] ("," ...)*
 The first reader of ALL is the anchor: its reading is the one accepted (homr: homr's bar is
 confirmed; m9: M9's reading).  Every other reader of ALL must agree with the anchor, and at least
 K readers of ANY must agree too.  A reader "agrees" when it has a reading, is not open, its
@@ -17,6 +18,18 @@ confidence is at least min_conf (a reader without a confidence, e.g. reader_mark
 M9 / v4, passes) and its reading equals the anchor's.  Equality with homr is the reader's own
 reader_job "agrees"; between two readers it is equality of their readings.  Readers named in a
 rule but absent from a bar (no staff found, a homr-less set) do not agree ("missing").
+
+"+ctx": the head reader takes M9's clef and key (reader_job --headread), so it shares M9's clef and
+key errors (BWV 248 m. 5 bga alto: homr, M9 and the head reader a seventh low, the graph reader
+right); with +ctx its agreement counts only where v4 or the graph reader turned the staff into
+pitches with the same clef and key as M9 ("ctx" per bar in reader_job --vote; labelled staves
+compare staff positions and carry none).
+"+tie" (round 2b): reader_job's agreement with homr compares notes without ties, so homr's tie
+errors pass every rule.  With +tie a homr bar is open when the head or graph reader has homr's
+notes but other ties (per note, the tie into the next bar included; reader_job --vote gives every
+reader "homr_t", labelled staves the same from the label rows); +tie1 also needs one of them to
+agree on the ties; +tieall compares M9's and v4's ties too.  Readers with no tie opinion: none
+read (missing, open), no tie-aware comparison (homr_t None), and M9 / v4 under +tie / +tie1.
 
 Checks (vetoes, as the production path): an accepted bar is open again when M9's reading does not
 fill the metre (fill_bad), when homr's notes need ledger lines the detector does not see (ledger;
@@ -73,6 +86,12 @@ PRESETS = {
     "r4t": "m9;2:v4,head@0.98,graph",
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
+FLAGS = ("ctx", "tie", "tie1", "tieall")
+# +tie / +tie1: the readers whose ties are compared with homr's: the head and graph readers,
+# trained with the BWV 248 text's ties (round 2).  M9 and v4 were trained on labels that leave out
+# most ties over a barline (graph-r2.md 1.4): their ties are no opinion there.  +tieall: all four.
+TIE_READERS = {"tie": ("head", "graph"), "tie1": ("head", "graph"),
+               "tieall": ("m9", "v4", "head", "graph")}
 
 
 def parse_rule(spec):
@@ -81,12 +100,16 @@ def parse_rule(spec):
     flags = set()
 
     def strip(x):
-        while x.endswith(("+ctx", "+tie")):
-            flags.add(x[-3:])
-            x = x[:-4]
-        return x
+        body, *fl = x.split("+")
+        for f in fl:
+            if f not in FLAGS:
+                raise ValueError(f"vote rule {x!r}: unknown flag +{f} (one of {FLAGS})")
+            flags.add(f)
+        return body
     body = strip(spec)
     body = strip(PRESETS.get(body, body))      # a preset name may carry flags too ("r1c+tie")
+    if len({"tie", "tie1", "tieall"} & flags) > 1:
+        raise ValueError(f"vote rule {spec!r}: one tie flag at most")
     spec = body + "".join(f"+{f}" for f in sorted(flags))
     ctx = "ctx" in flags
 
@@ -114,8 +137,8 @@ def parse_rule(spec):
     names = [r for r, _ in al + an]
     if len(set(names)) != len(names):
         raise ValueError(f"vote rule {spec!r}: a reader named twice")
-    return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx,
-            "tie": "tie" in flags}
+    tie = next((f for f in ("tie", "tie1", "tieall") if f in flags), None)
+    return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie}
 
 
 def own_status(op, thr):
@@ -229,9 +252,18 @@ def decide(rule, ops, checks=None):
             accepted, reasons = False, ["ledger"]
         elif "m9" in agree and checks.get("heads") is False:
             accepted, reasons = False, ["heads"]
-        elif rule.get("tie") and "homr" in names and checks.get("tie") is True:
-            # +tie: a reader that reads ties (head, graph) has homr's notes but other ties
-            accepted, reasons = False, ["tie"]
+    if accepted and rule.get("tie") and "homr" in names:
+        # +tie: a tie reader that has homr's notes (pitch level) but other ties (per note, the
+        # tie into the next bar included) opens the bar; a reader without a reading, open, or
+        # without a tie-aware comparison (homr_t None) has no tie opinion.  +tie1: and at least
+        # one tie reader has homr's notes and ties.
+        tr = [r for r in TIE_READERS[rule["tie"]] if r in ops and not ops[r].get("open")
+              and ops[r].get("homr") and ops[r].get("homr_t") is not None]
+        bad = [r for r in tr if ops[r]["homr_t"] is False]
+        if bad:
+            accepted, reasons = False, ["tie:" + ",".join(bad)]
+        elif rule["tie"] == "tie1" and not tr:
+            accepted, reasons = False, ["tie_unconfirmed"]
     cs = [conf_of(r) for r in used if conf_of(r) is not None]
     return {"accepted": accepted, "agree": agree,
             "reason": "accepted" if accepted else ";".join(reasons),
@@ -252,8 +284,9 @@ def job_opinions(out, homr=True):
         raw = bool(b["agrees"]) or b.get("why") in VETO_WHY
         op = {"reading": b.get("reading"), "conf": b.get("conf"),
               "open": b.get("open") or b.get("hr_open") or None}
-        if "ctx" in b:
-            op["ctx"] = b["ctx"]
+        for key in ("ctx", "reading_t", "homr_t"):
+            if key in b:
+                op[key] = b[key]
         if homr:
             op["homr"] = raw
         ops[k] = op

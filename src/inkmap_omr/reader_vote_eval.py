@@ -165,16 +165,14 @@ def staves_dump(a):
                         hp = note_set(he, False)
                         ht = note_set(he, True)
                         ops["homr"] = {}
-                        tie_check = False
                         for name, op in ops.items():
                             if name == "homr":
                                 continue
                             te = tok_entries(per[name][1][b], r["clef"], r["key"])
+                            # as reader_job --vote: homr = same notes, homr_t = same notes and
+                            # ties (a note tied to the next one, into the next bar included)
                             op["homr"] = te is not None and note_set(te, False) == hp
-                            if name in ("head", "graph") and op["homr"] and not op.get("open") \
-                                    and note_set(te, True) != ht:
-                                tie_check = True      # homr's notes, other ties
-                        rec["checks"] = {"tie": tie_check}
+                            op["homr_t"] = None if te is None else note_set(te, True) == ht
 
                         def hright(lb_):
                             if lb_ is None:
@@ -293,6 +291,13 @@ def job_dump(a):
     ov = load_overrides(a.overrides) if a.overrides else None
     fix = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in ov.bwv_rows(v3)} \
         if ov else None
+    btext = None
+    if a.tie_text:
+        # approximate tie truth (round 2b): the BWV 248 text's ties on the v3 truth's notes, A's
+        # verdicts on top; the held-out prints may tie differently from the text
+        from .graph_labels import BwvText
+        btext = BwvText(a.tie_text)
+    tstat = collections.Counter()
     n = 0
     with open(a.dump + ".tmp", "w", encoding="utf-8") as out:
         for mvt in (1, 5, 12, 23):
@@ -303,6 +308,10 @@ def job_dump(a):
                     if not os.path.exists(f):
                         continue
                     vo = json.load(open(f))
+                    man = {}
+                    if a.manifests:
+                        mj = json.load(open(os.path.join(a.manifests, f"m{mvt}-{src}-{v}.json")))
+                        man = {b["id"]: b for pg in mj["pages"] + mj.get("empty", []) for b in pg["bars"]}
                     maps = json.load(open(f"{mdir}/merged/{v}.json"))["maps"].get(f"{src}-homr-{v}", [])
                     back = {i: b + 1 for b, i in enumerate(maps) if i is not None}
                     for key in sorted(vo["bars"]):
@@ -319,11 +328,87 @@ def job_dump(a):
                             rec["truth_fix"] = f_.get("truth")
                             rec["homr_right_fix"] = bool(f_["homr_right"]) \
                                 if f_.get("truth") is not None and f_.get("homr_right") is not None else None
+                        if btext is not None and key in man:
+                            from .reader_job import homr_bar_ties, text_ties as tt_text
+                            hk = homr_bar_ties(man[key]["notes"])
+                            rec["homr_t"] = tt_text(hk)
+                            tr = rec.get("truth_fix", o["truth"]) if fix is not None else o["truth"]
+                            if tr is not None:          # (None: dropped by A, left out anyway)
+                                tt = fmt_ties(tr, btext.bar(mvt, v, bar, tr))
+                                tstat["tie_known" if tt is not None else "tie_unknown"] += 1
+                                if tt is not None:
+                                    rec["truth_tt"] = tt
+                                    rec["homr_right_tt"] = same_t(ev_read_t(rec["homr_t"]), ev_read_t(tt))
+                                else:                    # ties unknown: notes only (as fix)
+                                    rec["homr_right_tt"] = rec.get("homr_right_fix", rec["homr_right"])
                         out.write(json.dumps(rec, sort_keys=True) + "\n")
                         n += 1
     os.replace(a.dump + ".tmp", a.dump)
     print(f"{a.set}: {n} bars with a truth -> {a.dump}"
-          + (f"; overrides {dict(sorted(ov.applied.items()))}" if ov else ""))
+          + (f"; overrides {dict(sorted(ov.applied.items()))}" if ov else "")
+          + (f"; text ties {dict(sorted(tstat.items()))}" if btext else ""))
+
+
+def fmt_ties(truth, tbar):
+    """a v3 truth fmt string with the text bar's ties -> reader_job's tie-aware text ("~" after
+    a note tied to the next one), or None where the text does not settle every note (no text
+    bar, another bar length, not exactly one text note sounding at the note's onset)."""
+    from .reader_job import text_ties as tt_text
+    if tbar is None:
+        return None
+    ev = ev_truth_list(truth)
+    if ev is None:
+        return None
+    notes = [x for x in tbar if x[1] is not None]
+    out = []
+    for on, p, du in ev:
+        here = [x for x in notes if x[0] <= on < x[0] + x[2]]
+        if len(here) != 1:
+            return None
+        o_n, _p, d_n, tie = here[0]
+        end, ev_end = o_n + d_n, on + du
+        out.append((on, p, du, end > ev_end or (end == ev_end and bool(tie))))
+    fill = max((x[0] + x[2] for x in tbar), default=None)
+    total = sum((du for _o, _p, du in ev_truth_list(truth, rests=True)), Fraction(0))
+    if fill is not None and total and fill != total:
+        return None
+    return tt_text(tuple(sorted(set(out))) or ("R",))
+
+
+def ev_truth_list(t, rests=False):
+    """fmt string -> [(onset, midi, dur)] of the notes (rests too with rests=True)."""
+    from .baralign import fmt_to_events
+    if t is None:
+        return None
+    if t == "R":
+        return []
+    ev = fmt_to_events(t)
+    if ev is None:
+        return None
+    return [(Fraction(o), p, Fraction(du)) for o, p, du, _t in ev if rests or p is not None]
+
+
+def ev_read_t(s):
+    """tie-aware reading text ("on:midi/dur" with "~" when tied) -> frozenset of (on, midi,
+    dur, tie)."""
+    out = set()
+    for tok in (s or "").split():
+        if tok == "R":
+            continue
+        tie = tok.endswith("~")
+        on, rest = tok.rstrip("~").split(":")
+        p, du = rest.split("/")
+        out.add((Fraction(on), int(p), Fraction(du), tie))
+    return frozenset(out)
+
+
+def same_t(r, t):
+    """same() with the ties: equal up to one whole-octave shift of the bar."""
+    if r == t:
+        return True
+    if len(r) != len(t) or not r:
+        return False
+    return any(frozenset((o, p + k, du, ti) for o, p, du, ti in r) == t for k in (-24, -12, 12, 24))
 
 
 def rows_dump(a):
@@ -398,6 +483,10 @@ def right_of(rec, reader, labels="old"):
     reading = (rec["ops"].get(reader) or {}).get("reading")
     if labels == "nt" and rec.get("kind") == "staves":
         reading = untie(reading)
+    if labels == "tt" and rec.get("kind") != "staves" and rec.get("truth_tt") is not None:
+        # approximate BWV tie truth: the reader's tie-aware reading (reader_job --vote reading_t)
+        rt = (rec["ops"].get(reader) or {}).get("reading_t")
+        return rt is not None and same_t(ev_read_t(rt), ev_read_t(rec["truth_tt"]))
     t = truth_of(rec, labels)
     if rec.get("kind") != "staves" and "homr_right" in rec:     # reader_job sets: events
         return reading is not None and same(ev_read(reading), ev_truth(t))
@@ -542,6 +631,8 @@ def main(argv=None):
     j.add_argument("--dir", required=True)
     j.add_argument("--work", default="/home/tester/git/music/work")
     j.add_argument("--overrides", default=None)
+    j.add_argument("--manifests", default=None, help="the jobs' manifests (homr's ties)")
+    j.add_argument("--tie-text", default=None, help="checked BWV 248 text dir: approximate tie truth (truth_tt)")
     j.add_argument("--dump", required=True)
     o = sub.add_parser("rows")
     o.add_argument("--set", default="ric")

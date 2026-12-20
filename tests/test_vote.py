@@ -86,14 +86,79 @@ def test_ctx_head_needs_an_independent_clef():
     assert V.parse_rule("r1c")["ctx"] and not V.parse_rule("r1")["ctx"]
 
 
-def test_tie_flag_and_preset_suffix():
+def test_tie_flags_parse():
     r = V.parse_rule("r1c+tie")
-    assert r["ctx"] and r["tie"] and r["spec"] == "homr,m9;1:v4,head,graph+ctx+tie"
-    ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
-    assert V.decide(V.parse_rule("r0"), ops, {"tie": True})["accepted"]
-    assert V.decide(V.parse_rule("r0+tie"), ops, {"tie": True})["reason"] == "tie"
-    assert V.decide(V.parse_rule("r0+tie"), ops, {"tie": False})["accepted"]
-    assert V.decide(V.parse_rule("r0n+tie"), {"m9": op("A"), "v4": op("A")}, {"tie": True})["accepted"]
+    assert r["ctx"] and r["tie"] == "tie" and r["spec"] == "homr,m9;1:v4,head,graph+ctx+tie"
+    assert V.parse_rule("r6c+tieall")["tie"] == "tieall" and V.parse_rule("r0")["tie"] is None
+    for bad in ("r0+tie+tie1", "r0+ties", "m9,v4+foo"):
+        try:
+            V.parse_rule(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def top(reading, homr, homr_t, conf=0.99, open_=None):
+    return dict(op(reading, homr, conf, open_), homr_t=homr_t)
+
+
+def test_tie_veto():
+    # homr, M9 and v4 agree on the notes; the head reader has the notes but another tie
+    ops = {"homr": {}, "m9": top("A", True, False), "v4": top("A", True, True),
+           "head": top("A", True, False), "graph": top("B", False, None)}
+    assert V.decide(V.parse_rule("r0"), ops)["accepted"]
+    d = V.decide(V.parse_rule("r0+tie"), ops)
+    assert not d["accepted"] and d["reason"] == "tie:head"
+    # M9's ties are no opinion under +tie, they count under +tieall
+    ops["head"] = top("A", True, True)
+    assert V.decide(V.parse_rule("r0+tie"), ops)["accepted"]
+    assert V.decide(V.parse_rule("r0+tieall"), ops)["reason"] == "tie:m9"
+    # an open head bar, or no tie-aware comparison, is no opinion; +tie1 then has no confirmer
+    ops["head"] = top("A", True, False, 0.0, "fill")
+    assert V.decide(V.parse_rule("r0+tie"), ops)["accepted"]
+    assert V.decide(V.parse_rule("r0+tie1"), ops)["reason"] == "tie_unconfirmed"
+    ops["graph"] = top("A", True, True)
+    assert V.decide(V.parse_rule("r0+tie1"), ops)["accepted"]
+    # no homr in the rule: no tie check
+    assert V.decide(V.parse_rule("r0n+tie"), {"m9": top("A", None, False), "v4": top("A", None, None),
+                                               "head": top("A", None, False)})["accepted"]
+
+
+def test_tie_keys_of_reader_job():
+    from fractions import Fraction as F
+    from inkmap_omr import reader_tokens as T
+    from inkmap_omr.reader_job import homr_bar_ties, reader_keys_ties, text_ties, homr_bar, \
+        reader_keys
+    # homr: a half tied to the next bar, a chord note sharing the onset
+    notes = [{"dur": "1", "step": "C", "octave": 4, "tie": False},
+             {"dur": "1", "step": "E", "octave": 4, "chord": True},
+             {"dur": "2", "step": "G", "octave": 4, "tie": True}]
+    hk = homr_bar_ties(notes)
+    assert hk == ((F(0), 60, F(1), False), (F(0), 64, F(1), False), (F(1), 67, F(2), True))
+    assert tuple(x[:3] for x in hk) == homr_bar(notes)[0]
+    assert text_ties(hk) == "0:60/1 0:64/1 1:67/2~"
+    # the reader: "~" on a bar's last note is its tie into the next bar
+    toks = ["<bos>", "clef:treble", "key:0", "p-2", "d4", "p2", "d2", "~", "|", "p2", "d2", "|", "<eos>"]
+    _c, _k, _t, bars = T.parse(toks)
+    mm, _tied = T.to_voices([b for b in bars if b], "treble", 0)
+    k0, k1 = reader_keys_ties(mm[0]), reader_keys_ties(mm[1])
+    assert [x[3] for x in k0] == [False, True] and [x[3] for x in k1] == [False]
+    assert tuple(x[:3] for x in k0) == reader_keys(mm[0])
+
+
+def test_rejudge_keeps_tie_opinions():
+    m9, v4, ledger = cases()
+    head = job({k: dict(bar(b["agrees"], b["reading"], conf=0.95), homr_t=b["agrees"] and
+                        k.endswith(("0", "2", "4")), reading_t=b["reading"])
+                for k, b in m9["bars"].items()}, "t2f0s0/model.pt")
+    outs = {"m9": m9, "v4": v4, "head": head}
+    for rule in ("r0+tie", "r6c+tie1", "r1+tieall"):
+        direct = V.vote_job(outs, rule, ledger=ledger)
+        again = V.rejudge(V.vote_job(outs, "r0", ledger=ledger), rule)
+        assert json.dumps(direct, sort_keys=True) == json.dumps(again, sort_keys=True), rule
+    n0 = sum(b["agrees"] for b in V.vote_job(outs, "r0", ledger=ledger)["bars"].values())
+    nt = sum(b["agrees"] for b in V.vote_job(outs, "r0+tie", ledger=ledger)["bars"].values())
+    assert nt < n0
 
 
 def test_checks_veto_in_production_order():
