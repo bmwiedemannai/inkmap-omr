@@ -44,10 +44,15 @@ def notes_eq(a, b):
 
 
 def load_staves(path):
+    """staves files -> {(src, id, j): row}; a row without per-bar "bars" (another reader's
+    reader_markeval staves file, e.g. v4 as the confirmer baseline) answers every bar with
+    confidence 1."""
     d = {}
     for f in path.split(","):
         for line in open(f):
             x = json.loads(line)
+            if "bars" not in x:
+                x["bars"] = [{"open": None, "conf": 1.0} for _ in range(x["n_rd"])]
             d[(x.get("src"), x["id"], x["j"])] = x
     return d
 
@@ -74,12 +79,16 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--split", choices=("all", "hparts-test"), default="all")
     ap.add_argument("--name", default="")
+    ap.add_argument("--third", default=None,
+                    help="a third reader's staves file (e.g. reader v4, or homr where readings exist): "
+                    "3-way vote counts (all three agree, and wrong among them)")
     ap.add_argument("--sample", type=int, default=0, help="seeded sample of N graph-wrong answered bars")
     ap.add_argument("--sample-out", default=None)
     a = ap.parse_args()
     from .graph_labels import hparts_test
     rows = [r for r in load_rows(a.labels) if a.split == "all" or hparts_test(r)]
     gs, ms = load_staves(a.graph), load_staves(a.m9)
+    ts = load_staves(a.third) if a.third else None
     c = Counter()
     conf_ans, ok_ans, conf_all, ok_all = [], [], [], []
     wrong_bars = []
@@ -120,6 +129,21 @@ def main():
                     wrong_bars.append({"src": k[0], "id": k[1], "j": k[2], "bar": b, "lab": lb, "graph": gb[b],
                                        "m9": mb[b] if m_cmp else None, "conf": g["bars"][b]["conf"],
                                        "mvt": r.get("mvt"), "voice": r.get("voice")})
+            if ts is not None:
+                t = ts.get(k)
+                t_cmp = t is not None and t["n_rd"] == len(lab)
+                if t_cmp and m_cmp:
+                    tb_ = split_bars(t["rd"])[b]
+                    m_b = split_bars(m["rd"])[b]
+                    c["third_m9_agree"] += bar_eq(tb_, m_b)
+                    c["third_m9_agree_wrong"] += bar_eq(tb_, m_b) and not bar_eq(lb, m_b)
+                    if g_ans:
+                        three = bar_eq(tb_, m_b) and bar_eq(gb[b], m_b)
+                        c["three_agree"] += three
+                        c["three_agree_wrong"] += three and not bar_eq(lb, m_b)
+                        two_of_three = bar_eq(tb_, m_b) or bar_eq(gb[b], m_b)
+                        c["m9_and_any_agree"] += two_of_three
+                        c["m9_and_any_agree_wrong"] += two_of_three and not bar_eq(lb, m_b)
             if m_cmp:
                 m_ok = bar_eq(lb, mb[b])
                 c["m9_compared"] += 1
@@ -183,6 +207,8 @@ def main():
                       "m9_wrong_agreed": c["m9_wrong_graph_agrees"],
                       "m9_right": c["m9_right"], "false_alarms": c["m9_right_false_alarm"],
                       "m9_right_no_answer": c["m9_right_graph_no_answer"]},
+           "vote3": {k: c[k] for k in ("third_m9_agree", "third_m9_agree_wrong", "three_agree", "three_agree_wrong",
+                                       "m9_and_any_agree", "m9_and_any_agree_wrong")} if ts is not None else None,
            "calibration": {"ece_answered": e_ans, "ece_compared": e_all, "bins_answered": tab_ans,
                            "bins_compared": tab_all}}
     if a.sample and a.sample_out:
