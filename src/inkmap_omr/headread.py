@@ -584,7 +584,7 @@ def cmd_stats(a):
 
 # ---------------------------------------------------------------- assembly
 
-def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0):
+def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True):
     """per-candidate probabilities (dict of numpy arrays [N, classes] + pair [N, N]) -> per bar
     {"toks": [...], "conf": float, "open": reason or None, "notes": [(x, conf)]}.  Bars run
     from the strip start to each barline and after the last one (len(cuts) + 1 bars)."""
@@ -636,9 +636,10 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0):
     for (b, _g), mem in groups.items():
         xs = [objs[i]["x"] for i, _k, _c in mem]
         out[b]["ev"].append((float(np.mean(xs)), mem))
+    built = []
     for b in range(nb):
         evs = sorted(out[b]["ev"], key=lambda t: t[0])
-        toks, nconf = [], []
+        bev, nconf = [], []
         conf = out[b]["conf"]
         for x, mem in evs:
             ii = [i for i, _k, _c in mem]
@@ -668,9 +669,27 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0):
                 lf = np.log(pr["ferm"][ii] + 1e-9).sum(0)
                 e.update(kind="note", heads=heads, pos=heads[0][0], acc=heads[0][1],
                          tie=bool(lti.argmax()), ferm=bool(lf.argmax()))
-            toks += T.event_tokens(e)
+            bev.append(e)
             nconf.append((round(x, 1), round(c, 4)))
             conf *= c
+        built.append((bev, nconf, conf))
+    if tie_rule:
+        # a tie joins two notes of one pitch: a tie whose next event (in this bar or the first of
+        # the next one) is a rest or a note without the tied staff position is a slur read as a
+        # tie, and is dropped; the staff's last note keeps its tie (it goes on in the next system)
+        flat = [e for bev, _n, _c in built for e in bev]
+        for k, e in enumerate(flat):
+            if e["kind"] != "note" or not e.get("tie") or k + 1 >= len(flat):
+                continue
+            nx = flat[k + 1]
+            if nx["kind"] != "note" or not {p for p, _a in e["heads"]} & {p for p, _a in nx["heads"]}:
+                e["tie"] = False
+                e["tie_dropped"] = True
+    for b in range(nb):
+        bev, nconf, conf = built[b]
+        toks = []
+        for e in bev:
+            toks += T.event_tokens(e)
         toks.append("|")
         evs_p = T.parse(["<bos>"] + toks)[3]
         bar = evs_p[0] if evs_p else []

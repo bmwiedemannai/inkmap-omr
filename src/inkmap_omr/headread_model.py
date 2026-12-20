@@ -447,14 +447,14 @@ def probs_of(model, maps, grey, objs, cuts, device="cpu"):
     return pr
 
 
-def read_staff(model, maps, grey, bar_q=None, conf_min=0.0):
+def read_staff(model, maps, grey, bar_q=None, conf_min=0.0, tie_rule=True):
     """-> (bars [assemble dicts, the trailing segment after the final barline dropped when it
     has no event], objs, cuts)."""
     objs, cuts = H.propose(maps)
     pr = probs_of(model, maps, grey, objs, cuts)
     if pr is None:
         return [], objs, cuts
-    bars = H.assemble(objs, cuts, pr, bar_q=bar_q, conf_min=conf_min)
+    bars = H.assemble(objs, cuts, pr, bar_q=bar_q, conf_min=conf_min, tie_rule=tie_rule)
     if len(bars) > 1 and bars[-1]["toks"] == ["|"]:
         bars = bars[:-1]
     return bars, objs, cuts
@@ -522,7 +522,7 @@ def cmd_read(a):
             if "/" in t_:
                 num, den = (int(x) for x in t_.split("/"))
                 bar_q = Fraction(4 * num, den)
-        bars, objs, cuts = read_staff(model, maps, grey, bar_q=bar_q)
+        bars, objs, cuts = read_staff(model, maps, grey, bar_q=bar_q, tie_rule=not a.no_tie_rule)
         lab_bars, _truth = ME.label_bars(r)
         rd = ["<bos>"] + [t for b in bars for t in b["toks"]] + ["<eos>"]
         out.write(json.dumps({"id": r["id"], "j": r["j"], "src": r.get("src"), "unit": r.get("unit"),
@@ -561,6 +561,8 @@ def main():
     b.add_argument("--movements", default=None)
     b.add_argument("--bar-q", choices=("label", "movement", "none"), default="none")
     b.add_argument("--pages-mod", default="")
+    b.add_argument("--no-tie-rule", action="store_true",
+                   help="keep ties to a rest or to another staff position (headread.assemble tie_rule)")
     b.add_argument("--val-set", default="",
                    help="read only the validation staves (1 in 20) of this training set name")
     b.add_argument("--shard", default="0/1")

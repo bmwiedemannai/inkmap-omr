@@ -137,6 +137,24 @@ def test_assemble_tokens_and_open():
     assert bars[0]["toks"] == ["acc:#", "p2", "+", "p6", "d8", "p4", "d8", "|"], bars[0]
 
 
+def test_tie_to_another_position_is_dropped():
+    from fractions import Fraction
+    m = strip(heads=[(60, 2), (100, 4), (140, 4), (180, 6)], bars=[300])
+    objs, cuts = H.propose(m)
+    n = len(objs)
+    pr = {"kind": np.stack([onehot(5, 1)] * 4 + [onehot(5, 0)] * (n - 4)),
+          "dpos": np.stack([onehot(5, 2)] * n), "acc": np.stack([onehot(6, 0)] * n),
+          "val": np.stack([onehot(8, 3)] * n), "dots": np.stack([onehot(3, 0)] * n),
+          "tup": np.stack([onehot(2, 0)] * n), "ferm": np.stack([onehot(2, 0)] * n),
+          "tie": np.stack([onehot(2, 1)] * n),            # every note tied
+          "pair": np.zeros((n, n))}
+    bars = H.assemble(objs, cuts, pr, bar_q=Fraction(2))
+    # p2 -> p4: slur, dropped; p4 -> p4: tie, kept; p4 -> p6: dropped; p6 is the staff's last note: kept
+    assert bars[0]["toks"] == ["p2", "d8", "p4", "d8", "~", "p4", "d8", "p6", "d8", "~", "|"], bars[0]
+    bars = H.assemble(objs, cuts, pr, bar_q=Fraction(2), tie_rule=False)
+    assert bars[0]["toks"].count("~") == 4
+
+
 if __name__ == "__main__":
     for k, f in sorted(globals().items()):
         if k.startswith("test_"):
