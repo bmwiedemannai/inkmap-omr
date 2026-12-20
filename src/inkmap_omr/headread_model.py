@@ -482,6 +482,8 @@ def cmd_read(a):
             name = r.get("src", "") if a.val_set == "src" else a.val_set
             if not is_val({"key": [name, r.get("src", ""), r["id"], r["j"]]}):
                 continue
+            if a.val_set == "src" and H.page_index(r["id"]) is not None and H.page_index(r["id"]) % 4 == 1:
+                continue                    # the Haydn parts' test pages never trained
         z = np.load(R.strip_file(r["_dir"], r["id"]))
         maps, grey = z[f"m{r['j']}"], z[f"g{r['j']}"]
         bar_q = None
