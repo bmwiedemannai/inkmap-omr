@@ -508,7 +508,8 @@ def cmd_train(a):
             out = {k: v.float() for k, v in out.items()}
             isbar = og[..., 11] > 0.5
             for k, fi in (("kind", 0), ("dpos", 1), ("acc", 2), ("val", 3), ("dots", 4), ("tup", 5),
-                          ("tie", 6), ("ferm", 7), ("tiep", 10), ("barline", 0), ("tiepos", 10)):
+                          ("tie", 6), ("ferm", 7), ("tiep", 10), ("barline", 0), ("tiepos", 10),
+                          ("barfalse", 0)):
                 if k.startswith("tiep") and "tiep" not in out:
                     continue
                 t = tg[..., fi]
@@ -517,9 +518,11 @@ def cmd_train(a):
                     m = m & ~isbar
                 elif k == "barline":
                     m = m & isbar
+                elif k == "barfalse":
+                    m = m & isbar & (t == 0)            # the candidates that are no bar boundary
                 elif k == "tiepos":
                     m = m & (t >= 1)                    # the tied heads only
-                o = out["tiep" if k.startswith("tiep") else ("kind" if k == "barline" else k)]
+                o = out["tiep" if k.startswith("tiep") else ("kind" if k.startswith("bar") else k)]
                 acc[k + "_n"] += int(m.sum())
                 acc[k + "_ok"] += int((o.argmax(-1)[m] == t[m]).sum())
     say("val " + json.dumps({k[:-2]: round(acc[k] / max(1, acc[k[:-2] + "_n"]), 4)

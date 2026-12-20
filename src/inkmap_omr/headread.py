@@ -430,7 +430,8 @@ def select_cuts(objs, cuts, units):
     barline) is kept when every alignable bar aligns on it (round 1).  Otherwise, with more cuts
     than nb - 1, a 2-best dynamic programme over the choices of nb - 1 boundaries: cost = sum
     over the label bars of the best alignment cost of the bar on its segment (NOALIGN when it
-    does not align, 0 for a bar without units); the best choice must beat the second by MARGIN."""
+    does not align, 0 for a bar without units); the best choice must beat the second by MARGIN
+    (with nb cuts and no unique choice: the natural one)."""
     nb, K = len(units), len(cuts)
     cache = {}
 
@@ -489,9 +490,10 @@ def select_cuts(objs, cuts, units):
     for ip, L in f[nb - 2].items():
         for r, (c, _b) in enumerate(L):
             push(fin, c + cost(ip, None, nb - 1), (ip, r))
-    if not fin or fin[0][0] >= INF:
-        return None, cache, "noselect"
-    if len(fin) > 1 and fin[1][0] - fin[0][0] < MARGIN:
+    if not fin or fin[0][0] >= INF or (len(fin) > 1 and fin[1][0] - fin[0][0] < MARGIN):
+        # no unique choice: with nb cuts the natural one (round 1), else the staff is left out
+        if K == nb:
+            return nat, cache, "natural_fallback"
         return None, cache, "ambiguous"
     out = []
     ip, r = fin[0][1]
