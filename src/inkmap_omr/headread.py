@@ -83,7 +83,8 @@ N_GEO = 12
 TIE_NONE, TIE_END = -3, -2   # tie partner targets (tiej): a candidate index, no tie, or the staff's
                              # end (a tie that leaves the staff); -1 = no target
 NXT_M = 10                   # tie partner slots: the next NXT_M head candidates to the right ...
-NXT_WIN = 24.0               # sp: ... within this distance ...
+NXT_WIN = 96.0               # sp: ... within this distance (a tie over a wide orchestral bar
+                             # spans up to ~70 spaces: 18 % of the NBA ties are over 24) ...
 NXT_MIN = 0.5                # sp: ... and more than this far right (not a head of the same chord)
 NOALIGN = 50.0               # barline selection: cost of a label bar its segment cannot align
 

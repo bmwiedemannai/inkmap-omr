@@ -133,8 +133,9 @@ def test_tie_partner_targets():
     assert st["tie_partner_nextbar"] == 1 and st["tie_end"] == 1
     nx = H.next_heads(objs)
     ix = {x: i for i, x in hs}
-    assert list(nx[ix[260]][:2]) == [ix[340], -1] and list(nx[ix[140]][:2]) == [ix[260], -1]
-    assert list(nx[ix[60]][:2]) == [ix[140], -1]              # 260 is 25 spaces away
+    assert list(nx[ix[260]][:2]) == [ix[340], -1] and list(nx[ix[140]][:3]) == [ix[260], ix[340], -1]
+    assert list(nx[ix[60]][:4]) == [ix[140], ix[260], ix[340], -1]
+    assert list(H.next_heads(objs, M=2)[ix[60]]) == [ix[140], ix[260]]      # NXT_M slots at most
 
 
 def test_tie_partner_slot_in_a_training_crop(tmp_path):
