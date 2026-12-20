@@ -88,6 +88,10 @@ def cmd_labels(a):
     torch.set_num_threads(a.threads)
     torch.set_grad_enabled(False)
     a.out = a.out or a.strips
+    from . import label_rules as LR
+    r5_rules = LR.parse_rules(getattr(a, "r5_rules", ""))
+    r5_text = LR.load_text(getattr(a, "r5_text", None)) if r5_rules else None
+    r5_stat = Counter()
     excl = {int(x) for x in a.exclude_mvts.split(",") if x}
     movements = json.load(open(os.path.join(PARTITUR, "movements.json")))
     truth = PR.load_truth()
@@ -244,15 +248,21 @@ def cmd_labels(a):
                      "homr": None, "cons": False, "agree": False, "homr1": False,
                      "hall": False, "recur": False, "v1": None, "status": b["status"]}
                     for b, ti, tt in zip(ubars, tbars, template)]
-            out.write(json.dumps({
+            row = {
                 "id": pid, "j": j, "mvt": mvt,
                 "src": a.print, "voice": part, "width": int(xin.shape[2]), "clef": clef,
                 "key": key, "shift": shift, "unit": u["unit"], "bars": bars,
-                "sets": {"truth": pack}}, sort_keys=True) + "\n")
+                "sets": {"truth": pack}}
+            if r5_rules:
+                row = LR.relabel_row(json.loads(json.dumps(row)), maps, r5_text, LR.is_direct(row),
+                                     r5_rules, r5_stat)
+            out.write(json.dumps(row, sort_keys=True) + "\n")
             stat["staves_labelled"] += 1
         out.flush()
         print(pid, dict(stat), flush=True)
     out.close()
+    if r5_rules:
+        stat.update({f"r5:{kk}": v for kk, v in r5_stat.items()})
     json.dump(dict(sorted(stat.items())), open(os.path.join(
         a.out, f"labels-n9-{a.print}-{k}of{n}.stat.json"), "w"), indent=1)
 
@@ -281,6 +291,10 @@ def main():
     ap.add_argument("--tie-split", action="store_true",
                     help="a text note may be labelled as tied pieces where the print writes it so "
                     "(reader_real.Auto tie_split, 17 Dec 2026)")
+    ap.add_argument("--r5-rules", default="",
+                    help="label_rules to apply to every row (all, or a comma list; default none: "
+                    "rows as before), 20 Dec 2026")
+    ap.add_argument("--r5-text", default=None, help="label_rules: the BWV 248 text dir (tie flags)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--shard", default="0/1")
     a = ap.parse_args()
