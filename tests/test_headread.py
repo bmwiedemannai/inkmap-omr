@@ -137,6 +137,19 @@ def test_assemble_tokens_and_open():
     assert bars[0]["toks"] == ["acc:#", "p2", "+", "p6", "d8", "p4", "d8", "|"], bars[0]
 
 
+def test_one_whole_rest_is_the_full_bar_rest():
+    m = strip(rests=[150], bars=[300])
+    objs, cuts = H.propose(m)
+    n = len(objs)
+    pr = {"kind": np.stack([onehot(5, 3)] + [onehot(5, 0)] * (n - 1)),
+          "dpos": np.stack([onehot(5, 2)] * n), "acc": np.stack([onehot(6, 0)] * n),
+          "val": np.stack([onehot(8, 0)] * n), "dots": np.stack([onehot(3, 1)] * n),
+          "tup": np.stack([onehot(2, 0)] * n), "ferm": np.stack([onehot(2, 0)] * n),
+          "tie": np.stack([onehot(2, 0)] * n), "pair": np.zeros((n, n))}
+    bars = H.assemble(objs, cuts, pr)
+    assert bars[0]["toks"] == ["r", "d1", "|"], bars[0]
+
+
 def test_tie_to_another_position_is_dropped():
     from fractions import Fraction
     m = strip(heads=[(60, 2), (100, 4), (140, 4), (180, 6)], bars=[300])

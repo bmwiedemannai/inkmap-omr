@@ -687,6 +687,10 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True):
                 e["tie_dropped"] = True
     for b in range(nb):
         bev, nconf, conf = built[b]
+        if len(bev) == 1 and bev[0]["kind"] == "rest" and bev[0]["value"] == 1:
+            # a bar of one whole rest is the full-bar rest, written r d1 whatever the metre (the
+            # labels' rest_canon convention; a dot read beside it in a 3/2 or 6/4 bar is not one)
+            bev[0]["dots"], bev[0]["tup"] = 0, 0
         toks = []
         for e in bev:
             toks += T.event_tokens(e)
