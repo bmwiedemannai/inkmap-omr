@@ -87,6 +87,14 @@ def test_ambiguous_duplicate_is_left_out():
     assert st["bars_out_ambiguous"] == 1, st
 
 
+def test_double_bar_is_one_cut_and_empty_start_is_no_bar():
+    m = strip(heads=[(160, 4)], bars=[100, 300, 306])
+    objs, cuts = H.propose(m)
+    # 100: a start barline after an empty segment (no bar); 300 + 306: one double bar
+    assert cuts == [304], cuts           # mean of the two line centres 301 and 307
+    assert [o["typ"] for o in objs] == [0, 2]
+
+
 def test_bar_count_must_fit():
     m = strip(heads=[(60, 4)], bars=[200, 400])
     _o, _c, _tg, st = H.label_staff(m, [["p4", "d1", "|"]], [True])

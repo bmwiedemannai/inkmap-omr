@@ -84,6 +84,30 @@ class HomrNBA:
         return frozenset((Fraction(o), m, Fraction(d)) for o, m, d, *_x in v[0][i] if m is not None)
 
 
+def calibrate(conf, cal):
+    import math
+    z = cal["a"] * math.log(max(conf, 1e-9)) + cal["b"]
+    return 1 / (1 + math.exp(-z))
+
+
+def fit_platt(pairs, iters=2000):
+    """logistic fit of right ~ a * log(conf) + b (gradient descent, deterministic)."""
+    import math
+    xs = [math.log(max(c, 1e-9)) for c, _r in pairs]
+    ys = [1.0 if r else 0.0 for _c, r in pairs]
+    a, b = 1.0, 0.0
+    n = len(xs)
+    for _ in range(iters):
+        ga = gb = 0.0
+        for x, y in zip(xs, ys):
+            p = 1 / (1 + math.exp(-(a * x + b)))
+            ga += (p - y) * x
+            gb += p - y
+        a -= 0.5 * ga / n
+        b -= 0.5 * gb / n
+    return {"a": round(a, 5), "b": round(b, 5), "n": n}
+
+
 def load_staves(path):
     d = {}
     for line in open(path):
@@ -121,6 +145,10 @@ def main():
                     help="work/orch directory: homr's NBA / NBA2 readings (HomrNBA) for the 3-way vote")
     ap.add_argument("--pages-mod", default="")
     ap.add_argument("--conf-min", type=float, default=0.0)
+    ap.add_argument("--calib", default=None,
+                    help="JSON {a, b}: calibrated bar confidence = sigmoid(a * log(conf) + b) "
+                    "(fitted on validation staves with --fit-calib)")
+    ap.add_argument("--fit-calib", default=None, help="write the Platt fit of this run to FILE")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dump", default=None)
     a = ap.parse_args()
@@ -135,6 +163,7 @@ def main():
             x = json.loads(line)
             homr[(x.get("src"), x["id"], x["j"], x["bar"])] = x
     hn = HomrNBA(a.homr_nba) if a.homr_nba else None
+    cal = json.load(open(a.calib)) if a.calib else None
     st = Counter()
     calib = []
     dump = open(a.dump, "w") if a.dump else None
@@ -169,6 +198,8 @@ def main():
                 N = norm(nb[bi])
                 nr, nn = N == L, notes_of(nb[bi]) == Ln
                 conf = xn["conf"][bi] if "conf" in xn else 1.0
+                if cal:
+                    conf = calibrate(conf, cal)
                 op = (xn["open"][bi] if "open" in xn else None) or ("conf" if conf < a.conf_min else None)
                 st["new_bars"] += 1
                 st["new_right_forced"] += nr
@@ -269,7 +300,9 @@ def main():
         out["homr"]["m9_homr_agreed_by_new_state"] = {k[3:]: v for k, v in sorted(s.items())
                                                       if k.startswith("h2_")}
     e, tab = ece(calib)
-    out["calibration"] = {"ece": e, "bins": tab, "n": len(calib)}
+    out["calibration"] = {"ece": e, "bins": tab, "n": len(calib), "calib": cal}
+    if a.fit_calib:
+        json.dump(fit_platt(calib), open(a.fit_calib, "w"), indent=1, sort_keys=True)
     json.dump(out, open(a.out, "w"), indent=1, sort_keys=True)
     print(json.dumps({k: v for k, v in out.items() if k != "counts"}, indent=1, sort_keys=True))
 

@@ -476,6 +476,12 @@ def cmd_read(a):
             pi = H.page_index(r["id"])
             if pi is None or pi % m_ != v_:
                 continue
+        if a.val_set:
+            # only the validation staves of a training set (is_val of its annotation key; the set
+            # name as headread build got it, "src" = the row's src, as for the Haydn parts)
+            name = r.get("src", "") if a.val_set == "src" else a.val_set
+            if not is_val({"key": [name, r.get("src", ""), r["id"], r["j"]]}):
+                continue
         z = np.load(R.strip_file(r["_dir"], r["id"]))
         maps, grey = z[f"m{r['j']}"], z[f"g{r['j']}"]
         bar_q = None
@@ -525,6 +531,8 @@ def main():
     b.add_argument("--movements", default=None)
     b.add_argument("--bar-q", choices=("label", "movement", "none"), default="none")
     b.add_argument("--pages-mod", default="")
+    b.add_argument("--val-set", default="",
+                   help="read only the validation staves (1 in 20) of this training set name")
     b.add_argument("--shard", default="0/1")
     b.add_argument("--threads", type=int, default=1)
     b.set_defaults(fn=cmd_read)

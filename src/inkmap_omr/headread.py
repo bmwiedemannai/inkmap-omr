@@ -64,6 +64,7 @@ MIN_HEAD = 0.3               # sp^2
 MIN_REST = 0.12
 PEAK_MERGE = 0.75            # sp: two distance-transform peaks closer than this are one head
 ONE_W, ONE_H = 1.75, 1.5     # sp: a head component this small is one head (no peak search)
+CUT_MERGE = 1.5              # sp: barlines closer than this are one bar boundary
 TOL = 0.8                    # steps: a candidate fits a label head this far off
 XSPAN = 3.0                  # sp: the heads of one chord lie within this width
 C_FALSE = 1.0                # alignment cost of a candidate left over (false detection)
@@ -85,8 +86,20 @@ def pos_of_y(y):
 
 
 def bar_cuts(cls):
+    """barline x positions (reader_unexplained.bar_edges); lines closer than CUT_MERGE spaces
+    (a double bar, a final thin-thick bar, a repeat sign's two lines) are one cut, at their
+    mean (NBA heldout4: all 63 staves with more cuts than bars had such a pair)."""
     from .reader_unexplained import bar_edges
-    return [int(x) for x in bar_edges(cls, SP)]
+    xs = [int(x) for x in bar_edges(cls, SP)]
+    out, grp = [], []
+    for x in xs:
+        if grp and x - grp[-1] >= CUT_MERGE * SP:
+            out.append(int(round(sum(grp) / len(grp))))
+            grp = []
+        grp.append(x)
+    if grp:
+        out.append(int(round(sum(grp) / len(grp))))
+    return out
 
 
 def _head_peaks(sub):
@@ -185,6 +198,10 @@ def propose(maps):
         objs.append({"x": (x0 + x1 - 1) / 2, "y": (y0 + y1 - 1) / 2, "typ": TYP_REST,
                      "w": (x1 - x0) / SP, "h": (y1 - y0) / SP, "a": G[4] / SP / SP, "hol": 0.0,
                      "k": len(G[5])})
+    # a first segment without any head or rest (clef, key and time before a start barline)
+    # is not a bar
+    if cuts and not any(o["x"] < cuts[0] for o in objs):
+        cuts = cuts[1:]
     for c in cuts:
         objs.append({"x": float(c), "y": 63.5, "typ": TYP_BAR, "w": 0.0, "h": 0.0, "a": 0.0,
                      "hol": 0.0, "k": 0})
