@@ -15,7 +15,8 @@ head / ledger checks, repairs).  Per bar with a truth:
                      wrong); M9 production agreed for comparison
   3-way              homr = M9 = graph: count, wrong; M9 production agreed AND graph agrees
                      with homr: count, wrong (the graph as an extra confirmer)
-Usage: graph_bwv.py --work W --graph DIR --m9 DIR --out OUT.json
+Usage: graph_bwv.py --work W --graph DIR --m9 DIR --out OUT.json [--overrides labelfix/apply_overrides.py]
+(--overrides: agent A's corrected truth, Overrides().bwv_rows on the v3 rows; homr_right redone)
 """
 import argparse
 import collections
@@ -63,10 +64,16 @@ def main():
     ap.add_argument("--graph", required=True)
     ap.add_argument("--m9", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--overrides", default=None)
     a = ap.parse_args()
     W = a.work
-    off = {(r["source"], r["movement"], r["part"], r["bar"]): r
-           for r in json.load(open(f"{W}/synth/e11c/model_v3/reader_rows_v3_bwvscan.json"))}
+    v3 = json.load(open(f"{W}/synth/e11c/model_v3/reader_rows_v3_bwvscan.json"))
+    if a.overrides:
+        from .graph_eval import load_overrides
+        ov = load_overrides(a.overrides).Overrides()
+        v3 = ov.bwv_rows(v3)
+        print("overrides applied:", dict(ov.applied), file=sys.stderr)
+    off = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in v3}
     per = collections.defaultdict(collections.Counter)
     for mvt in (1, 5, 12, 23):
         mdir = W if mvt == 1 else f"{W}/mvt/{mvt}"

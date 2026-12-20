@@ -30,7 +30,20 @@ Usage:
        [--keep-neg F] [--max-staves N]
   graph_labels.py stat --out DIR
 Splits: "train" (default; NBA/BWV rows of held-out movements 1/5/12/23 and the tune-sharing
-9/17/64 are refused), "hparts-train" (Haydn parts: rows whose page number % 4 != 1).
+9/17/64 are refused), "hparts-train" (Haydn parts: rows whose page number % 4 is 0 or 2; round 1
+trained on % 4 != 1, round 2 also keeps out the fresh gate % 4 == 3).
+
+Round 2: every head-arc pair is labelled twice, as head_tie (crop at the arc's start) and as
+tie_end (crop at its end), with the same target.  --hay-text DIR (the Peters text on the parts
+line, one <part>.jsonl per part): a Haydn label tie on a bar's last note is left out (counted,
+pairs_left_head_tie_text) when the text's next bar is "agreed" (Peters = Breitkopf parts) and
+starts with no note of the tied note's pitch: the text forbids it (the Haydn tie labels come
+from reader v4's constrained decoding, which may write a tie wherever the next bar has no
+target; the text itself has no tie marks, so a missing tie cannot be told from it).
+--bwv-text DIR (the checked BWV 248 text: <mvt>/voices/<part>.json, <mvt>/orch/orch.json): the
+NBA / BWV label ties are replaced by the text's (text_ties): the labels come from reader v4's
+constrained decoding, which leaves out most ties over a barline (training rows nbaorch4-rv:
+the text ties 2,136 bar-final notes, the labels 830 of them; NBA heldout4: 388 / 165).
 """
 import argparse
 import glob
@@ -151,9 +164,13 @@ def _touch(a, b, tol=1):
     return dx <= tol and dy <= tol
 
 
-def bar_samples(events, nds, lo, hi, cands, st):
+TIE_RELS = ("head_tie", "tie_end")
+
+
+def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None):
     """labelled samples [(rel, a, b, target)] of one matched bar, or None (bar left out; the
-    reason is counted in st)."""
+    reason is counted in st).  tie_skip: event indices whose tie pairs are left out; tie_text:
+    {event index: tied} from the text, replacing the label's tie."""
     bar_nodes = [d for d in nds if lo <= d["cx"] <= hi]
     assign, spur, why = match_bar(events, bar_nodes)
     if assign is None:
@@ -265,8 +282,17 @@ def bar_samples(events, nds, lo, hi, cands, st):
                 out += [("head_dot", i, x["i"], int(x["i"] in pos_)) for x in cd]
         ct = [by_i[x] for x in cb.get("head_tie", {}).get(i, [])]
         tied = e.get("tie") and not a.get("grace")
-        if not tied:
-            out += [("head_tie", i, x["i"], 0) for x in ct]
+        if tie_text is not None and not a.get("grace") and a["head"] == 0:
+            tt = tie_text.get(a["ev"])
+            if tt is None:
+                st["ties_text_unknown_ev"] += 1
+            else:
+                st[f"ties_text_{'same' if bool(tt) == bool(tied) else 'flip_to_tie' if tt else 'flip_to_none'}"] += 1
+                tied = tt
+        if tie_skip is not None and a["ev"] in tie_skip:
+            st["pairs_left_head_tie_text"] += 1
+        elif not tied:
+            out += [(rel, i, x["i"], 0) for x in ct for rel in TIE_RELS]
         elif len(e["heads"]) > 1:
             st["pairs_left_head_tie_chord"] += 1
         else:
@@ -276,7 +302,7 @@ def bar_samples(events, nds, lo, hi, cands, st):
             if not ok:
                 st["pairs_left_head_tie_none"] += 1
             else:
-                out += [("head_tie", i, x["i"], int(x is ok[0])) for x in ct]
+                out += [(rel, i, x["i"], int(x is ok[0])) for x in ct for rel in TIE_RELS]
     # chords
     for i in ev_of:
         for j in cb.get("head_head", {}).get(i, []):
@@ -365,8 +391,10 @@ def bar_ok(toks):
     return None
 
 
-def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.0, keep_common=1.0):
-    """one staff -> list of samples (img, geo, rel id, target)."""
+def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.0, keep_common=1.0,
+                  tie_skip=None, tie_text=None):
+    """one staff -> list of samples (img, geo, rel id, target).  tie_skip: per bar a set of
+    event indices whose tie pairs are left out (or None)."""
     nds = G.nodes(maps)
     segs = G.bars(maps, nds)
     st["staves"] += 1
@@ -393,7 +421,9 @@ def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.
         if not events:
             st["bars_left_empty"] += 1
             continue
-        smp = bar_samples(events, nds, lo, hi, cands, st)
+        smp = bar_samples(events, nds, lo, hi, cands, st,
+                          tie_skip=tie_skip[b] if tie_skip is not None else None,
+                          tie_text=tie_text[b] if tie_text is not None else None)
         if smp is None:
             continue
         st["bars_matched"] += 1
@@ -438,7 +468,7 @@ def real_rows(spec):
                 if int(r.get("mvt") or 0) in HELDOUT | TUNE_SHARED:
                     continue
         elif split == "hparts-train":
-            if hparts_test(r):
+            if hparts_test(r) or hparts_fresh(r):
                 continue
         out.append(r)
     return out
@@ -448,6 +478,185 @@ def hparts_test(r):
     """Haydn parts test split: the rows carry no Schoepfung number (only the bar index of the
     part's whole line), so whole pages: page number (p-NNN) % 4 == 1."""
     return int(r["id"].split("-")[-1]) % 4 == 1
+
+
+def hparts_fresh(r):
+    """Haydn parts fresh gate (round 2): page number % 4 == 3."""
+    return int(r["id"].split("-")[-1]) % 4 == 3
+
+
+def load_hay_text(d):
+    """the Peters text on the Breitkopf parts line: {(part, line bar): row}."""
+    text = {}
+    for f in sorted(glob.glob(os.path.join(d, "*.jsonl"))):
+        for line in open(f):
+            x = json.loads(line)
+            text[(x["part"], x["bar"])] = x
+    return text
+
+
+def hay_tie_skip(r, bars, use, text, st):
+    """per bar the event indices whose tie the text forbids: the bar's last event is a tied
+    note, the text's next bar is agreed and has no onset-0 note of the pitch the text's bar ends
+    with (see the module text)."""
+    from fractions import Fraction
+    out = []
+    for b, (toks, u) in enumerate(zip(bars, use)):
+        skip = set()
+        tb = r["bars"][b].get("bar") if b < len(r["bars"]) else None
+        ev = (T.parse(toks)[3] or [[]])[0] if u else []
+        if ev and tb is not None and ev[-1]["kind"] == "note" and ev[-1].get("tie"):
+            cur, nxt = text.get((r.get("voice"), tb - 1)), text.get((r.get("voice"), tb))
+            if cur and cur["notes"] and nxt is not None and nxt.get("status") == "agreed":
+                m_last = max(cur["notes"], key=lambda n: Fraction(n[0]))[1]
+                if m_last not in [n[1] for n in nxt["notes"] if Fraction(n[0]) == 0]:
+                    skip.add(len(ev) - 1)
+                    st["ties_text_forbids"] += 1
+                else:
+                    st["ties_text_allows"] += 1
+            else:
+                st["ties_text_unknown"] += 1
+        out.append(skip)
+    return out
+
+
+STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+def name_midi(n):
+    """"F#3" -> 54 (print_register.name_midi)."""
+    import re
+    m = re.fullmatch(r"([A-G])(#{1,2}|b{1,2}|-{1,2})?(-?\d+)", n)
+    if not m:
+        return None
+    acc = m[2] or ""
+    return 12 * (int(m[3]) + 1) + STEP[m[1]] + acc.count("#") - acc.count("b") - acc.count("-")
+
+
+def truth_key(t):
+    """a label row's truth string ("r/3 G3/1/2 F#3/1/2", bar numbers' sounding notes, ties
+    joined) -> sorted ((onset, midi, quarters), ...) of its pitched notes, or None."""
+    from fractions import Fraction as Fr
+    if t is None:
+        return None
+    on, out = Fr(0), []
+    for tok in t.split():
+        if "/" not in tok:
+            return None
+        name, du = tok.split("/", 1)
+        du = Fr(du)
+        if name != "r" and name != "R":
+            m = name_midi(name)
+            if m is None:
+                return None
+            out.append((on, m, du))
+        on += du
+    return tuple(sorted(out))
+
+
+def merged_key(bar):
+    """raw text bar [(onset, midi or None, quarters, tie)] -> sorted ((onset, midi, quarters), ...)
+    with same-pitch tied notes that touch joined (print_register.merge_ties)."""
+    out, open_ = [], {}
+    for o, m, d, tie in sorted(x for x in bar if x[1] is not None):
+        i = open_.pop(m, None)
+        if i is not None and out[i][0] + out[i][2] == o:
+            out[i] = (out[i][0], m, out[i][2] + d)
+            if tie:
+                open_[m] = i
+            continue
+        out.append((o, m, d))
+        if tie:
+            open_[m] = len(out) - 1
+    return tuple(sorted(out))
+
+
+class BwvText:
+    """the checked BWV 248 text with its tie flags.  bar(mvt, part, n, truth) -> the raw text
+    bar [(onset, midi or None, quarters, tie to the next note)] that a label row's bar n (its
+    "bar" field) was built from: the measure near n - 1 (+-3: the measure lists hold bars the
+    registration's overrides delete) whose joined notes equal the row's truth string; None when
+    none does (round 2b: a first version took measure n - 1 and mis-aligned rows whose part has
+    deleted bars, e.g. mvt 21 B)."""
+
+    def __init__(self, d):
+        self.d, self.cache = d, {}
+
+    def bars(self, mvt, part):
+        k = (mvt, part)
+        if k not in self.cache:
+            from fractions import Fraction as Fr
+            out = None
+            vf = os.path.join(self.d, f"{mvt:02d}", "voices", f"{part}.json")
+            of = os.path.join(self.d, f"{mvt:02d}", "orch", "orch.json")
+            if os.path.exists(vf):
+                out = [[(Fr(e[0]), e[1], Fr(e[2]), bool(e[3])) for e in m] for m in json.load(open(vf))["measures"]]
+            elif os.path.exists(of):
+                ms = json.load(open(of))["measures"]
+                p = part.split("/")[0]
+                if any(p in m for m in ms):
+                    out = [[(Fr(e[0]), name_midi(pn) if pn else None, Fr(e[2]), bool(e[3]))
+                            for layer in m.get(p, []) for e in layer for pn in (e[1] or [None])]
+                           for m in ms]
+            self.cache[k] = out
+        return self.cache[k]
+
+    def bar(self, mvt, part, n, truth=None):
+        b = self.bars(mvt, part)
+        if b is None or n is None:
+            return None
+        if truth is None:
+            return b[n - 1] if 1 <= n <= len(b) else None
+        want = truth_key(truth)
+        if want is None:
+            return None
+        for off in (0, -1, 1, -2, 2, -3, 3):
+            i = n - 1 + off
+            if 0 <= i < len(b) and merged_key(b[i]) == want:
+                return b[i]
+        return None
+
+
+def text_ties(events, tbar):
+    """{event index: tied} of a label bar's single-head notes from the text bar (round 2): the
+    text note sounding at the event's onset: tied when it lasts beyond the event (a printed
+    piece of one text note) or ends with it and is tied to the next note; events the text does
+    not settle (no single note there, the bar lengths differ, chords) are left out."""
+    from fractions import Fraction as Fr
+    if tbar is None:
+        return {}
+    notes = [n for n in tbar if n[1] is not None]
+    on, out = Fr(0), {}
+    for k, e in enumerate(events):
+        d = T.quarters(e["value"], e.get("dots", 0), e.get("tup", 0))
+        if e["kind"] == "note" and len(e.get("heads") or []) == 1:
+            here = [n for n in notes if n[0] <= on < n[0] + n[2]]
+            if len(here) == 1:
+                o_n, _p, d_n, tie = here[0]
+                end, ev_end = o_n + d_n, on + d
+                if end > ev_end:
+                    out[k] = True
+                elif end == ev_end:
+                    out[k] = tie
+        on += d
+    fill = max((n[0] + n[2] for n in tbar), default=None)
+    if fill is not None and on != fill:
+        return {}
+    return out
+
+
+def bwv_tie_text(r, bars, use, text):
+    """per bar the text ties of an NBA / BWV label row (or None for bars the text cannot map)."""
+    out = []
+    for b, (toks, u) in enumerate(zip(bars, use)):
+        tb = r["bars"][b].get("bar") if b < len(r["bars"]) else None
+        if not u or tb is None:
+            out.append(None)
+            continue
+        ev = (T.parse(toks)[3] or [[]])[0]
+        out.append(text_ties(ev, text.bar(int(r.get("mvt") or 0), r.get("voice") or "", tb,
+                                          r["bars"][b].get("truth"))))
+    return out
 
 
 def real_staff(r, strips_dir=None):
@@ -506,6 +715,8 @@ def cmd_build(a):
         src = os.path.basename(d.rstrip("/"))
         jobs += [(src, "syn", it) for it in items]
     st_all = {}
+    hay_text = load_hay_text(a.hay_text) if a.hay_text else None
+    bwv_text = BwvText(a.bwv_text) if a.bwv_text else None
     imgs, geos, rels, tgts, srcs = [], [], [], [], []
     src_names = sorted({j[0] for j in jobs})
     for idx, (src, kind, item) in enumerate(jobs):
@@ -529,8 +740,12 @@ def cmd_build(a):
             st["staves_error"] += 1
             print(f"{src} {kind}: {e}", file=sys.stderr)
             continue
+        skip = hay_tie_skip(item[0], bars, use, hay_text, st) if kind == "real" and hay_text and \
+            src == "hparts" else None
+        ttx = bwv_tie_text(item[0], bars, use, bwv_text) if kind == "real" and bwv_text and \
+            src in ("nba-orch", "bwv-vocal") else None
         smp = staff_samples(maps, grey, bars, use, st, key, keep_neg=a.keep_neg, keep_node=a.keep_node,
-                            keep_common=a.keep_common)
+                            keep_common=a.keep_common, tie_skip=skip, tie_text=ttx)
         for img, g, rel, tgt in smp:
             imgs.append(img)
             geos.append(g)
@@ -573,6 +788,10 @@ def main():
     b.add_argument("--keep-common", type=float, default=1.0,
                    help="share kept of the most frequent positives (head_stem 1, stem_beam 1, stem_flag 1)")
     b.add_argument("--max-staves", type=int, default=0)
+    b.add_argument("--hay-text", default=None,
+                   help="Peters text on the parts line (<part>.jsonl): Haydn bar-final ties it forbids are left out")
+    b.add_argument("--bwv-text", default=None,
+                   help="checked BWV 248 text (<mvt>/voices, <mvt>/orch): NBA / BWV label ties replaced by the text's")
     s = sub.add_parser("stat")
     s.add_argument("--out", required=True)
     a = ap.parse_args()

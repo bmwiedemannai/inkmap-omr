@@ -147,6 +147,8 @@ def nodes(maps):
                 lm, rm = xs <= xs.min() + 2, xs >= xs.max() - 2
                 nd["lx"], nd["ly"] = float(xs[lm].mean()), float(ys[lm].mean())
                 nd["rx"], nd["ry"] = float(xs[rm].mean()), float(ys[rm].mean())
+                # the detector's own call (class 15 tie, 12 slur): share of tie pixels (round 2)
+                nd["tie_share"] = round(float((cls_here == 15).sum()) / max(1, len(cls_here)), 4)
             out.append(nd)
     # single-head area: median of the blobs that look like one head
     singles = [len(xs) for ys, xs, _c in head_blobs
@@ -239,34 +241,62 @@ def barlines(maps, nds=None):
 EVENT_KINDS = ("head", "rest")
 
 
-def bars(maps, nds):
+EMPTY_MIN = 3.0          # spaces: an empty stretch between two barlines this wide is a bar (round 2)
+PRE_KINDS = ("clef", "key", "time")
+
+
+def bars(maps, nds, empty=True):
     """cut a staff into bars -> list of (x_lo, x_hi, barline kind closing it or None).
-    The stretch before the first barline holds the clef etc. and the first bar; stretches
-    without a head or rest are not bars (the system start line, the room before it); a stretch
-    whose next barline is followed by a clef within 3 spaces is a prefatory staff (incipit):
-    everything up to that barline is left out."""
+    The stretch before the first barline holds the clef etc. and the first bar; a stretch whose
+    next barline is followed by a clef within 3 spaces is a prefatory staff (incipit):
+    everything up to that barline is left out.  A stretch with a head or rest is a bar.
+    Round 2 (empty=True): a stretch without one is a bar too when it lies between two barlines,
+    after the staff's leading clef / key / time signs, and is at least EMPTY_MIN spaces wide
+    (whole-bar and multi-bar rests the detector does not call rests; round 1 dropped them and
+    lost the staff's bar count: 34 of the 44 Haydn test staves with another bar count were one
+    bar short); empty stretches split by a "repeat" barline are one bar (the serifs of a
+    multi-bar rest read as thick barlines).  Measured on the Haydn train pages (% 4 in {0, 2}):
+    staves with the label's bar count 701 -> 771 of 805; NBA training rows 1,100 -> 1,102 of
+    1,114.  Such a bar has no events: the decoder leaves it open ("empty")."""
     bl = barlines(maps, nds)
     W = maps.shape[2]
     cuts = [(-1, -1, None)] + bl
     segs = []
-    for (a0, a1, _k), nxt in zip(cuts, cuts[1:] + [(W, W, None)]):
+    for (a0, a1, ak), nxt in zip(cuts, cuts[1:] + [(W, W, None)]):
         lo, hi = a1 + 1, nxt[0] - 1
         if hi - lo < PX_SP:
             continue
-        segs.append((lo, hi, nxt[2]))
+        segs.append((lo, hi, nxt[2], ak))
     clefs = [d for d in nds if d["kind"] == "clef"]
     start = 0
-    for k, (lo, hi, _kind) in enumerate(segs[:-1]):
+    for k, (lo, hi, _kind, _ak) in enumerate(segs[:-1]):
         nlo = segs[k + 1][0]
         if any(nlo - PX_SP <= c["x0"] <= nlo + 3 * PX_SP for c in clefs) and \
                 any(c["x1"] < hi for c in clefs):
             start = k + 1                # a clef right after this barline: a new staff start
+    evx = [d["cx"] for d in nds if d["kind"] in EVENT_KINDS and _in_staff(d)]
+    x_first = min(evx + [W])
+    pre = [d["x1"] for d in nds if d["kind"] in PRE_KINDS and d["cx"] < x_first
+           and abs(d["cy"] - CENTRE) <= 3 * PX_SP]
+    x_pre = max(pre) if pre else 0
     out = []
-    for lo, hi, kind in segs[start:]:
-        ev = [d for d in nds if d["kind"] in EVENT_KINDS and lo <= d["cx"] <= hi
-              and _in_staff(d)]
-        if ev:
+    prev_empty = False
+    for lo, hi, kind, ak in segs[start:]:
+        if any(lo <= x <= hi for x in evx):
             out.append((lo, hi, kind))
+            prev_empty = False
+            continue
+        if not empty:
+            continue
+        inner = ak is not None and kind is not None and lo >= x_pre
+        if not inner or (hi - lo < EMPTY_MIN * PX_SP and not prev_empty):
+            prev_empty = False
+            continue
+        if prev_empty and ak == "repeat":
+            out[-1] = (out[-1][0], hi, kind)
+        else:
+            out.append((lo, hi, kind))
+        prev_empty = True
     return out
 
 
@@ -296,6 +326,10 @@ REL = {
     # was clear (round g1 read mixed 16th / 32nd groups badly); the count per stem is labelled
     # for every stem of a matched head
     "stem_nbeam": ("stem", None, 5),
+    # round 2: the same head-arc pair seen at the arc's END (crop centred on the arc's right
+    # end: the head it lands on, the barline it crosses, the staff end it runs to); the
+    # decoder averages the two links' logits
+    "tie_end": ("head", "arc", 2),
 }
 REL_ID = {r: k for k, r in enumerate(REL)}
 REST_VALUES = [None, 0, 1, 2, 4, 8, 16, 32, 64]
@@ -374,6 +408,7 @@ def candidates(nds):
             if h["cx"] - 0.5 * S <= c["lx"] <= h["x1"] + 2.5 * S and \
                     abs(c["ly"] - h["cy"]) <= 2.5 * S and c["x1"] > h["x1"]:
                 out.append(("head_tie", h["i"], c["i"]))
+                out.append(("tie_end", h["i"], c["i"]))
     for k, h in enumerate(heads):
         for g in heads[k + 1:]:
             if abs(g["cx"] - h["cx"]) <= 2.2 * S and abs(g["cy"] - h["cy"]) <= 7 * S:
@@ -400,7 +435,7 @@ CROP = 40                     # 5 spaces
 N_CH = 9
 CH_GROUPS = [None, (2,), (16,), (3,), (13, 14), (5, 4, 29, 30, 31, 6, 7, 11, 9),
              (12, 15, 17, 26, 27, 28)]
-N_GEO = 24
+N_GEO = 32
 
 
 def channel_stack(maps, grey):
@@ -426,6 +461,8 @@ def pair_centre(rel, a, b, nds):
         return a["cx"], float(far)
     if rel == "head_tie":
         return (a["x1"] + b["x0"]) / 2 + 0.5 * PX_SP, (a["cy"] + b["cy"]) / 2
+    if rel == "tie_end":
+        return b["rx"], b["ry"]
     return (a["cx"] + b["cx"]) / 2, (a["cy"] + b["cy"]) / 2
 
 
@@ -447,13 +484,67 @@ def crop(stack, rel, a, b, nds):
     sx1, sy1 = min(W, x0 + CROP), min(H, y0 + CROP)
     if sx1 > sx0 and sy1 > sy0:
         img[:7, sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = stack[:, sy0:sy1, sx0:sx1]
-    _paste_mask(a, cx, cy, img[7])
+    if rel == "tie_end":
+        # node A's mask: the head the arc lands on (often outside the crop: then empty)
+        t = tie_head(a, b, nds)
+        if t is not None:
+            _paste_mask(t, cx, cy, img[7])
+    else:
+        _paste_mask(a, cx, cy, img[7])
     if b is not None:
         _paste_mask(b, cx, cy, img[8])
     g = geo(rel, a, b)
-    if rel == "head_tie":
+    if rel in ("head_tie", "tie_end"):
         g[20:24] = tie_target(a, b, nds)
+        g[24:32] = tie_feats(a, b, nds)
     return img, g
+
+
+def tie_head(h, arc, nds):
+    """the head nearest the arc's right end among the staff's heads right of h (or None)."""
+    tg = [g for g in nds if g["kind"] == "head" and g["cx"] > h["cx"] + PX_SP and _in_staff(g)]
+    if not tg:
+        return None
+    return min(tg, key=lambda g: ((g["cx"] - arc["rx"]) ** 2 + (g["cy"] - arc["ry"]) ** 2, g["cx"]))
+
+
+def tie_feats(h, arc, nds):
+    """round 2: where the arc of a head-arc pair goes (8 numbers): the detector's tie share of
+    the arc's pixels; a barline between the head and the arc's right end; the nearest barline
+    right of the head against the arc's right end (spaces, clipped -2..4, / 4); the arc ends
+    with no head of the staff after it (runs to the staff end: an open-ended tie) ; the staff's
+    next head after h (next column) has h's position (1 / 0, -1 none); that head's left edge
+    against the arc's right end (spaces, clipped +-5, / 5); the head columns strictly under the
+    arc (clipped 4, / 4: a tie spans none, a slur mostly some); the arc's sag (mean row against
+    its ends' mean row, spaces: > 0 below)."""
+    S = PX_SP
+    out = np.zeros(8, np.float32)
+    out[0] = arc.get("tie_share", 0.0)
+    bls = sorted(d["cx"] for d in nds if d["kind"] == "bar" and d["y1"] - d["y0"] >= 2 * S
+                 and d["cx"] > h["x1"])
+    out[1] = 1.0 if any(x < arc["rx"] for x in bls) else 0.0
+    out[2] = max(-2.0, min(4.0, (bls[0] - arc["rx"]) / S)) / 4 if bls else 1.0
+    later = [g for g in nds if g["kind"] == "head" and _in_staff(g) and g["cx"] > h["cx"] + 0.6 * S]
+    out[3] = 0.0 if any(g["cx"] > arc["rx"] - 0.5 * S for g in later) else 1.0
+    if later:
+        x_n = min(g["cx"] for g in later)
+        col = [g for g in later if g["cx"] <= x_n + 0.6 * S]
+        nxt = min(col, key=lambda g: (abs(g["pos"] - h["pos"]), g["cy"]))
+        out[4] = 1.0 if nxt["pos"] == h["pos"] else 0.0
+        out[5] = max(-5.0, min(5.0, (nxt["x0"] - arc["rx"]) / S)) / 5
+        under = sorted(g["cx"] for g in later if g["cx"] < arc["rx"] - 1.0 * S)
+        ncol, last = 0, None
+        for x in under:
+            if last is None or x - last > 0.6 * S:
+                ncol += 1
+            last = x
+        out[6] = min(ncol, 4) / 4
+    else:
+        out[4] = -1.0
+        out[5] = 1.0
+    ys = arc["pix"][0].astype(np.float32)
+    out[7] = max(-3.0, min(3.0, (float(ys.mean()) - (arc["ly"] + arc["ry"]) / 2) / S))
+    return out
 
 
 def tie_target(h, arc, nds):

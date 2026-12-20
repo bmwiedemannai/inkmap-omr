@@ -19,7 +19,11 @@ Figures (JSON + a markdown table on stdout):
                   over the answered bars and over every bar of a compared staff
 Usage:
   graph_eval.py --labels DIR[,DIR] --graph G.jsonl --m9 M.jsonl --out OUT.json
-                [--split all|hparts-test] [--name NAME] [--sample N --sample-out S.jsonl]
+                [--split all|hparts-test|hparts-fresh] [--name NAME] [--sample N --sample-out S.jsonl]
+                [--overrides labelfix/apply_overrides.py]
+  graph_eval.py --syn S.jsonl --out OUT.json     (graph_read evalsyn output: per kind of bar
+                (two voices = the label has v1 / v2 marks, the rest): bars, staves with the
+                label's bar count, answered, all right among answered)
 """
 import argparse
 import json
@@ -31,6 +35,43 @@ import numpy as np
 
 from . import reader_tokens as T
 from .reader_markeval import label_bars, load_rows, norm_bar, split_bars, strip_marks, ev_notes
+
+
+def OVERRIDE_HOOK(mod, rows):
+    """agent A's corrected labels (work/readerx/labelfix): Overrides().apply_rows(rows) in place
+    (replaced bars get the fixed tokens, dropped / unclear bars are not scored)."""
+    ov = mod.Overrides()
+    ov.apply_rows(rows)
+    print("overrides applied:", dict(ov.applied), file=sys.stderr)
+    return rows
+
+
+def retie_tokens(toks, tt):
+    """a bar's tokens with the ties of tt ({event index: tied}) set: "~" after the k-th event's
+    value, dots and t3 inserted or removed (grace values skipped)."""
+    out, k, i, grace = [], -1, 0, False
+    while i < len(toks):
+        t = toks[i]
+        out.append(t)
+        i += 1
+        if t == "g":
+            grace = True
+            continue
+        if t[0] == "d" and t[1:].isdigit():
+            if grace:
+                grace = False
+                continue
+            k += 1
+            while i < len(toks) and toks[i] in (".", "..", "t3"):
+                out.append(toks[i])
+                i += 1
+            has = i < len(toks) and toks[i] == "~"
+            want = tt.get(k, has)
+            if has:
+                i += 1
+            if want:
+                out.append("~")
+    return out
 
 
 def bar_eq(a, b):
@@ -71,13 +112,63 @@ def ece(conf, ok, bins=10):
     return round(float(e), 4), tab
 
 
+def syn_summary(path, out):
+    c = Counter()
+    conf, ok = [], []
+    for line in open(path):
+        x = json.loads(line)
+        rd = split_bars(x["rd"])
+        cmp_ = x["n_rd"] == x["n_lab"]
+        for b, lb in enumerate(x["lab"]):
+            kind = "two_voice" if any(t in ("v1", "v2") for t in lb) else "one_voice"
+            if any(t.startswith("?") or t == "sm" for t in lb):
+                kind += "_flagged"
+            c[f"{kind}_bars"] += 1
+            if not cmp_:
+                c[f"{kind}_staff_bar_count"] += 1
+                continue
+            g = x["bars"][b]
+            if g["open"] is not None:
+                c[f"{kind}_open_{g['open']}"] += 1
+                continue
+            right = bar_eq(lb, rd[b])
+            c[f"{kind}_answered"] += 1
+            c[f"{kind}_all_right"] += right
+            conf.append(g["conf"])
+            ok.append(right)
+    res = {"counts": dict(sorted(c.items())), "ece_answered": ece(conf, ok)[0]}
+    for k in ("two_voice", "one_voice"):
+        n, a, r = c[f"{k}_bars"], c[f"{k}_answered"], c[f"{k}_all_right"]
+        res[k] = {"bars": n, "answered": a, "answered_pct": round(100 * a / n, 2) if n else None,
+                  "all_right_pct_of_answered": round(100 * r / a, 2) if a else None}
+    json.dump(res, open(out, "w"), indent=1, sort_keys=True)
+    print(json.dumps({k: res[k] for k in ("two_voice", "one_voice")}))
+
+
+def load_overrides(path):
+    """labelfix/apply_overrides.py (agent A, round 2): its function that every scorer calls
+    on its label rows; None without --overrides."""
+    if not path:
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("apply_overrides", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--labels", required=True)
-    ap.add_argument("--graph", required=True)
-    ap.add_argument("--m9", required=True)
+    ap.add_argument("--syn", default=None)
+    ap.add_argument("--labels")
+    ap.add_argument("--graph")
+    ap.add_argument("--m9")
+    ap.add_argument("--overrides", default=None)
+    ap.add_argument("--tie-text", default=None,
+                    help="checked BWV 248 text dir: NBA label ties replaced by the text's (diagnostic: the NBA "
+                    "labels leave out most ties over a barline)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--split", choices=("all", "hparts-test"), default="all")
+    ap.add_argument("--split", choices=("all", "hparts-test", "hparts-fresh"), default="all")
     ap.add_argument("--name", default="")
     ap.add_argument("--third", default=None,
                     help="a third reader's staves file (e.g. reader v4, or homr where readings exist): "
@@ -85,16 +176,36 @@ def main():
     ap.add_argument("--sample", type=int, default=0, help="seeded sample of N graph-wrong answered bars")
     ap.add_argument("--sample-out", default=None)
     a = ap.parse_args()
-    from .graph_labels import hparts_test
-    rows = [r for r in load_rows(a.labels) if a.split == "all" or hparts_test(r)]
+    if a.syn:
+        return syn_summary(a.syn, a.out)
+    from .graph_labels import hparts_test, hparts_fresh
+    sel = {"all": lambda r: True, "hparts-test": hparts_test, "hparts-fresh": hparts_fresh}[a.split]
+    rows = [r for r in load_rows(a.labels) if sel(r)]
+    ov = load_overrides(a.overrides)
+    if ov is not None:
+        rows = OVERRIDE_HOOK(ov, rows)
     gs, ms = load_staves(a.graph), load_staves(a.m9)
     ts = load_staves(a.third) if a.third else None
     c = Counter()
     conf_ans, ok_ans, conf_all, ok_all = [], [], [], []
     wrong_bars = []
+    if a.tie_text:
+        from .graph_labels import BwvText, text_ties
+        btext = BwvText(a.tie_text)
     for r in rows:
         k = (r.get("src"), r["id"], r["j"])
         lab, truth = label_bars(r)
+        if a.tie_text:
+            new = []
+            for b, lb in enumerate(lab):
+                tb = r["bars"][b].get("bar") if b < len(r["bars"]) else None
+                tt = text_ties((T.parse(lb)[3] or [[]])[0], btext.bar(int(r.get("mvt") or 0), r.get("voice") or "", tb,
+                                                                       r["bars"][b].get("truth"))) \
+                    if tb is not None and truth[b] is not None else {}
+                nb = retie_tokens(lb, tt) if tt else lb
+                c["tie_text_bars_changed"] += nb != lb
+                new.append(nb)
+            lab = new
         g, m = gs.get(k), ms.get(k)
         c["staves"] += 1
         g_cmp = g is not None and g["n_rd"] == len(lab)
