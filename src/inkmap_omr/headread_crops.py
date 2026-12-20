@@ -7,7 +7,7 @@ head reader's candidates marked (green note, blue rest, red false, grey grace) a
 lines: label, head reader, M9.  Montages of 5 bars per PNG.
 
 usage: headread_crops.py --dump BARS.jsonl --labels DIR[,DIR] --model M.pt --out DIR [--n 30]
-                         [--seed 20261220] [--state answered_wrong|agree_wrong|caught|false_alarm]
+                         [--seed 20261220] [--state answered_wrong|wrong_not_agreed|agree_wrong|caught|false_alarm]
 """
 import argparse
 import json
@@ -39,6 +39,9 @@ def main():
     bars = [b for b in bars if (b.get("src") or "").startswith(a.src_prefix)]
     if a.state == "answered_wrong":
         pick = [b for b in bars if "new" in b and not b.get("open") and not b["new_right"]]
+    elif a.state == "wrong_not_agreed":
+        pick = [b for b in bars if "new" in b and not b.get("open") and not b["new_right"]
+                and b.get("state") != "agree"]
     elif a.state == "agree_wrong":
         pick = [b for b in bars if b.get("state") == "agree" and not b.get("m9_right")]
     elif a.state == "caught":
