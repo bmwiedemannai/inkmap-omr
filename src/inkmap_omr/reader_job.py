@@ -413,6 +413,11 @@ def main():
     # differ from torch's in a few pixels (conf on 1-2 bars per job), so the runtime is in
     # the output and in the map cache's file names. Without a matching export the
     # checkpoint runs in torch (a note on stderr).
+    ap.add_argument("--headread", default=None,
+                    help="head reader model (headread_model.py, prototype of 20 Dec 2026): the bars "
+                    "of every staff are the head reader's; clef, key and time come from the "
+                    "--model reader's reading of the same strip.  A bar the head reader leaves "
+                    "open has conf 0 and hr_open (the reason) in the output")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -462,6 +467,11 @@ def main():
     maps_memo = {}                      # image -> class maps, shared by both readers
     ledger_bad = {}                     # bar id -> a ledger-line mismatch (--ledger-check)
     info = {}
+
+    hr_model = None
+    if a.headread:
+        from .headread_model import load as hr_load
+        hr_model = hr_load(a.headread)[0]
 
     def read_with(model_path, t0):
         """the reader_job output of one reader model (and the clock)."""
@@ -586,6 +596,9 @@ def main():
                     torch.set_num_threads(a.threads)
                 if a.run_repair == "on":
                     apply_run_repair(r, maps, bar_q=usual_q.get(part))
+                if hr_model is not None:
+                    from .headread_model import job_r
+                    r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part))
                 own_clef, own_key, rb = staff_bars(r)
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
                 # and the ink report count them
@@ -610,7 +623,13 @@ def main():
                     if n_dec != a.threads:
                         torch.set_num_threads(a.threads)
                     t0 = tick("shift", t0)
-                staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
+                if hr_model is not None:
+                    # the head reader's open reasons, parallel to rb (bars with an event)
+                    hr_open = [b["open"] for b in r["hr"] if T.parse(["<bos>"] + b["toks"])[3][0]]
+                else:
+                    hr_open = None
+                staves.append({"hr_open": hr_open,
+                               "part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
                                "heads": hc, "ink": ink, "place": place})
@@ -684,6 +703,8 @@ def main():
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
+                if st.get("hr_open") is not None:
+                    result[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
                 if st.get("ink") is not None:
                     result[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
@@ -695,6 +716,8 @@ def main():
                 pages[st["page"]]["bars_aligned"] += 1
         out = {"version": 1, "model": os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
+               **({"headread": os.path.basename(a.headread), "headread_sha256": sha256(a.headread)}
+                  if a.headread else {}),
                "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
                "detector_runtime": runtime,
                "clef": a.clef, **({"part_clefs": dict(sorted(told.items()))} if told else {}),
