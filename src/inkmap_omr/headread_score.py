@@ -151,6 +151,9 @@ def main():
     ap.add_argument("--fit-calib", default=None, help="write the Platt fit of this run to FILE")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dump", default=None)
+    ap.add_argument("--carry", action="store_true",
+                    help="carry a tie on a staff's last note to the next system's first note "
+                    "(headread.carry_ties): dropped when that note is not on the tied pitch step")
     ap.add_argument("--overrides", default=None,
                     help="labelfix overrides.jsonl (round 2, part A): corrected labels; the "
                     "apply_overrides.py next to it is used")
@@ -167,6 +170,17 @@ def main():
         m_, v_ = (int(x) for x in a.pages_mod.split(":"))
         rows = [r for r in rows if page_index(r["id"]) is not None and page_index(r["id"]) % m_ == v_]
     m9, new = load_staves(a.m9), load_staves(a.new)
+    carry = None
+    if a.carry:
+        # ties on a staff's last note checked against the next system's first note (headread.
+        # carry_ties); the clefs from M9's reading (as reader_job --headread takes them)
+        from .headread import carry_ties, next_staff
+        clefs = {}
+        for k, x in m9.items():
+            c = next((t[5:] for t in x["rd"] if t.startswith("clef:")), None)
+            if c:
+                clefs[k] = c
+        carry = carry_ties(new, next_staff(ME.load_rows(a.labels)), clefs)
     homr = {}
     if a.homr:
         for line in open(a.homr):
@@ -285,6 +299,8 @@ def main():
     out = {"counts": dict(sorted(st.items())), "conf_min": a.conf_min}
     if ov is not None:
         out["overrides"] = {"file": a.overrides, "applied": dict(sorted(ov.applied.items()))}
+    if carry is not None:
+        out["carry"] = dict(sorted(carry.items()))
     s = st
     out["standalone"] = {
         "m9": {"staves_compared": s["staves_m9_compared"], "bars": s["m9_bars"],

@@ -1014,6 +1014,72 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
     return out
 
 
+def next_staff(rows):
+    """{(src, id, j): (src, id, j) of the next system's staff of the same part} where the label
+    rows know it: NBA rows (voice, mvt, bar numbers) by the next bar number; Haydn part books
+    (rows with a unit) the next staff of the page, or the first staff of the next page."""
+    out = {}
+    by = {}
+    for r in rows:
+        k = (r.get("src"), r["id"], r["j"])
+        if r.get("unit"):
+            by.setdefault(("u", r.get("src")), []).append(k)
+        elif r.get("bars"):
+            by.setdefault(("b", r.get("src"), r.get("mvt"), r.get("voice")), {})[r["bars"][0]["bar"]] = (k, r)
+    for g, v in by.items():
+        if g[0] == "u":
+            ks = set(v)
+            for src, pid, j in v:
+                n = (src, pid, j + 1)
+                pi = page_index(pid)
+                if n not in ks and pi is not None:
+                    n = (src, pid[:len(pid) - len(pid.rsplit("-", 1)[-1])] + "%03d" % (pi + 1), 0)
+                if n in ks:
+                    out[(src, pid, j)] = n
+        else:
+            for _b, (k, r) in v.items():
+                nb = r["bars"][-1]["bar"] + 1
+                if nb in v:
+                    out[k] = v[nb][0]
+    return out
+
+
+def carry_ties(new, nxt, clefs):
+    """a tie on a staff's last note leaves the staff: it is carried to the next system's first
+    note where that staff is read (nxt, the head reader's reading in new) and its clef known
+    (clefs: {key: clef}, e.g. from M9's reading): kept when that first event is a note with a head
+    on the tied pitch step, dropped (a slur) when it is a rest or has none.  new: {key: staves
+    record with "rd"}, changed in place.  -> Counter of what was done."""
+    st = Counter()
+    for k, x in new.items():
+        toks = x["rd"]
+        bars = [i for i, t in enumerate(toks) if t == "|"]
+        if not bars or bars[-1] < 1 or toks[bars[-1] - 1] != "~":
+            continue
+        st["end_ties"] += 1
+        n = nxt.get(k)
+        if n is None or n not in new or clefs.get(k) not in T.CLEF_BOTTOM or \
+                clefs.get(n) not in T.CLEF_BOTTOM:
+            st["unknown"] += 1
+            continue
+        lo = bars[-2] + 1 if len(bars) > 1 else 0
+        ev = (T.parse(["<bos>"] + [t for t in toks[lo:bars[-1] + 1] if t not in ("<bos>",)])[3] or [[]])[0]
+        nb = (T.parse(["<bos>"] + [t for t in new[n]["rd"] if t not in ("<bos>", "<eos>")])[3] or [[]])
+        if not ev or not nb or not nb[0]:
+            st["unknown"] += 1
+            continue
+        steps = {T.CLEF_BOTTOM[clefs[k]] + p for p, _a in (ev[-1].get("heads") or [(ev[-1]["pos"], None)])}
+        f = nb[0][0]
+        nsteps = set() if f["kind"] == "rest" else \
+            {T.CLEF_BOTTOM[clefs[n]] + p for p, _a in (f.get("heads") or [(f["pos"], None)])}
+        if steps & nsteps:
+            st["kept"] += 1
+        else:
+            x["rd"] = toks[:bars[-1] - 1] + toks[bars[-1]:]
+            st["dropped"] += 1
+    return st
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)

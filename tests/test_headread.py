@@ -271,6 +271,24 @@ def test_tie_from_the_partner_head():
     assert sum(b["toks"].count("~") for b in bars) == 0  # the flag says no tie anywhere
 
 
+def test_carry_tie_to_the_next_system():
+    rows = [{"src": "bkp-fl", "id": "p-001", "j": 0, "unit": "u"}, {"src": "bkp-fl", "id": "p-001", "j": 1, "unit": "u"},
+            {"src": "bkp-fl", "id": "p-002", "j": 0, "unit": "u"},
+            {"src": "nba", "id": "n-1", "j": 3, "mvt": 1, "voice": "Ob1", "bars": [{"bar": 1}, {"bar": 2}]},
+            {"src": "nba", "id": "n-2", "j": 3, "mvt": 1, "voice": "Ob1", "bars": [{"bar": 3}]}]
+    nx = H.next_staff(rows)
+    assert nx == {("bkp-fl", "p-001", 0): ("bkp-fl", "p-001", 1), ("bkp-fl", "p-001", 1): ("bkp-fl", "p-002", 0),
+                  ("nba", "n-1", 3): ("nba", "n-2", 3)}, nx
+    new = {("bkp-fl", "p-001", 0): {"rd": ["<bos>", "p4", "d2", "|", "p4", "d2", "~", "|", "<eos>"]},
+           ("bkp-fl", "p-001", 1): {"rd": ["<bos>", "p4", "d2", "|", "p2", "d2", "~", "|", "<eos>"]},
+           ("bkp-fl", "p-002", 0): {"rd": ["<bos>", "r", "d2", "|", "<eos>"]}}
+    clefs = {k: "treble" for k in new}
+    st = H.carry_ties(new, nx, clefs)
+    assert st == {"end_ties": 2, "kept": 1, "dropped": 1}, st
+    assert new[("bkp-fl", "p-001", 0)]["rd"].count("~") == 1          # p4 -> p4: a tie
+    assert new[("bkp-fl", "p-001", 1)]["rd"].count("~") == 0          # p2 -> a rest: a slur
+
+
 if __name__ == "__main__":
     for k, f in sorted(globals().items()):
         if k.startswith("test_"):
