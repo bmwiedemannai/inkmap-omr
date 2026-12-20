@@ -46,23 +46,33 @@ def block(i, o):
 
 
 class PairNet(nn.Module):
-    def __init__(self, width=32):
+    """n_rel / n_out: the relations a checkpoint was trained with (an older checkpoint knows a
+    prefix of graph_nodes.REL; its outputs are padded with -1e4 for the newer relations, which
+    graph_read does not ask it for)."""
+
+    def __init__(self, width=32, n_rel=None, n_out=None):
         super().__init__()
+        n_rel = n_rel or N_REL
+        n_out = n_out or N_OUT
+        self.n_rel, self.n_out = n_rel, n_out
         w = width
         self.cnn = nn.Sequential(block(G.N_CH, w), nn.MaxPool2d(2), block(w, 2 * w), nn.MaxPool2d(2),
                                  block(2 * w, 3 * w), nn.MaxPool2d(2), block(3 * w, 4 * w))
         self.geo = nn.Sequential(nn.Linear(G.N_GEO, 64), nn.ReLU(inplace=True), nn.Linear(64, 64),
                                  nn.ReLU(inplace=True))
-        self.rel = nn.Embedding(N_REL, 16)
+        self.rel = nn.Embedding(n_rel, 16)
         self.head = nn.Sequential(nn.Linear(8 * w + 64 + 16, 256), nn.ReLU(inplace=True),
-                                  nn.Dropout(0.1), nn.Linear(256, N_OUT))
-        self.register_buffer("temp", torch.ones(N_REL))
+                                  nn.Dropout(0.1), nn.Linear(256, n_out))
+        self.register_buffer("temp", torch.ones(n_rel))
 
     def forward(self, img, geo, rel):
         x = self.cnn(img)
         x = torch.cat([x.mean((2, 3)), x.amax((2, 3))], 1)
         g = self.geo(geo.clamp(-20, 20))
-        return self.head(torch.cat([x, g, self.rel(rel)], 1))
+        lo = self.head(torch.cat([x, g, self.rel(rel.clamp(max=self.n_rel - 1))], 1))
+        if self.n_out < N_OUT:
+            lo = torch.cat([lo, lo.new_full((lo.shape[0], N_OUT - self.n_out), -1e4)], 1)
+        return lo
 
 
 _MASK = {}
@@ -79,7 +89,8 @@ def rel_mask(device):
 
 def masked_logits(model, img, geo, rel):
     lo = model(img, geo, rel)
-    return lo / model.temp[rel][:, None] + rel_mask(lo.device)[rel]
+    t = torch.cat([model.temp, model.temp.new_ones(N_REL - model.n_rel)]) if model.n_rel < N_REL else model.temp
+    return lo / t[rel][:, None] + rel_mask(lo.device)[rel]
 
 
 def probs(model, img, geo, rel):
@@ -286,10 +297,12 @@ def cmd_train(a):
 
 def load(path, device="cpu"):
     ck = torch.load(path, map_location=device, weights_only=False)
-    assert ck["rel"] == list(G.REL), "relation list differs from graph_nodes.REL"
-    m = PairNet(ck["width"])
+    k = len(ck["rel"])
+    assert ck["rel"] == list(G.REL)[:k], "relation list is not a prefix of graph_nodes.REL"
+    m = PairNet(ck["width"], n_rel=k, n_out=sum(ck["n_cls"]))
     m.load_state_dict(ck["model"])
     m.eval()
+    m.rels = list(ck["rel"])
     return m.to(device)
 
 

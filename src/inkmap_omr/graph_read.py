@@ -57,6 +57,8 @@ class GraphReader:
     def score(self, stack, nds, cands):
         by = {d["i"]: d for d in nds}
         P = {}
+        known = set(self.model.rels)
+        cands = [c for c in cands if c[0] in known]    # an older model: its relations only
         if not cands:
             return P
         imgs, geos, rels = [], [], []
