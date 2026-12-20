@@ -281,15 +281,6 @@ def job_dump(a):
     v3 = json.load(open(f"{W}/synth/e11c/model_v3/reader_rows_v3_bwvscan.json"))
     off = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in v3}
     ov = load_overrides(a.overrides) if a.overrides else None
-    btext = None
-    if a.tie_text:
-        # the checked BWV 248 text's ties (graph_labels.text_ties, agent C, round 2): the NBA
-        # labels leave out most ties over a barline
-        from .graph_labels import BwvText, text_ties
-        from .graph_eval import retie_tokens
-        btext = BwvText(a.tie_text)
-    hn = HomrNBA(a.homr_nba) if a.homr_nba else None
-    tstat = collections.Counter()
     fix = {(r["source"], r["movement"], r["part"], r["bar"]): r for r in ov.bwv_rows(v3)} \
         if ov else None
     n = 0
