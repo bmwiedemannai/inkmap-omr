@@ -151,6 +151,9 @@ def main():
     ap.add_argument("--fit-calib", default=None, help="write the Platt fit of this run to FILE")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dump", default=None)
+    ap.add_argument("--tie-text", default=None,
+                    help="the checked BWV 248 text (headread_text): the NBA label bars' ties replaced by "
+                    "the text's (applied after --overrides); the NBA labels leave out most ties over a barline")
     ap.add_argument("--carry", action="store_true",
                     help="carry a tie on a staff's last note to the next system's first note "
                     "(headread.carry_ties): dropped when that note is not on the tied pitch step")
@@ -187,6 +190,10 @@ def main():
             x = json.loads(line)
             homr[(x.get("src"), x["id"], x["j"], x["bar"])] = x
     hn = HomrNBA(a.homr_nba) if a.homr_nba else None
+    btext = None
+    if a.tie_text:
+        from .headread_text import BwvText, retie_row_bars
+        btext = BwvText(a.tie_text)
     cal = json.load(open(a.calib)) if a.calib else None
     st = Counter()
     calib = []
@@ -194,6 +201,9 @@ def main():
     for r in rows:
         key = (r.get("src"), r["id"], r["j"])
         lab_bars, truth = ME.label_bars(r)
+        if btext is not None and r.get("src") in ("nba", "nba2"):
+            lab_bars, nch = retie_row_bars(r, lab_bars, btext, only=[t is not None for t in truth])
+            st["tie_text_bars_changed"] += nch
         xm, xn = m9.get(key), new.get(key)
         st["staves"] += 1
         mb = ME.split_bars(xm["rd"]) if xm else None

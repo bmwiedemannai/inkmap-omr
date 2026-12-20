@@ -777,6 +777,11 @@ def cmd_build(a):
     k, n = (int(x) for x in a.shard.split("/"))
     excl = {int(x) for x in a.exclude_mvts.split(",") if x}
     pm = pages_mod(a.pages_mod)
+    btext = None
+    if a.bwv_text:
+        # round 2b: NBA / BWV label ties from the checked BWV 248 text (headread_text)
+        from .headread_text import BwvText, retie_row_bars
+        btext = BwvText(a.bwv_text)
     st = Counter()
     rows = []
     for spec in a.rows.split(","):
@@ -798,6 +803,9 @@ def cmd_build(a):
             st["rows_out_test_page"] += 1
             continue
         bars, use = label_bar_tokens(r)
+        if btext is not None:
+            bars, nch = retie_row_bars(r, bars, btext, only=use)
+            st["bars_tie_text_changed"] += nch
         if not any(use):
             st["rows_no_trained_bar"] += 1
             continue
@@ -1177,6 +1185,9 @@ def main():
     b.add_argument("--shard", default="0/1")
     b.add_argument("--exclude-mvts", default="")
     b.add_argument("--pages-mod", default="")
+    b.add_argument("--bwv-text", default="",
+                   help="the checked BWV 248 text dir: the label bars' ties replaced by the text's "
+                   "(NBA / BWV rows; headread_text)")
     b.set_defaults(fn=cmd_build)
     b = sub.add_parser("build-synth")
     b.add_argument("--synth", required=True)

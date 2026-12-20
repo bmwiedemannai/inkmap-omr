@@ -331,6 +331,26 @@ def test_carry_tie_to_the_next_system():
     assert new[("bkp-fl", "p-001", 1)]["rd"].count("~") == 0          # p2 -> a rest: a slur
 
 
+def test_text_ties_and_retie():
+    """the BWV 248 text's ties (headread_text, ported from graphread 1b72ecf)"""
+    from fractions import Fraction as F_
+    from inkmap_omr import headread_text as X
+    from inkmap_omr import reader_tokens as T
+    toks = ["p4", "d4", "~", "p4", "d8", "p2", "d8", "p3", "d2", "|"]
+    ev = T.parse(toks)[3][0]
+    tbar = [(F_(0), 64, F_(3, 2), False), (F_(3, 2), 64, F_(1, 2), False), (F_(2), 62, F_(2), True)]
+    assert X.text_ties(ev, tbar) == {0: True, 1: False, 2: False, 3: True}
+    assert X.text_ties(ev, tbar[:2]) == {}
+    assert X.retie_tokens(toks, X.text_ties(ev, tbar)) == ["p4", "d4", "~", "p4", "d8", "p2", "d8", "p3", "d2", "~", "|"]
+    bt = X.BwvText("/nonexistent")
+    bt.cache[(21, "B")] = [[(F_(0), None, F_(4), False)], [(F_(0), 55, F_(2), True), (F_(2), 55, F_(1), False),
+                                                           (F_(3), 57, F_(1), False)]]
+    assert bt.bar(21, "B", 3, "G3/3 A3/1") is bt.cache[(21, "B")][1]
+    r = {"mvt": 21, "voice": "B", "bars": [{"bar": 3, "truth": "G3/3 A3/1"}]}
+    nb, n = X.retie_row_bars(r, [["p2", "d2", "p2", "d4", "p3", "d4", "|"]], bt)
+    assert nb == [["p2", "d2", "~", "p2", "d4", "p3", "d4", "|"]] and n == 1
+
+
 if __name__ == "__main__":
     for k, f in sorted(globals().items()):
         if k.startswith("test_"):
