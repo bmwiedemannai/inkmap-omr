@@ -56,6 +56,12 @@ Output (--out): {"version": 1, "model": path, "model_sha256": ...,
  such bars left alone),
  "pages": [{"image", "staves_found", "staves_used", "bars", "bars_placed",
             "bars_aligned", "staves_layout", "missing": [bbox], "extra": [bbox]}]}
+--vote RULE (reader_vote.py): M9, v4 (--confirm), the head reader (--vote-head) and the graph
+reader (--vote-graph) read the same maps; the bars are M9's, "agrees" is the rule's decision
+(accepted), "why" the reason of an open bar, and per bar "vote": {"agree": readers whose reading
+is the accepted one, "reason", "conf" (weakest link), "status": {reader: agrees / differs / open /
+low_conf / missing}}, "readers": {reader: {"reading", "conf", "open", "homr"}}, "checks": {"fill",
+"heads", "ledger"}, "confirm" (v4 = homr); top level "vote": {"rule", "spec", "readers": models}.
 A bar without an entry has no reader opinion (no staff found near it, a
 clef the reader cannot write, or no partner in the alignment): that is not
 "agrees".
@@ -67,6 +73,7 @@ FILE: the page images and layout files the manifest names, given only so that
 music-farm uploads them with the task (they are read through the manifest).
 """
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -158,6 +165,8 @@ MATCH = 4.0                # a found staff and a homr staff: centres this close 
 
 
 def sha256(path):
+    if path.startswith("graph:"):           # the learned notation graph (graph_read)
+        path = path[6:]
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
@@ -418,6 +427,17 @@ def main():
                     "of every staff are the head reader's; clef, key and time come from the "
                     "--model reader's reading of the same strip.  A bar the head reader leaves "
                     "open has conf 0 and hr_open (the reason) in the output")
+    ap.add_argument("--vote", default=None,
+                    help="vote mode (reader_vote.py, round 2 of 20 Dec 2026): M9 (--model), v4 "
+                    "(--confirm), the head reader (--vote-head) and the graph reader (--vote-graph) "
+                    "each read every staff; per bar the rule decides accepted (agrees) or open "
+                    "(why), with the agreeing readers, the reason and a confidence (vote).  RULE: "
+                    "a preset (r0 = production, r1-r4, r0n) or 'ALL[;K:ANY]', e.g. "
+                    "'homr,m9;1:v4,head@0.9,graph@0.9'; the readers' opinions are kept per bar, so "
+                    "reader_vote rejudge applies another rule offline.  Head, ledger and fill "
+                    "checks are the rule's vetoes (no separate pass)")
+    ap.add_argument("--vote-head", default=None, help="--vote: head reader model (headread_model)")
+    ap.add_argument("--vote-graph", default=None, help="--vote: graph reader model (graph_read)")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -427,6 +447,14 @@ def main():
                     help="page images and layout files, named only so that music-farm "
                          "uploads them")
     a = ap.parse_args()
+    if a.vote:
+        from .reader_vote import parse_rule
+        vote_rule = parse_rule(a.vote)          # a bad rule fails before any reading
+        if a.headread or a.model.startswith("graph:") or a.shift_check:
+            ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
+                     "not with --headread, --model graph: or --shift-check")
+    elif a.vote_head or a.vote_graph:
+        ap.error("--vote-head / --vote-graph need --vote")
     told = {}
     for item in (a.part_clefs or "").split(","):
         if "=" in item:
@@ -435,8 +463,11 @@ def main():
                 told[part.strip()] = CLEF[code.strip()]
     # a model named relative to the work directory (INKMAP_WORK, or the shipped models/),
     # as a work manifest names them
-    for name in ("model", "det") + (("confirm",) if a.confirm != "none" else ()):
+    for name in ("model", "det") + (("confirm",) if a.confirm != "none" else ()) + \
+            tuple(n for n in ("vote_head", "vote_graph") if getattr(a, n)):
         path = getattr(a, name)
+        if path.startswith("graph:"):
+            continue
         if not os.path.isabs(path) and not os.path.exists(path):
             setattr(a, name, D.paths.model(path))
     # read when torch's libgomp loads (torch is imported below, not before)
@@ -468,16 +499,30 @@ def main():
     ledger_bad = {}                     # bar id -> a ledger-line mismatch (--ledger-check)
     info = {}
 
-    hr_model = None
-    if a.headread:
-        from .headread_model import load as hr_load
-        hr_model = hr_load(a.headread)[0]
+    hr_models = {}                      # head reader models by path
+    strip_memo = {}                     # --vote: (model, image, staff) -> decoded strip
 
-    def read_with(model_path, t0):
-        """the reader_job output of one reader model (and the clock)."""
-        model, ck = load(model_path)
-        mode_in = ck.get("input", "maps")
-        prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
+    def read_with(model_path, t0, hr_path=None, prod=True):
+        """the reader_job output of one reader model (and the clock).  hr_path: the head
+        reader's bars replace the model's (clef, key and time stay the model's); prod: the
+        production reader (head check, ink report and shift check are its)."""
+        hr_model = None
+        if hr_path:
+            if hr_path not in hr_models:
+                from .headread_model import load as hr_load
+                hr_models[hr_path] = hr_load(hr_path)[0]
+            hr_model = hr_models[hr_path]
+        graph = None
+        if model_path.startswith("graph:"):
+            # the learned notation graph (graph_read, 20 Dec 2026): one note per head node, no
+            # decoder repairs; bars it leaves open carry "open" (the reason) in the output
+            from .graph_read import GraphReader
+            graph = GraphReader(model_path[6:])
+            model, ck, mode_in, prefix = None, {}, "maps", None
+        else:
+            model, ck = load(model_path)
+            mode_in = ck.get("input", "maps")
+            prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
         det = None
         det_sha = sha256(a.det)
         det_run, runtime = a.det, "onnx" if a.det.endswith(".onnx") else "torch"
@@ -585,31 +630,44 @@ def main():
                 maps, grey = D.strip(cls, gray, found[k], sp, K=K)
                 xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
                 t0 = tick("staves", t0)
-                if n_dec != a.threads:
-                    torch.set_num_threads(n_dec)
-                r = read_strip(model, xin, "cpu", prefix=prefix)
-                t0 = tick("read", t0)
-                if lens:
-                    repair_fill(model, r, lens)
-                t0 = tick("repair", t0)
-                if n_dec != a.threads:
-                    torch.set_num_threads(a.threads)
-                if a.run_repair == "on":
-                    apply_run_repair(r, maps, bar_q=usual_q.get(part))
-                if hr_model is not None:
-                    from .headread_model import job_r
-                    r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part))
+                gbars = None
+                if graph is not None:
+                    res = graph.read(maps, grey, bar_q=usual_q.get(part))
+                    r = {"ids": res["ids"], "p": res["p"]}
+                    gbars = res["bars"]
+                    t0 = tick("read", t0)
+                else:
+                    # --vote: M9's decoded strip is read once and shared with the head reader
+                    memo = (model_path, img, k)
+                    r = copy.deepcopy(strip_memo[memo]) if memo in strip_memo else None
+                    if r is None:
+                        if n_dec != a.threads:
+                            torch.set_num_threads(n_dec)
+                        r = read_strip(model, xin, "cpu", prefix=prefix)
+                        t0 = tick("read", t0)
+                        if lens:
+                            repair_fill(model, r, lens)
+                        t0 = tick("repair", t0)
+                        if n_dec != a.threads:
+                            torch.set_num_threads(a.threads)
+                        if a.run_repair == "on":
+                            apply_run_repair(r, maps, bar_q=usual_q.get(part))
+                        if a.vote:
+                            strip_memo[memo] = copy.deepcopy(r)
+                    if hr_model is not None:
+                        from .headread_model import job_r
+                        r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part))
+                        t0 = tick("headread", t0)
                 own_clef, own_key, rb = staff_bars(r)
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
                 # and the ink report count them
                 place, n_all = bar_places([T.VOCAB[i] for i in r["ids"]])
-                hc = head_counts(maps, n_all) if a.head_check == "on" and \
-                    model_path == a.model else None
+                hc = head_counts(maps, n_all) if a.head_check == "on" and prod else None
                 ink = None
-                if a.ink_report == "on" and model_path == a.model:
+                if a.ink_report == "on" and prod:
                     ink = ink_by_bar(r, maps, grey)
                 rbs = []
-                if a.shift_check and model_path == a.model:
+                if a.shift_check and prod and graph is None:
                     # --shift-check: the same strip moved up and down; a bar whose
                     # notes change is near a decision edge (a head between a line
                     # and a space, a ledger line seen or not)
@@ -632,7 +690,7 @@ def main():
                                "part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
-                               "heads": hc, "ink": ink, "place": place})
+                               "heads": hc, "ink": ink, "place": place, "gbars": gbars})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
                      "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
@@ -705,6 +763,11 @@ def main():
                     "conf": round(float(rb[i][1]), 4)}
                 if st.get("hr_open") is not None:
                     result[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
+                if st.get("gbars") is not None:
+                    gb = st["gbars"][st["place"][i]]
+                    result[mine[n]["id"]]["conf"] = gb["conf"]
+                    if gb["open"]:
+                        result[mine[n]["id"]]["open"] = gb["open"]
                 if st.get("ink") is not None:
                     result[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
@@ -714,31 +777,50 @@ def main():
                     result[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
                 pages[st["page"]]["bars_aligned"] += 1
-        out = {"version": 1, "model": os.path.basename(os.path.dirname(model_path)) + "/"
+        out = {"version": 1, "model": ("graph:" if graph is not None else "")
+               + os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
-               **({"headread": os.path.basename(a.headread), "headread_sha256": sha256(a.headread)}
-                  if a.headread else {}),
+               **({"headread": os.path.basename(hr_path), "headread_sha256": sha256(hr_path)}
+                  if hr_path else {}),
                "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
                "detector_runtime": runtime,
                "clef": a.clef, **({"part_clefs": dict(sorted(told.items()))} if told else {}),
                "key": a.key, "bars": dict(sorted(result.items())), "pages": pages}
         return out, t0
 
-    out, t0 = read_with(a.model, t0)
-    if a.confirm != "none":
-        # the second reader confirms the agreement (reader_confirm.py)
-        second, t0 = read_with(a.confirm, t0)
-        out = confirm(out, second)
-    if a.ledger_check == "on":
-        for k, b in out["bars"].items():
-            if b["agrees"] and ledger_bad.get(k):
-                out["bars"][k] = dict(b, agrees=False, why="ledger")
-        out["ledger_check"] = True
-    if a.head_check == "on":
-        for k, b in out["bars"].items():
-            if b["agrees"] and b.get("heads_ok") is False:
-                out["bars"][k] = dict(b, agrees=False, why="heads")
-        out["head_check"] = True
+    if a.vote:
+        # every reader on the same maps; M9's decoded strips are shared with the head reader
+        from .reader_vote import vote_job
+        outs = {}
+        outs["m9"], t0 = read_with(a.model, t0)
+        if a.confirm != "none":
+            outs["v4"], t0 = read_with(a.confirm, t0, prod=False)
+        if a.vote_head:
+            outs["head"], t0 = read_with(a.model, t0, hr_path=a.vote_head, prod=False)
+        if a.vote_graph:
+            outs["graph"], t0 = read_with("graph:" + a.vote_graph, t0, prod=False)
+        # the checks are the rule's vetoes: ledger (homr's notes), heads and fill (M9's bar)
+        out = vote_job(outs, vote_rule, ledger=ledger_bad if a.ledger_check == "on" else {})
+        if a.ledger_check == "on":
+            out["ledger_check"] = True
+        if a.head_check == "on":
+            out["head_check"] = True
+    else:
+        out, t0 = read_with(a.model, t0, hr_path=a.headread)
+        if a.confirm != "none":
+            # the second reader confirms the agreement (reader_confirm.py)
+            second, t0 = read_with(a.confirm, t0, hr_path=a.headread, prod=False)
+            out = confirm(out, second)
+        if a.ledger_check == "on":
+            for k, b in out["bars"].items():
+                if b["agrees"] and ledger_bad.get(k):
+                    out["bars"][k] = dict(b, agrees=False, why="ledger")
+            out["ledger_check"] = True
+        if a.head_check == "on":
+            for k, b in out["bars"].items():
+                if b["agrees"] and b.get("heads_ok") is False:
+                    out["bars"][k] = dict(b, agrees=False, why="heads")
+            out["head_check"] = True
     if a.run_repair == "on":
         # the bar length each part's repairs used where the reading names no metre
         out["run_repair"] = {"bar_q": dict(sorted(info["repair_bar_q"].items()))}

@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Vote of several readers per bar (round 2 of the reader experiment, 20 Dec 2026).
+
+Readers: homr (the reading itself, where there is one), M9 (the production reader), v4 (its
+production confirmer), the head reader (headread_model) and the notation-graph reader
+(graph_read).  Per bar every reader gives an opinion: its reading (a comparable key: reader_job's
+pitch-level text, or marks-agnostic bar tokens on labelled staves), its confidence, an open reason
+when it declines to answer, and (reader_job) whether its reading equals homr's.  A rule decides
+per bar: accepted or open, with the readers that agree, a reason and a confidence.
+
+Rule (a parameter; a preset name or the spec itself):
+    RULE := ALL [ ";" K ":" ANY ]        ALL, ANY := reader["@"min_conf] ("," ...)*
+The first reader of ALL is the anchor: its reading is the one accepted (homr: homr's bar is
+confirmed; m9: M9's reading).  Every other reader of ALL must agree with the anchor, and at least
+K readers of ANY must agree too.  A reader "agrees" when it has a reading, is not open, its
+confidence is at least min_conf (a reader without a confidence, e.g. reader_markeval staves of
+M9 / v4, passes) and its reading equals the anchor's.  Equality with homr is the reader's own
+reader_job "agrees"; between two readers it is equality of their readings.  Readers named in a
+rule but absent from a bar (no staff found, a homr-less set) do not agree ("missing").
+
+Checks (vetoes, as the production path): an accepted bar is open again when M9's reading does not
+fill the metre (fill_bad; rules that name M9), when homr's notes need ledger lines the detector
+does not see (ledger; rules that name homr) or when a run's head count is off in M9's bar (heads;
+rules that name M9).  Order of the reasons as production: rule, fill_bad, ledger,
+heads.  r0 reproduces the production path's agreed bars exactly (tests/test_vote.py; BWV 248
+held-out: the same 1,022 bars as reader_job --confirm v4 with head and ledger checks).
+
+Confidence of a decision: the weakest link, the smallest confidence among the agreeing readers
+the rule counted (homr 1.0; for K of ANY the K most confident agreeing ones); readers without a
+confidence are left out (None when none has one).  An open bar carries the same number for the
+support it has, and its reason says what is missing.
+
+Deterministic: pure functions, sorted keys, no clock.
+
+Usage (offline, from separate reader_job outputs of one manifest, each with --confirm none):
+  reader_vote.py combine --m9 M9.json [--v4 V4.json] [--head HEAD.json] [--graph G.json]
+                         --rule r0 --out OUT.json
+  reader_vote.py rejudge VOTE.json --rule r1 --out OUT.json     (another rule on stored opinions)
+reader_job --vote RULE [--vote-head PATH] [--vote-graph PATH] does the same in one process.
+"""
+import argparse
+import json
+import os
+import sys
+
+READERS = ("homr", "m9", "v4", "head", "graph")
+# presets (thresholds of r3 and the r5 candidates: chosen on NBA heldout4 + Haydn parts old test
+# split only, work/readerx/vote.md)
+PRESETS = {
+    "r0": "homr,m9;1:v4",                       # production: M9 = homr, v4 confirms
+    "r1": "homr,m9;1:v4,head,graph",            # M9 = homr and (v4 or head or graph)
+    "r2": "homr,m9,head@0.8",                   # M9 = homr and head >= 0.8
+    "r3": "homr,m9;1:head@0.9,graph@0.9",       # M9 = homr and (head or graph) at thresholds
+    "r4": "m9;2:v4,head,graph",                 # no homr: M9 + two of {v4, head, graph}
+    "r0n": "m9,v4",                             # no homr: production's confirmer alone
+}
+STATUS = ("agrees", "differs", "open", "low_conf", "missing")
+
+
+def parse_rule(spec):
+    """preset name or spec -> {"name", "spec", "all": [(reader, thr)], "k", "any": [...]}."""
+    name = spec
+    spec = PRESETS.get(spec, spec)
+
+    def items(s):
+        out = []
+        for it in s.split(","):
+            it = it.strip()
+            if not it:
+                continue
+            r, _, t = it.partition("@")
+            if r not in READERS:
+                raise ValueError(f"vote rule {spec!r}: unknown reader {r!r} (one of {READERS})")
+            out.append((r, float(t) if t else None))
+        return out
+    head, _, tail = spec.partition(";")
+    al = items(head)
+    if not al:
+        raise ValueError(f"vote rule {spec!r}: no reader before ';'")
+    k, an = 0, []
+    if tail:
+        ks, _, rest = tail.partition(":")
+        k, an = int(ks), items(rest)
+        if not 0 <= k <= len(an):
+            raise ValueError(f"vote rule {spec!r}: K={k} of {len(an)} readers")
+    names = [r for r, _ in al + an]
+    if len(set(names)) != len(names):
+        raise ValueError(f"vote rule {spec!r}: a reader named twice")
+    return {"name": name, "spec": spec, "all": al, "k": k, "any": an}
+
+
+def own_status(op, thr):
+    """a reader's own answer: missing / open / low_conf / answers."""
+    if op is None or op.get("reading") is None:
+        return "missing"
+    if op.get("open"):
+        return "open"
+    if thr is not None and op.get("conf") is not None and op["conf"] < thr:
+        return "low_conf"
+    return "answers"
+
+
+def status(anchor, ops, reader, thr):
+    """one reader's status against the anchor's reading: agrees / differs / open / low_conf /
+    missing (the anchor answers)."""
+    if reader == "homr":
+        # homr agrees with an anchor reader whose reading equals homr's
+        h = (ops.get(anchor) or {}).get("homr") if "homr" in ops else None
+        return "missing" if h is None else ("agrees" if h else "differs")
+    op = ops.get(reader)
+    s = own_status(op, thr)
+    if s != "answers":
+        return s
+    if anchor == "homr":
+        h = op.get("homr")
+        return "missing" if h is None else ("agrees" if h else "differs")
+    return "agrees" if op["reading"] == ops[anchor]["reading"] else "differs"
+
+
+def decide(rule, ops, checks=None):
+    """rule: parse_rule(); ops: {reader: {"reading", "conf", "open", "homr"}} ("homr" of a
+    reader: True / False = its reading equals homr's, None / absent = no homr there; the entry
+    "homr": {} marks a bar that has a homr reading); checks: {"fill": bool, "heads": bool|None,
+    "ledger": bool|None} of the bar (True / None = passes; ledger True = mismatch).
+    -> {"accepted", "agree": readers whose reading is the anchor's (thresholds aside, every
+    reader of the bar), "reason", "conf", "status": {reader: status}}."""
+    anchor, a_thr = rule["all"][0]
+    if anchor == "homr":
+        a_st = "agrees" if "homr" in ops else "missing"
+    else:
+        a_st = own_status(ops.get(anchor), a_thr)
+        a_st = "agrees" if a_st == "answers" else a_st
+    st, reasons = {anchor: a_st}, []
+
+    def conf_of(r):
+        return 1.0 if r == "homr" else (ops.get(r) or {}).get("conf")
+    if a_st != "agrees":
+        reasons.append(f"{anchor}_{a_st}")
+        used = []
+    else:
+        used = [anchor]
+        for r, thr in rule["all"][1:]:
+            st[r] = status(anchor, ops, r, thr)
+            if st[r] == "agrees":
+                used.append(r)
+            else:
+                reasons.append(f"{r}_{st[r]}")
+        ag = []
+        for r, thr in rule["any"]:
+            st[r] = status(anchor, ops, r, thr)
+            if st[r] == "agrees":
+                ag.append(r)
+        if len(ag) < rule["k"]:
+            reasons.append(f"need_{rule['k']}_of:" + ",".join(f"{r}_{st[r]}" for r, _ in rule["any"]))
+        # the K most confident agreeing ones count (ties: reader order)
+        ag.sort(key=lambda r: (-(conf_of(r) if conf_of(r) is not None else 2.0), READERS.index(r)))
+        used += ag[:rule["k"]]
+    accepted = not reasons
+    names = {r for r, _ in rule["all"] + rule["any"]}
+    if accepted and checks:
+        if "m9" in names and checks.get("fill") is False:
+            accepted, reasons = False, ["fill_bad"]
+        elif "homr" in names and checks.get("ledger") is True:
+            accepted, reasons = False, ["ledger"]
+        elif "m9" in names and checks.get("heads") is False:
+            accepted, reasons = False, ["heads"]
+    cs = [conf_of(r) for r in used if conf_of(r) is not None]
+    agree = []
+    for r in READERS:
+        if r != anchor and r not in ops:
+            continue
+        if r == anchor:
+            ok = a_st == "agrees"
+        else:
+            ok = a_st == "agrees" and status(anchor, ops, r, None) == "agrees"
+            st.setdefault(r, status(anchor, ops, r, None) if a_st == "agrees" else "missing")
+        if ok:
+            agree.append(r)
+    return {"accepted": accepted, "agree": agree,
+            "reason": "accepted" if accepted else ";".join(reasons),
+            "conf": round(min(cs), 4) if cs else None, "status": dict(sorted(st.items()))}
+
+
+# ---------------------------------------------------------------------------------------------
+# reader_job outputs
+
+VETO_WHY = ("heads", "ledger", "shift")
+
+
+def job_opinions(out, homr=True):
+    """a reader_job output (--confirm none; checks may have been applied) -> {bar id: opinion}.
+    The raw agreement with homr: agrees, or vetoed by a check (why heads / ledger / shift)."""
+    ops = {}
+    for k, b in out["bars"].items():
+        raw = bool(b["agrees"]) or b.get("why") in VETO_WHY
+        op = {"reading": b.get("reading"), "conf": b.get("conf"),
+              "open": b.get("open") or b.get("hr_open") or None}
+        if homr:
+            op["homr"] = raw
+        ops[k] = op
+    return ops
+
+
+def job_checks(m9out, ledger=None):
+    """per bar of M9's reader_job output: {"fill", "heads", "ledger"}; ledger: {bar id: bool}
+    (reader_job's ledger_bad), else recovered from M9's why "ledger"."""
+    ch = {}
+    for k, b in m9out["bars"].items():
+        lb = ledger.get(k) if ledger is not None else (b.get("why") == "ledger" or None)
+        ch[k] = {"fill": b.get("fill_ok"), "heads": b.get("heads_ok"),
+                 "ledger": bool(lb) if lb is not None else None}
+    return ch
+
+
+def vote_job(outs, rule, ledger=None, homr=True):
+    """outs: {reader: reader_job output} with "m9" (the bars are M9's); -> the vote output: M9's
+    output with "agrees" = accepted, "why" = the reason of an open bar, per bar "vote" (agree,
+    reason, conf, status) and "readers" (each reader's opinion), "confirm" = v4's agreement with
+    homr (the production key) and the readers' models."""
+    if isinstance(rule, str):
+        rule = parse_rule(rule)
+    m9 = outs["m9"]
+    ops = {name: job_opinions(o, homr=homr) for name, o in outs.items()}
+    checks = job_checks(m9, ledger)
+    bars = {}
+    for k, b in m9["bars"].items():
+        bops = {name: ops[name][k] for name in sorted(ops) if k in ops[name]}
+        if homr:
+            bops["homr"] = {}
+        d = decide(rule, bops, checks.get(k))
+        nb = {key: v for key, v in b.items() if key not in ("why", "agrees")}
+        nb["agrees"] = d["accepted"]
+        if not d["accepted"]:
+            nb["why"] = d["reason"]
+        nb["vote"] = {"agree": d["agree"], "conf": d["conf"], "reason": d["reason"],
+                      "status": d["status"]}
+        nb["checks"] = checks.get(k)
+        nb["readers"] = {name: dict(sorted(op.items())) for name, op in sorted(bops.items())
+                         if name != "homr"}
+        if "v4" in outs:
+            # the production key: v4's agreement with homr, None without a v4 bar
+            nb["confirm"] = bops["v4"].get("homr") if "v4" in bops else None
+        bars[k] = nb
+    res = {key: v for key, v in m9.items() if key != "bars"}
+    res["bars"] = dict(sorted(bars.items()))
+    res["vote"] = {"rule": rule["name"], "spec": rule["spec"],
+                   "readers": {name: {"model": o.get("model"), "model_sha256": o.get("model_sha256"),
+                                      **({"headread": o["headread"],
+                                          "headread_sha256": o["headread_sha256"]}
+                                         if o.get("headread") else {})}
+                               for name, o in sorted(outs.items())}}
+    for key in ("ledger_check", "head_check"):
+        res.pop(key, None)
+    return res
+
+
+def rejudge(vote_out, rule):
+    """another rule on a vote output's stored opinions (pure)."""
+    if isinstance(rule, str):
+        rule = parse_rule(rule)
+    bars = {}
+    for k, b in vote_out["bars"].items():
+        bops = {name: op for name, op in b["readers"].items()}
+        if any(op.get("homr") is not None for op in bops.values()):
+            bops["homr"] = {}
+        d = decide(rule, bops, b.get("checks"))
+        nb = {key: v for key, v in b.items() if key not in ("why", "agrees", "vote")}
+        nb["agrees"] = d["accepted"]
+        if not d["accepted"]:
+            nb["why"] = d["reason"]
+        nb["vote"] = {"agree": d["agree"], "conf": d["conf"], "reason": d["reason"],
+                      "status": d["status"]}
+        bars[k] = nb
+    res = dict(vote_out, bars=dict(sorted(bars.items())))
+    res["vote"] = dict(vote_out["vote"], rule=rule["name"], spec=rule["spec"])
+    return res
+
+
+def _load(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _dump(obj, path):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("combine")
+    for r in READERS[1:]:
+        c.add_argument(f"--{r}", default=None, required=(r == "m9"))
+    c.add_argument("--rule", required=True)
+    c.add_argument("--out", required=True)
+    j = sub.add_parser("rejudge")
+    j.add_argument("vote")
+    j.add_argument("--rule", required=True)
+    j.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    if a.cmd == "combine":
+        outs = {r: _load(getattr(a, r)) for r in READERS[1:] if getattr(a, r)}
+        _dump(vote_job(outs, a.rule), a.out)
+    else:
+        _dump(rejudge(_load(a.vote), a.rule), a.out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
