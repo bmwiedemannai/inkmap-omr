@@ -41,6 +41,12 @@ GROUPS = {
 THIN = {"stem", "bar", "ledger", "beam", "arc"}
 THR_THIN, THR = 48, 80
 ACC_SUB = {29: "#", 30: "b", 31: "n", 4: "x"}
+KEY_ACC = {"23": "#", "24": "b", "25": "n"}      # key-signature class -> accidental kind
+
+
+def acc_kind(d):
+    """the accidental kind of an acc or key node."""
+    return KEY_ACC.get(d["sub"]) if d["kind"] == "key" else d["sub"]
 CLEF_SUB = {18: "g", 19: "f", 20: "c", 21: "8"}
 MIN_AREA = {"head": 12, "stem": 6, "beam": 10, "flag": 6, "rest": 10, "dot": 2, "acc": 8,
             "arc": 8, "bar": 10, "ledger": 4, "script": 4, "text": 6, "clef": 20, "key": 6,
@@ -252,6 +258,12 @@ REL = {
     "head_kind": ("head", None, 3),        # 0 normal, 1 grace / cue-size grace, 2 not a head
     "head_t3": ("head", None, 2),          # the head's event is a triplet member
     "script_ferm": ("script", None, 2),    # the script is a fermata
+    # the number of beam lines + flags the stem carries (its stem-beam / stem-flag edges
+    # counted): the detector merges the beam lines of a group into components whose split
+    # varies, so the per-component multiplicities above could be labelled only where the split
+    # was clear (round g1 read mixed 16th / 32nd groups badly); the count per stem is labelled
+    # for every stem of a matched head
+    "stem_nbeam": ("stem", None, 5),
 }
 REL_ID = {r: k for k, r in enumerate(REL)}
 REST_VALUES = [None, 0, 1, 2, 4, 8, 16, 32, 64]
@@ -261,6 +273,26 @@ def _box_gap(a, b):
     dx = max(0, max(a["x0"], b["x0"]) - min(a["x1"], b["x1"]))
     dy = max(0, max(a["y0"], b["y0"]) - min(a["y1"], b["y1"]))
     return dx, dy
+
+
+def stem_heads(s, nds):
+    """heads at a stem: beside it (centre within half a head + 0.7 spaces) and level with its
+    span (+-0.8 spaces)."""
+    return [h for h in nds if h["kind"] == "head"
+            and abs(h["cx"] - s["cx"]) <= (h["x1"] - h["x0"]) / 2 + 0.7 * PX_SP
+            and s["y0"] - 0.8 * PX_SP <= h["cy"] <= s["y1"] + 0.8 * PX_SP]
+
+
+def stem_inner_tip(s, nds):
+    """the crop centre for a stem's beam count: one space in from its far end (the end away
+    from its heads; without heads its centre)."""
+    hs = stem_heads(s, nds)
+    if not hs:
+        return s["cx"], s["cy"]
+    hy = float(np.mean([h["cy"] for h in hs]))
+    if abs(hy - s["y1"]) < abs(hy - s["y0"]):
+        return s["cx"], s["y0"] + PX_SP          # heads at the bottom: the tip is the top
+    return s["cx"], s["y1"] - PX_SP
 
 
 def stem_tips(s, heads_near):
@@ -298,7 +330,9 @@ def candidates(nds):
                         b["y0"] - 1.5 * S <= s["y1"] and s["y0"] <= b["y1"] + 1.5 * S:
                     out.append((rel, s["i"], b["i"]))
     for h in heads:
-        for a in by.get("acc", []):
+        # key-signature classes too: the detector calls an accidental right after the key
+        # signature (a staff's first note) a key accidental at times; the link decides
+        for a in by.get("acc", []) + by.get("key", []):
             if h["x0"] - 4 * S <= a["x1"] <= h["x0"] + 0.5 * S and abs(a["cy"] - h["cy"]) <= 2 * S:
                 out.append(("head_acc", h["i"], a["i"]))
         for d in by.get("dot", []):
@@ -323,6 +357,8 @@ def candidates(nds):
         out.append(("head_t3", h["i"], -1))
     for s in by.get("script", []):
         out.append(("script_ferm", s["i"], -1))
+    for s in stems:
+        out.append(("stem_nbeam", s["i"], -1))
     out.sort(key=lambda t: (REL_ID[t[0]], t[1], t[2]))
     return out
 
@@ -348,6 +384,8 @@ def channel_stack(maps, grey):
 def pair_centre(rel, a, b, nds):
     """the crop centre of a pair: stem-beam/flag at the stem's far end, head-tie at the head's
     right edge, else the midpoint of the two centres (one node: its centre)."""
+    if rel == "stem_nbeam":
+        return stem_inner_tip(a, nds)
     if b is None:
         return a["cx"], a["cy"]
     if rel in ("stem_beam", "stem_flag"):

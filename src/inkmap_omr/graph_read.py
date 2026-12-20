@@ -94,25 +94,38 @@ def _best(P, rel, a, bs):
 
 
 def clef_key(nds, x_first):
-    """clef and key of the staff start (nodes left of the first event)."""
+    """clef and key of the staff start (nodes left of the first event).  The detector splits a
+    C clef into pieces (its bars and curls) and calls bits of the system bracket clefs too:
+    the clef is the union of the clef pieces around the largest piece that is at least a space
+    wide; its kind is the majority of that union, a C clef's line the middle of the union."""
     pre = [d for d in nds if d["cx"] < x_first]
-    clefs = [d for d in pre if d["kind"] == "clef" and d["sub"] != "8"]
+    pieces = [d for d in pre if d["kind"] == "clef" and d["sub"] != "8"
+              and abs(d["cy"] - G.CENTRE) <= 4 * G.PX_SP]
+    wide = [d for d in pieces if d["x1"] - d["x0"] + 1 >= G.PX_SP]
     clef, conf = None, 1.0
-    if clefs:
-        c = max(clefs, key=lambda d: (d["x1"], d["area"]))
-        if c["sub"] == "g":
-            eight = any(d["kind"] == "clef" and d["sub"] == "8" and abs(d["cx"] - c["cx"]) < 2 * G.PX_SP
+    if wide:
+        c0 = max(wide, key=lambda d: (d["area"], d["x1"]))
+        grp = [d for d in pieces if d["x1"] >= c0["x0"] - 1.5 * G.PX_SP and d["x0"] <= c0["x1"] + 1.5 * G.PX_SP]
+        area = {}
+        for d in grp:
+            area[d["sub"]] = area.get(d["sub"], 0) + d["area"]
+        sub = max(area, key=lambda k: (area[k], k))
+        conf = area[sub] / sum(area.values())
+        if sub == "g":
+            eight = any(d["kind"] == "clef" and d["sub"] == "8" and abs(d["cx"] - c0["cx"]) < 2 * G.PX_SP
                         for d in nds)
             clef = "treble_8" if eight else "treble"
-        elif c["sub"] == "f":
+        elif sub == "f":
             clef = "bass"
         else:
-            p = G.pos_of(c["cy"])
-            clef = {0: "soprano", 4: "alto", 6: "tenor"}.get(p)
-            if clef is None:
-                clef = {1: "soprano", 3: "alto", 5: "alto", 7: "tenor"}.get(p, "alto")
-                conf = 0.5
-    ks = [d for d in pre if d["kind"] == "key" and (not clefs or d["cx"] > max(c["x0"] for c in clefs))]
+            g = [d for d in grp if d["sub"] == "c"]
+            y0, y1 = min(d["y0"] for d in g), max(d["y1"] for d in g)
+            p = G.pos_of((y0 + y1) / 2)
+            line = min((0, 4, 6), key=lambda q: (abs(q - p), q))
+            clef = {0: "soprano", 4: "alto", 6: "tenor"}[line]
+            if abs(line - p) > 1:
+                conf *= 0.5
+    ks = [d for d in pre if d["kind"] == "key" and (not wide or d["cx"] > c0["x0"])]
     sh = sum(1 for d in ks if d["sub"] == "23")
     fl = sum(1 for d in ks if d["sub"] == "24")
     key = sh if sh >= fl else -fl
@@ -202,12 +215,25 @@ def decode(nds, segs, cands, P, bar_q=None):
             conf *= 0.5
         n = 0
         if s is not None:
+            # the value: the stem's beam-line + flag count; the per-component edges check it
+            n_pairs, sure_pair, any_cand = 0, False, False
             for rel in ("stem_beam", "stem_flag"):
                 for b in cb.get(rel, {}).get(s, []):
+                    any_cand = True
                     p = P[(rel, s, b)]
                     k = int(np.argmax(p))
-                    n += k
-                    conf *= float(p[k])
+                    n_pairs += k
+                    sure_pair |= k > 0 and float(p[k]) > 0.9
+            pn = P.get(("stem_nbeam", s, -1))
+            if pn is not None:
+                n = int(np.argmax(pn))
+                conf *= float(pn[n])
+                if n > 0 and not any_cand:
+                    conf *= 0.3                  # beams counted where no beam / flag is near
+                elif n == 0 and sure_pair:
+                    conf *= 0.5
+            else:
+                n = n_pairs
         if hollow:
             value = 2 if s is not None else 1
             if n:
@@ -223,7 +249,7 @@ def decode(nds, segs, cands, P, bar_q=None):
             a = acc_of.get(h["i"])
             if a is not None:
                 conf *= a[1]
-                heads_t.append((h["pos"], ACC.get(by[a[0]]["sub"])))
+                heads_t.append((h["pos"], ACC.get(G.acc_kind(by[a[0]]))))
             else:
                 heads_t.append((h["pos"], None))
         nd = 0
@@ -285,7 +311,8 @@ def decode(nds, segs, cands, P, bar_q=None):
     tok_p = [1.0, 1.0, ck_conf, 1.0]
     bars_out = []
     mid_clefs = [d for d in nds if d["kind"] == "clef" and d["sub"] != "8" and d["cx"] > x_first]
-    mid_keys = [d for d in nds if d["kind"] == "key" and d["cx"] > x_first + 2 * G.PX_SP]
+    mid_keys = [d for d in nds if d["kind"] == "key" and d["cx"] > x_first + 2 * G.PX_SP
+                and d["i"] not in acc_to]
     for bi, (lo, hi, kind) in enumerate(segs):
         evs = [e for e in events if lo <= e["x"] <= hi]
         why = next((e["why"] for e in evs if e["why"]), None)
@@ -303,7 +330,8 @@ def decode(nds, segs, cands, P, bar_q=None):
         for e in evs:
             bt += T.event_tokens(e)
         total = sum((T.quarters(e["value"], e["dots"], e["tup"]) for e in evs), Fraction(0))
-        if bar_q is not None and total != bar_q:
+        full_rest = len(evs) == 1 and evs[0]["kind"] == "rest" and evs[0]["value"] == 1 and not evs[0]["dots"]
+        if bar_q is not None and total != bar_q and not full_rest:
             why = why or "fill"
         if kind == "repeat" or (bi and segs[bi - 1][2] == "repeat"):
             why = why or "repeat"

@@ -205,6 +205,7 @@ def bar_samples(events, nds, lo, hi, cands, st):
             st["pairs_left_stem_values"] += 1
             continue
         n = BEAMS.get(next(iter(vals)), 0)
+        out.append(("stem_nbeam", s, -1, n))
         sb = [by_i[b] for b in cb.get("stem_beam", {}).get(s, [])]
         sf = [by_i[b] for b in cb.get("stem_flag", {}).get(s, [])]
         if n == 0:
@@ -244,7 +245,7 @@ def bar_samples(events, nds, lo, hi, cands, st):
             out += [("head_acc", i, x["i"], 0) for x in ca]
         else:
             want = ACC_SUB.get(a["acc"])
-            ok = sorted([x for x in ca if x["sub"] == want],
+            ok = sorted([x for x in ca if G.acc_kind(x) == want],
                         key=lambda x: (abs(x["cy"] - h["cy"]) + 0.5 * max(0, h["x0"] - x["x1"]), x["i"]))
             if not ok:
                 st["pairs_left_head_acc_none"] += 1

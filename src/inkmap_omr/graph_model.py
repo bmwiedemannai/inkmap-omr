@@ -95,19 +95,32 @@ def to_input(img_u8, geo, rel, device):
 
 
 def load_data(dirs):
-    parts = []
+    """all parts of the data directories, filled into arrays allocated once (the crops of a
+    round are ~10+ GB: concatenating would hold them twice)."""
+    files = []
     for d in dirs.split(","):
-        for f in sorted(glob.glob(os.path.join(d, "part-*.npz"))):
-            j = json.load(open(f[:-4] + ".json"))
-            z = np.load(f)
-            parts.append((z, j["sources"], f))
-    names = sorted({s for _z, srcs, _f in parts for s in srcs})
-    img = np.concatenate([z["img"] for z, _s, _f in parts])
-    geo = np.concatenate([z["geo"] for z, _s, _f in parts])
-    rel = np.concatenate([z["rel"] for z, _s, _f in parts])
-    tgt = np.concatenate([z["tgt"] for z, _s, _f in parts])
-    src = np.concatenate([np.array([names.index(srcs[i]) for i in z["src"]], np.int64)
-                          if len(z["src"]) else np.zeros(0, np.int64) for z, srcs, _f in parts])
+        files += sorted(glob.glob(os.path.join(d, "part-*.npz")))
+    metas = [json.load(open(f[:-4] + ".json")) for f in files]
+    names = sorted({s for j in metas for s in j["sources"]})
+    sizes = []
+    for f in files:
+        with np.load(f) as z:
+            sizes.append(len(z["rel"]))
+    n = sum(sizes)
+    img = np.empty((n, G.N_CH, G.CROP, G.CROP), np.uint8)
+    geo = np.empty((n, G.N_GEO), np.float32)
+    rel = np.empty(n, np.uint8)
+    tgt = np.empty(n, np.uint8)
+    src = np.empty(n, np.int64)
+    o = 0
+    for f, j, k in zip(files, metas, sizes):
+        with np.load(f) as z:
+            img[o:o + k] = z["img"]
+            geo[o:o + k] = z["geo"]
+            rel[o:o + k] = z["rel"]
+            tgt[o:o + k] = z["tgt"]
+            src[o:o + k] = [names.index(j["sources"][i]) for i in z["src"]]
+        o += k
     return img, geo, rel, tgt, src, names
 
 
