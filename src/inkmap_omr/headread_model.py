@@ -390,6 +390,11 @@ def cmd_train(a):
     _W.update(a=a, sets=tr_sets)
     dev = torch.device(a.device)
     model = HeadReader(layers=a.layers, kinds=a.kinds, tiep=a.tiep).to(dev)
+    if a.init:
+        # fine-tuning: the weights of a trained model, a fresh optimizer and schedule
+        ck0 = torch.load(a.init, map_location="cpu", weights_only=False, pickle_module=_PickleModule)
+        model.load_state_dict(ck0["model"])
+        say(f"init from {a.init} (sha256 {sha256(a.init)[:16]}, step {ck0.get('step')})")
     say(f"params {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M")
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01)
     start = 0
@@ -702,6 +707,7 @@ def main():
                    help="6: the barline candidates are classified too (round 2, headread.K_BAR)")
     b.add_argument("--tiep", action="store_true", help="the tie partner head (round 2)")
     b.add_argument("--val-max", type=int, default=0, help="validate on at most N staves (smoke tests)")
+    b.add_argument("--init", default="", help="start from this model's weights (fine-tuning)")
     b.add_argument("--min-group", default="",
                    help="SETS:Q, e.g. nba,hparts,pfs,bk:5: Q items of every batch from these sets")
     b.set_defaults(fn=cmd_train)
