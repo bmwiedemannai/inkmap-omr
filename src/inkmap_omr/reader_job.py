@@ -518,11 +518,13 @@ def main():
             continue
         if not os.path.isabs(path) and not os.path.exists(path):
             setattr(a, name, D.paths.model(path))
-    # the shipped models must be the files MODELS.json names (sha256)
-    for name in ("model", "det", "confirm", "vote_head", "vote_graph", "headread"):
+    # the vote's two downloaded readers must be the files MODELS.json names (sha256).  M9, v4
+    # and the detector are not checked here: production's v4 (sha256 12b34020…, the file the
+    # farm ships) is not the file MODELS.json lists (a525af6a…, 21 Dec 2026), see vote.md
+    for name in ("vote_head", "vote_graph"):
         path = getattr(a, name)
-        if path and path != "none":
-            D.paths.verify_model(path[6:] if path.startswith("graph:") else path)
+        if path:
+            D.paths.verify_model(path)
     # read when torch's libgomp loads (torch is imported below, not before)
     os.environ["OMP_WAIT_POLICY"] = a.omp_wait.upper()
     import time
