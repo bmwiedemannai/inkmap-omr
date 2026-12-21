@@ -9,7 +9,7 @@ when it declines to answer, and (reader_job) whether its reading equals homr's. 
 per bar: accepted or open, with the readers that agree, a reason and a confidence.
 
 Rule (a parameter; a preset name or the spec itself):
-    RULE := ALL [ ";" K ":" ANY ] [ "+ctx" ] [ "+tie" | "+tie1" | "+tieall" ]
+    RULE := ALL [ ";" K ":" ANY ] [ "+ctx" ] [ "+tie" | "+tie1" | "+tiem" | "+tieall" ]
     ALL, ANY := reader["@"min_conf] ("," ...)*
 The first reader of ALL is the anchor: its reading is the one accepted (homr: homr's bar is
 confirmed; m9: M9's reading).  Every other reader of ALL must agree with the anchor, and at least
@@ -28,7 +28,8 @@ compare staff positions and carry none).
 errors pass every rule.  With +tie a homr bar is open when the head or graph reader has homr's
 notes but other ties (per note, the tie into the next bar included; reader_job --vote gives every
 reader "homr_t", labelled staves the same from the label rows); +tie1 also needs one of them to
-agree on the ties; +tieall compares M9's and v4's ties too.  Readers with no tie opinion: none
+agree on the ties; +tiem (round 3) compares the M reader's ties too (M13 was trained on the -r5
+labels, whose ties over a barline are the print's); +tieall compares M9's and v4's ties too.  Readers with no tie opinion: none
 read (missing, open), no tie-aware comparison (homr_t None), and M9 / v4 under +tie / +tie1.
 
 Checks (vetoes, as the production path): an accepted bar is open again when M9's reading does not
@@ -86,12 +87,12 @@ PRESETS = {
     "r4t": "m9;2:v4,head@0.98,graph",
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
-FLAGS = ("ctx", "tie", "tie1", "tieall")
+FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall")
 # +tie / +tie1: the readers whose ties are compared with homr's: the head and graph readers,
 # trained with the BWV 248 text's ties (round 2).  M9 and v4 were trained on labels that leave out
 # most ties over a barline (graph-r2.md 1.4): their ties are no opinion there.  +tieall: all four.
 TIE_READERS = {"tie": ("head", "graph"), "tie1": ("head", "graph"),
-               "tieall": ("m9", "v4", "head", "graph")}
+               "tiem": ("m9", "head", "graph"), "tieall": ("m9", "v4", "head", "graph")}
 
 
 def parse_rule(spec):
@@ -108,7 +109,7 @@ def parse_rule(spec):
         return body
     body = strip(spec)
     body = strip(PRESETS.get(body, body))      # a preset name may carry flags too ("r1c+tie")
-    if len({"tie", "tie1", "tieall"} & flags) > 1:
+    if len({"tie", "tie1", "tiem", "tieall"} & flags) > 1:
         raise ValueError(f"vote rule {spec!r}: one tie flag at most")
     spec = body + "".join(f"+{f}" for f in sorted(flags))
     ctx = "ctx" in flags
@@ -137,7 +138,7 @@ def parse_rule(spec):
     names = [r for r, _ in al + an]
     if len(set(names)) != len(names):
         raise ValueError(f"vote rule {spec!r}: a reader named twice")
-    tie = next((f for f in ("tie", "tie1", "tieall") if f in flags), None)
+    tie = next((f for f in ("tie", "tie1", "tiem", "tieall") if f in flags), None)
     return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie}
 
 

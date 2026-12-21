@@ -571,11 +571,18 @@ def merged_key(bar):
     return tuple(sorted(out))
 
 
+def plain_key(bar):
+    """raw text bar -> sorted ((onset, midi, quarters), ...) of its pitched notes, tied notes kept apart
+    (the orchestra rows' truth strings keep them apart; round 3: a first version compared joined notes only
+    and left those rows' bars unmatched, so their inner ties stayed the label's)."""
+    return tuple(sorted((o, m, d) for o, m, d, _t in bar if m is not None))
+
+
 class BwvText:
     """the checked BWV 248 text with its tie flags.  bar(mvt, part, n, truth) -> the raw text
     bar [(onset, midi or None, quarters, tie to the next note)] that a label row's bar n (its
     "bar" field) was built from: the measure near n - 1 (+-3: the measure lists hold bars the
-    registration's overrides delete) whose joined notes equal the row's truth string; None when
+    registration's overrides delete) whose notes (joined or not) equal the row's truth string; None when
     none does (round 2b: a first version took measure n - 1 and mis-aligned rows whose part has
     deleted bars, e.g. mvt 21 B)."""
 
@@ -612,7 +619,7 @@ class BwvText:
             return None
         for off in (0, -1, 1, -2, 2, -3, 3):
             i = n - 1 + off
-            if 0 <= i < len(b) and merged_key(b[i]) == want:
+            if 0 <= i < len(b) and want in (merged_key(b[i]), plain_key(b[i])):
                 return b[i]
         return None
 
