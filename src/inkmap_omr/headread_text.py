@@ -88,22 +88,12 @@ class BwvText:
         self.d, self.cache = d, {}
 
     def bars(self, mvt, part):
+        """the part's measures with the printed score's ties (bwv_text.text_bars: orch.json, the marks
+        layer's "tie" / "tie>", ties.txt; 21 Dec 2026: the marks-layer and ties.txt ties were missing)."""
         k = (mvt, part)
         if k not in self.cache:
-            from fractions import Fraction as Fr
-            out = None
-            vf = os.path.join(self.d, f"{mvt:02d}", "voices", f"{part}.json")
-            of = os.path.join(self.d, f"{mvt:02d}", "orch", "orch.json")
-            if os.path.exists(vf):
-                out = [[(Fr(e[0]), e[1], Fr(e[2]), bool(e[3])) for e in m] for m in json.load(open(vf))["measures"]]
-            elif os.path.exists(of):
-                ms = json.load(open(of))["measures"]
-                p = part.split("/")[0]
-                if any(p in m for m in ms):
-                    out = [[(Fr(e[0]), name_midi(pn) if pn else None, Fr(e[2]), bool(e[3]))
-                            for layer in m.get(p, []) for e in layer for pn in (e[1] or [None])]
-                           for m in ms]
-            self.cache[k] = out
+            from .bwv_text import text_bars
+            self.cache[k] = text_bars(self.d, mvt, part)
         return self.cache[k]
 
     def bar(self, mvt, part, n, truth=None):
