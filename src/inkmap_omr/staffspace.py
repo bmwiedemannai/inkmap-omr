@@ -18,6 +18,10 @@ import cv2
 import numpy as np
 
 TRAIN_SPACE = 20.0     # px; measured median of the clean training renders
+# an estimate below page height / 1200 is a failed one (title and text pages: 3-4 px on a 7,800 px BGA page, which
+# the resampling to TRAIN_SPACE blew up to 150-260 GB for the detector); a staff space of 1 mm on a 280 mm page is
+# still height / 280
+MIN_SPACE_SHARE = 1200
 
 
 def _runs(col_bin):
@@ -73,7 +77,7 @@ def normalize(gray, lo=13.0, hi=27.0, target=TRAIN_SPACE):
     script 0.95, but 32 -> 26 px: 0.83; 10 -> 20 px: noteheads, accidentals,
     rests, dots back to >= 0.98)."""
     sp, _t = estimate(gray)
-    if not sp or lo <= sp <= hi:
+    if not sp or lo <= sp <= hi or sp < gray.shape[0] / MIN_SPACE_SHARE:
         return gray, 1.0
     f = target / sp
     h, w = gray.shape[:2]
