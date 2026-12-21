@@ -22,8 +22,10 @@ unless asked for; a row without rules is returned unchanged.
                found at 916 of 917 NBA text ties the label lacked and at 4 of 1,599 untied
                same-pitch bar ends.
   tie_acc      the sign on the first note of a bar that continues a tie from the bar before is
-               dropped (the print does not repeat it: 11 + 12 checked bars); a later note of the
-               bar on the same staff position gets the sign, so every pitch stays.
+               dropped where the detector shows no accidental left of that head (the NBA never
+               repeats it: 11 + 12 checked bars; the Sibley vocal score sometimes does), and in a
+               direct print also where the bar's heads cannot be matched; a later note of the bar
+               on the same staff position gets the sign, so every pitch stays.
   acc_print    a sign the key and the bar already give (a courtesy sign) is dropped where the
                detector shows no accidental left of its head (heads matched to the label one by
                one).  The detector shows 98 % of the signs the pitch needs (NBA 6,282 of 6,400;
@@ -391,7 +393,7 @@ class Evidence:
 
     def rests(self):
         """[(x0, x1, w sp, h sp, cy sp from centre, kind, dotted)] of the rest glyphs on the staff:
-        class 5 components (sure, at least 0.12 sp^2, centre within 5 spaces of the centre) merged
+        class 5 components (sure, at least 0.12 sp^2, centre within 2.6 spaces of the centre) merged
         when they come within 0.3 spaces horizontally and 0.5 vertically; kind "block" (a whole or
         half rest: at most 0.95 spaces high), "e" (an 8th rest, 1.2-2.45 high), "q" (a quarter,
         16th or shorter rest, 2.45-4.2 high), "x" (anything else); dotted: a dot (class 6)
@@ -406,8 +408,8 @@ class Evidence:
                 if a < 0.12 * sp * sp:
                     continue
                 cy = (y0 + y1) / 2
-                if abs(cy - self.c) > 5 * sp:
-                    continue
+                if abs(cy - self.c) > 2.6 * sp:
+                    continue                   # rests sit on the staff; figures above it do not count
                 w, h = (x1 - x0) / sp, (y1 - y0) / sp
                 kind = "block" if h <= 0.95 else ("e" if 1.2 <= h <= 2.45 else
                                                   ("q" if 2.45 < h <= 4.2 else "x"))
@@ -1079,6 +1081,15 @@ def relabel_row(row, maps=None, text=None, direct=False, rules=RULES, stat=None)
             pos, acc = e[0]["heads"][0]
             if acc is None or pn[-1]["heads"][0][0] != pos:
                 continue
+            seen = None                        # the detector's accidental left of the first head
+            if cuts is not None:
+                notes_b = [x for x in e if x["kind"] == "note"]
+                hs = sorted(x for x, _y, c in ev.heads() if cuts[b] <= x < cuts[b + 1] for _ in range(c))
+                if len(hs) == sum(len(x["heads"]) for x in notes_b) and all(len(x["heads"]) == 1 for x in notes_b):
+                    seen = ev.acc_left(hs[0], pos) is not None
+            if seen or (seen is None and not direct):
+                stat["tie_acc:printed" if seen else "tie_acc:no_evidence"] += 1
+                continue                       # the print repeats the sign (or nothing shows it does not)
             new = list(bars[b])
             ai = e[0]["s"]
             while new[ai] not in T.ACCS:

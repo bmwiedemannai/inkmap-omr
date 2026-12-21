@@ -254,6 +254,38 @@ def test_heads_print_fewer_heads_unknown_and_split():
     assert bars_of(out)[0] == ["p2", "d4", "~", "p2", "d8", "p2", "d4", ".", "|"]
 
 
+def test_tie_acc_print_aware():
+    """another print: the sign on the tied-over note stays where the detector shows it printed,
+    and goes where it shows none."""
+    bars = [["p2", "d2", "acc:#", "p1", "d2", "~", "|"], ["acc:#", "p1", "d2", "p2", "d2", "|"],
+            ["p2", "d1", "|"], ["p2", "d1", "|"]]
+    truths = ["G4/2 F#4/2", "F#4/2 G4/2", "G4/4", "G4/4"]
+    for printed in (True, False):
+        m = four_bar_maps()
+        for x, p in ((60, 2), (150, 1), (240, 1), (320, 2)):
+            m.head(x, p)
+        m.sharp(150, 1)
+        if printed:
+            m.sharp(240, 1)
+        out = L.relabel_row(make_row(bars, truths, src="sibley"), m.m, None, False, ("tie_acc",))
+        assert bars_of(out)[1] == (bars[1] if printed else ["p1", "d2", "p2", "d2", "|"])
+    # no bar evidence: another print keeps the label's sign
+    out = L.relabel_row(make_row(bars, truths, src="sibley"), None, None, False, ("tie_acc",))
+    assert bars_of(out)[1] == bars[1]
+
+
+def test_rest_glyph_off_the_staff_is_ignored():
+    st = Counter()
+    r = make_row([["p2", "d4", "r", "d2", ".", "|"], ["p2", "d1", "|"]], ["G4/1 r/3", "G4/4"])
+    m = Maps(barlines=(300, 390))
+    m.head(40, 2)
+    m.head(340, 2)
+    m.rest(150, "block", dot=True)
+    m.put(5, 100, C - 34, 108, C - 20)          # a figure above the staff, classed as a rest
+    out = L.relabel_row(r, m.m, None, True, ("rest_form",), st)
+    assert bars_of(out)[0] == bars_of(r)[0] and st["rest_form:confirmed"] == 1
+
+
 def test_reg_rest():
     m = four_bar_maps()
     m.head(60, 2)
