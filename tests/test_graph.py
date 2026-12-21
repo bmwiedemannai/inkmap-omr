@@ -191,6 +191,7 @@ def test_bwv_text_bar_by_truth():
     assert L.truth_key("G3/3 A3/1") == ((F_(0), 55, F_(3)), (F_(3), 57, F_(1)))
     assert bt.bar(21, "B", 3, "G3/3 A3/1") is bt.cache[(21, "B")][1]      # found one measure earlier
     assert bt.bar(21, "B", 3, "C4/4") is None
+    assert bt.bar(21, "B", 3, "G3/2 G3/1 A3/1") is bt.cache[(21, "B")][1]  # tied notes kept apart (orchestra truth)
 
 
 def test_retie_tokens():
