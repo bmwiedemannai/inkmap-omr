@@ -367,6 +367,11 @@ def test_text_ties_and_retie():
     bt.cache[(21, "B")] = [[(F_(0), None, F_(4), False)], [(F_(0), 55, F_(2), True), (F_(2), 55, F_(1), False),
                                                            (F_(3), 57, F_(1), False)]]
     assert bt.bar(21, "B", 3, "G3/3 A3/1") is bt.cache[(21, "B")][1]
+    # tied notes kept apart (orchestra truth; graphread 050bc73): the bar is found and its inner tie set
+    assert bt.bar(21, "B", 3, "G3/2 G3/1 A3/1") is bt.cache[(21, "B")][1]
+    r2 = {"mvt": 21, "voice": "B", "bars": [{"bar": 3, "truth": "G3/2 G3/1 A3/1"}]}
+    assert X.retie_row_bars(r2, [["p2", "d2", "p2", "d4", "p3", "d4", "|"]], bt)[0] == \
+        [["p2", "d2", "~", "p2", "d4", "p3", "d4", "|"]]
     r = {"mvt": 21, "voice": "B", "bars": [{"bar": 3, "truth": "G3/3 A3/1"}]}
     nb, n = X.retie_row_bars(r, [["p2", "d2", "p2", "d4", "p3", "d4", "|"]], bt)
     assert nb == [["p2", "d2", "~", "p2", "d4", "p3", "d4", "|"]] and n == 1
