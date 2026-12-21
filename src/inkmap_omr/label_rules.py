@@ -174,7 +174,7 @@ class BwvText:
     """The checked BWV 248 text with its tie flags (graph_labels.BwvText, inkmap-graph 1b72ecf):
     DIR/<mvt:02d>/voices/<part>.json (measures of [onset, midi, quarters, tie]) and
     DIR/<mvt:02d>/orch/orch.json (per measure and part the layers of [onset, [pitch names],
-    quarters, tie]).  bar(mvt, part, n, truth) -> the raw text bar a label bar was built from:
+    quarters, tie]), with the ties of orch/marks.json and ties.txt (bwv_text, 21 Dec 2026).  bar(mvt, part, n, truth) -> the raw text bar a label bar was built from:
     the measure near n - 1 (+-3: the measure lists hold bars the registration deletes) whose
     joined notes equal the row's truth; None when none does."""
 
@@ -182,22 +182,12 @@ class BwvText:
         self.d, self.cache = d, {}
 
     def bars(self, mvt, part):
+        """the part's measures with the printed score's ties (bwv_text.text_bars: orch.json, the marks
+        layer's "tie" / "tie>", ties.txt)."""
         k = (mvt, part)
         if k not in self.cache:
-            out = None
-            vf = os.path.join(self.d, f"{mvt:02d}", "voices", f"{part}.json")
-            of = os.path.join(self.d, f"{mvt:02d}", "orch", "orch.json")
-            if os.path.exists(vf):
-                out = [[(Fraction(e[0]), e[1], Fraction(e[2]), bool(e[3])) for e in m]
-                       for m in json.load(open(vf))["measures"]]
-            elif os.path.exists(of):
-                ms = json.load(open(of))["measures"]
-                p = part.split("/")[0]
-                if any(p in m for m in ms):
-                    out = [[(Fraction(e[0]), name_midi(pn) if pn else None, Fraction(e[2]), bool(e[3]))
-                            for layer in m.get(p, []) for e in layer for pn in (e[1] or [None])]
-                           for m in ms]
-            self.cache[k] = out
+            from .bwv_text import text_bars
+            self.cache[k] = text_bars(self.d, mvt, part)
         return self.cache[k]
 
     def bar(self, mvt, part, n, truth=None):
