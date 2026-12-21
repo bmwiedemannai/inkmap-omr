@@ -87,6 +87,36 @@
    "trained_on": "12,000 steps on the CPU (seed 0) on graph labels matched from label rows: real staves of BWV 248 (Neue Bach-Ausgabe orchestral staves, vocal staves of several editions; held-out movements 1, 5, 12, 23 left out; ties over barlines from the checked BWV 248 text), Haydn, Die Schoepfung (Peters full score, Breitkopf & Haertel score, Breitkopf parts without the pages kept for testing) and synthetic LilyPond staves (msyn7, msyn5). The checkpoint holds the weights and the geometry features it was trained with, no image."
   },
   {
+   "path": "synth/e11c/model_m13/reader.pt",
+   "kind": "reader",
+   "in_git": false,
+   "bytes": 62816035,
+   "sha256": "b993ec42ba028c6e60e34d057b7fac71fa7a95bc20a0142e15ed1c7a01f9d82f",
+   "what": "Map reader M13 (15.7 M parameters, vocabulary v6 as M9), reads the maps of unet_det_N_v9gen2. The M reader of the read vote from the round-3 switch (reader_job --vote r6c+tie --model; partitur e11c_jobread --vote-models r3). Not in git (62.8 MB): download it from url and put it at this path.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m13/reader.pt",
+   "trained_on": "M9's recipe (reader M7 fine-tuned 4,000 steps, seed 0) with the real staves relabelled (-r5 labels, 21 Dec 2026: ties over a barline as printed, rest forms, fermatas, checked corrections; bars of unknown truth left out of the loss): Bach, Weihnachtsoratorium BWV 248, from scans of several printed editions (Neue Bach-Ausgabe, Bach-Gesellschaft and others), held-out movements 1, 5, 12, 23 left out; Haydn, Die Schoepfung (Peters full score, Breitkopf & Haertel score and parts without the pages kept for testing); LilyPond clones of public-domain pages; Vivaldi, Gloria RV 589, and Mozart, Requiem, and the synthetic staves as M9. The checkpoint holds the weights and the fine-tuning statistics, no image."
+  },
+  {
+   "path": "synth/e11c/model_head_r3s1/model.pt",
+   "kind": "reader",
+   "in_git": false,
+   "bytes": 24210791,
+   "sha256": "cc0345b01315f2c095225fb0af7cd75d80343aaa4d2c50ba12ff8560d0a5fac3",
+   "what": "Head reader r3s1 (headread_model as t2f0s0: one answer per detected note head, rest and barline candidate; value, dots, triplet, tie flag and partner, accidental, fermata; clef, key and time from the M reader's reading of the same strip). Third reader of the read vote from the round-3 switch (reader_job --vote-head, assembly --headread-rules on --headread-ties flagpair). Not in git (24.2 MB): download it from url and put it at this path.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_head_r3s1/model.pt",
+   "trained_on": "The round-2 head reader recipe r2f0 (10,000 steps, seed 1, GPU bf16) on annotations from the detector maps (unet_det_N_v9gen2) of the -r5 label sets: real staves of BWV 248 (Neue Bach-Ausgabe orchestral staves, vocal staves of several editions; held-out movements 1, 5, 12, 23 left out; ties as printed), Haydn, Die Schoepfung (Peters full score, Breitkopf & Haertel score and parts without the pages kept for testing), and synthetic LilyPond staves. The checkpoint holds the weights and the training arguments, no image."
+  },
+  {
+   "path": "synth/e11c/model_graph_r4c0/graph.pt",
+   "kind": "reader",
+   "in_git": false,
+   "bytes": 2296949,
+   "sha256": "506f6d6a9d458bf939f1fa0cb747696346f3d8c3687e36022a1c411b1469449e",
+   "what": "Notation-graph reader r4c0 (graph_read as r3c0: nodes from the detector's class maps, a 0.6 M parameter pair classifier, a rule decoder to bar tokens). Fourth reader of the read vote from the round-3 switch (reader_job --vote-graph). Not in git (2.3 MB): download it from url and put it at this path.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_graph_r4c0/graph.pt",
+   "trained_on": "r3c0's recipe (12,000 steps on the CPU, seed 0) on graph labels matched from the -r5 label rows: real staves of BWV 248 (held-out movements 1, 5, 12, 23 left out; ties as printed), Haydn, Die Schoepfung (pages kept for testing left out) and synthetic LilyPond staves (msyn7, msyn5). The checkpoint holds the weights and the geometry features it was trained with, no image."
+  },
+  {
    "path": "synth/e11c/model_m7/reader.pt",
    "kind": "reader",
    "in_git": false,

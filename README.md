@@ -111,6 +111,9 @@ on.
 | `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters); confirms M9 in `read`, default of `survey` and `adapt` | renders, then fine-tuned on real staves, see below |
 | `synth/e11c/model_head_t2f0s0/model.pt` | head reader t2f0s0 (one answer per detected note head; `read --vote --vote-head`) | detector maps of real and synthetic staves, ties from the checked BWV 248 text |
 | `synth/e11c/model_graph_r3c0/graph.pt` | notation-graph reader r3c0 (0.6 M parameters; `read --vote --vote-graph`) | as the head reader |
+| `synth/e11c/model_m13/reader.pt` | map reader M13, the M reader of the vote from round 3 (`read --vote --model`) | M9's recipe on the relabelled real staves (ties as printed) |
+| `synth/e11c/model_head_r3s1/model.pt` | head reader r3s1 (round 3; `read --vote --vote-head`) | as t2f0s0, relabelled staves |
+| `synth/e11c/model_graph_r4c0/graph.pt` | notation-graph reader r4c0 (round 3; `read --vote --vote-graph`) | as r3c0, relabelled staves |
 
 The reader weights (62.8 MB each) are not in git; download them (`read` needs both):
 
@@ -125,7 +128,7 @@ sha256sum models/synth/e11c/model_*/reader.pt     # compare with models/MODELS.j
 
 The vote (`read --vote RULE`, 21 Dec 2026: homr, M9, v4 and two more readers per bar; the
 production rule `r6c+tie` is passed by partitur's `e11c_jobread`) also needs the head and
-graph readers; `read` checks every model listed here against its sha256:
+graph readers; `read --vote` checks the head and graph readers against their sha256 here:
 
 ```sh
 mkdir -p models/synth/e11c/model_head_t2f0s0 models/synth/e11c/model_graph_r3c0
@@ -133,6 +136,16 @@ curl -L -o models/synth/e11c/model_head_t2f0s0/model.pt \
     https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_head_t2f0s0/model.pt
 curl -L -o models/synth/e11c/model_graph_r3c0/graph.pt \
     https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_graph_r3c0/graph.pt
+```
+
+The round-3 models (M13, head reader r3s1, graph reader r4c0; partitur's `e11c_jobread`
+`--vote-models r3`):
+
+```sh
+for f in model_m13/reader.pt model_head_r3s1/model.pt model_graph_r4c0/graph.pt; do
+    mkdir -p models/synth/e11c/$(dirname $f)
+    curl -L -o models/synth/e11c/$f https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/$f
+done
 ```
 
 Reader v4 was fine-tuned on staves cut from real page images: 18,607 bars of Bach's
