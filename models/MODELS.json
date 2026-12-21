@@ -67,6 +67,26 @@
    "trained_on": "Reader M7 fine-tuned in two more rounds (M8, M9; 4,000 steps each): real staves of the same editions with rebuilt labels (whole-bar rests, last-bar rests untrained, BWV voice labels repaired), oversampled staves with notes beyond the first ledger line, LilyPond clones of public-domain pages read by a reader and two judges (consensus bars only: 13 pages as real staves, 16 as synthetic music); synthetic staves with repeated-note runs, 32nd figures and notes on up to three ledger lines. Real staves: Bach, Weihnachtsoratorium BWV 248, from scans of several printed editions (Neue Bach-Ausgabe, Bach-Gesellschaft and others; labels from a hand-checked text, marks from the Neue Bach-Ausgabe), held-out movements 1, 5, 12, 23 left out; Haydn, Die Schoepfung, from scans of the Peters full score (IMSLP 834036) and the Breitkopf & Haertel score, labels from a cross-edition text and their marks; Vivaldi, Gloria RV 589, and Mozart, Requiem, as reader v4. Synthetic staves: LilyPond renders with marks, dynamics, clef/key changes, multi-bar rests, repeats and tuplets, cut before their final barline and with show-through. The checkpoint holds the weights and the fine-tuning statistics, no image."
   },
   {
+   "path": "synth/e11c/model_head_t2f0s0/model.pt",
+   "kind": "reader",
+   "in_git": false,
+   "bytes": 24208487,
+   "sha256": "55e04b9eb81bf6b8d2df3d2d07f23689793faa4526d7a92bd3d27dd35ece9b64",
+   "what": "Head reader t2f0s0 (headread_model: one answer per detected note head, rest and barline candidate of a staff strip; a CNN window per candidate and a transformer over the staff; value, dots, triplet, tie flag and tie partner, accidental, fermata; clef, key and time from M9's reading of the same strip). Third reader of the read vote since 21 Dec 2026 (reader_job --vote r6c+tie --vote-head, assembly --headread-rules on --headread-ties flagpair). Not in git (24.2 MB): download it from url and put it at this path.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_head_t2f0s0/model.pt",
+   "trained_on": "Round-2 head reader r2f0 (10,000 steps, barline candidates classified, tie partner heads) fine-tuned 2,000 steps on the CPU with the NBA / BWV tie labels taken from the checked BWV 248 text. Annotations from the detector maps (unet_det_N_v9gen2) of real staves: Bach, Weihnachtsoratorium BWV 248 (Neue Bach-Ausgabe orchestral staves and vocal staves of several editions; held-out movements 1, 5, 12, 23 left out), Haydn, Die Schoepfung (Peters full score, Breitkopf & Haertel score, Breitkopf parts without the pages kept for testing), and synthetic LilyPond staves. The checkpoint holds the weights and the training arguments, no image."
+  },
+  {
+   "path": "synth/e11c/model_graph_r3c0/graph.pt",
+   "kind": "reader",
+   "in_git": false,
+   "bytes": 2296949,
+   "sha256": "64edbb501e402691c35cd67c497460edfac798d2ce4d3a535a5ef56a127886e4",
+   "what": "Notation-graph reader r3c0 (graph_read: nodes from the detector's class maps, a 0.6 M parameter pair classifier for the relations head-stem, stem-beam, head-tie, tie end, accidental, dot, barline and others, a rule decoder to bar tokens; clef from its own nodes). Fourth reader of the read vote since 21 Dec 2026 (reader_job --vote r6c+tie --vote-graph). Not in git (2.3 MB): download it from url and put it at this path.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_graph_r3c0/graph.pt",
+   "trained_on": "12,000 steps on the CPU (seed 0) on graph labels matched from label rows: real staves of BWV 248 (Neue Bach-Ausgabe orchestral staves, vocal staves of several editions; held-out movements 1, 5, 12, 23 left out; ties over barlines from the checked BWV 248 text), Haydn, Die Schoepfung (Peters full score, Breitkopf & Haertel score, Breitkopf parts without the pages kept for testing) and synthetic LilyPond staves (msyn7, msyn5). The checkpoint holds the weights and the geometry features it was trained with, no image."
+  },
+  {
    "path": "synth/e11c/model_m7/reader.pt",
    "kind": "reader",
    "in_git": false,

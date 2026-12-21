@@ -109,6 +109,8 @@ on.
 | `synth/e11c/model_m9/reader.pt` | map reader M9 (15.7 M parameters; notes, marks, dynamics, flags), the default of `read` | reader v4 fine-tuned further on real and synthetic staves, see below |
 | `synth/e11c/model_m7/reader.pt` | map reader M7, the default of `read` until 17 Dec 2026 | as M9, two rounds fewer |
 | `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters); confirms M9 in `read`, default of `survey` and `adapt` | renders, then fine-tuned on real staves, see below |
+| `synth/e11c/model_head_t2f0s0/model.pt` | head reader t2f0s0 (one answer per detected note head; `read --vote --vote-head`) | detector maps of real and synthetic staves, ties from the checked BWV 248 text |
+| `synth/e11c/model_graph_r3c0/graph.pt` | notation-graph reader r3c0 (0.6 M parameters; `read --vote --vote-graph`) | as the head reader |
 
 The reader weights (62.8 MB each) are not in git; download them (`read` needs both):
 
@@ -119,6 +121,18 @@ curl -L -o models/synth/e11c/model_v4/reader.pt \
 curl -L -o models/synth/e11c/model_m9/reader.pt \
     https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m9/reader.pt
 sha256sum models/synth/e11c/model_*/reader.pt     # compare with models/MODELS.json
+```
+
+The vote (`read --vote RULE`, 21 Dec 2026: homr, M9, v4 and two more readers per bar; the
+production rule `r6c+tie` is passed by partitur's `e11c_jobread`) also needs the head and
+graph readers; `read` checks every model listed here against its sha256:
+
+```sh
+mkdir -p models/synth/e11c/model_head_t2f0s0 models/synth/e11c/model_graph_r3c0
+curl -L -o models/synth/e11c/model_head_t2f0s0/model.pt \
+    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_head_t2f0s0/model.pt
+curl -L -o models/synth/e11c/model_graph_r3c0/graph.pt \
+    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_graph_r3c0/graph.pt
 ```
 
 Reader v4 was fine-tuned on staves cut from real page images: 18,607 bars of Bach's
