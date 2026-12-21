@@ -332,9 +332,16 @@ def vote_job(outs, rule, ledger=None, homr=True):
         if "v4" in outs:
             # the production key: v4's agreement with homr, None without a v4 bar
             nb["confirm"] = bops["v4"].get("homr") if "v4" in bops else None
+            if k in outs["v4"]["bars"]:
+                # the production key next to confirm (omr-service risk.load_reader)
+                nb["confirm_fill_ok"] = outs["v4"]["bars"][k].get("fill_ok")
         bars[k] = nb
     res = {key: v for key, v in m9.items() if key != "bars"}
     res["bars"] = dict(sorted(bars.items()))
+    if "v4" in outs:
+        # as reader_confirm: the second reader's model (production keys)
+        res["confirm_model"] = outs["v4"].get("model")
+        res["confirm_model_sha256"] = outs["v4"].get("model_sha256")
     res["vote"] = {"rule": rule["name"], "spec": rule["spec"],
                    "readers": {name: {"model": o.get("model"), "model_sha256": o.get("model_sha256"),
                                       **{k: o[k] for k in ("headread", "headread_sha256",

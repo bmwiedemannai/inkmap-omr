@@ -518,6 +518,11 @@ def main():
             continue
         if not os.path.isabs(path) and not os.path.exists(path):
             setattr(a, name, D.paths.model(path))
+    # the shipped models must be the files MODELS.json names (sha256)
+    for name in ("model", "det", "confirm", "vote_head", "vote_graph", "headread"):
+        path = getattr(a, name)
+        if path and path != "none":
+            D.paths.verify_model(path[6:] if path.startswith("graph:") else path)
     # read when torch's libgomp loads (torch is imported below, not before)
     os.environ["OMP_WAIT_POLICY"] = a.omp_wait.upper()
     import time

@@ -265,6 +265,50 @@ def test_every_bar_has_reason_and_conf():
         assert set(b["vote"]["status"]) >= {"homr", "m9", "v4"}
 
 
+def test_production_keys_in_vote_output():
+    m9, v4, ledger = cases()
+    out = V.vote_job({"m9": m9, "v4": v4}, "r0", ledger=ledger)
+    assert out["confirm_model"] == "model_v4/reader.pt" and out["confirm_model_sha256"] == "0" * 64
+    for k, b in out["bars"].items():
+        if k in v4["bars"]:
+            assert b["confirm_fill_ok"] == v4["bars"][k]["fill_ok"]
+        else:
+            assert "confirm_fill_ok" not in b and b["confirm"] is None
+
+
+def test_verify_model_against_models_json(tmp_path=None):
+    import hashlib
+    import tempfile
+    from inkmap_omr import paths
+    d = tmp_path or tempfile.mkdtemp()
+    d = str(d)
+    os.makedirs(os.path.join(d, "synth", "e11c", "model_x"))
+    f = os.path.join(d, "synth", "e11c", "model_x", "reader.pt")
+    with open(f, "wb") as fh:
+        fh.write(b"weights")
+    sha = hashlib.sha256(b"weights").hexdigest()
+    with open(os.path.join(d, "MODELS.json"), "w") as fh:
+        json.dump({"models": [{"path": "synth/e11c/model_x/reader.pt", "sha256": sha}]}, fh)
+    old = paths.MODELS, paths._LISTED
+    try:
+        paths.MODELS, paths._LISTED = d, None
+        paths._SHA.clear()
+        paths.verify_model(f)                       # listed, right sha: passes
+        paths.verify_model(os.path.join(d, "MODELS.json"))   # not listed: passes
+        with open(f, "wb") as fh:
+            fh.write(b"other")
+        paths._SHA.clear()
+        try:
+            paths.verify_model(f)
+        except SystemExit as e:
+            assert "sha256" in str(e)
+        else:
+            raise AssertionError("a wrong sha256 must stop")
+    finally:
+        paths.MODELS, paths._LISTED = old
+        paths._SHA.clear()
+
+
 if __name__ == "__main__":
     for name, f in sorted(globals().items()):
         if name.startswith("test_"):

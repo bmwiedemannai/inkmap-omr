@@ -49,6 +49,42 @@ def model(*rel):
     return q if os.path.exists(q) else p
 
 
+_LISTED = None
+_SHA = {}
+
+
+def verify_model(path):
+    """A model file whose path ends with the path of a MODELS.json entry must have that
+    entry's sha256 (round 2b, 21 Dec 2026: the vote's head and graph readers are downloaded
+    like M9); exits with a message on a mismatch.  Files MODELS.json does not list (a model
+    of one's own) and missing files pass (the loader reports those)."""
+    global _LISTED
+    import hashlib
+    import json
+    if not path or not os.path.isfile(path):
+        return
+    if _LISTED is None:
+        try:
+            with open(os.path.join(MODELS, "MODELS.json"), encoding="utf-8") as f:
+                _LISTED = {m["path"]: m["sha256"] for m in json.load(f)["models"]
+                           if m.get("sha256")}
+        except (OSError, ValueError, KeyError):
+            _LISTED = {}
+    norm = os.path.abspath(path).replace(os.sep, "/")
+    want = next((sha for rel, sha in _LISTED.items() if norm.endswith("/" + rel)), None)
+    if want is None:
+        return
+    if path not in _SHA:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        _SHA[path] = h.hexdigest()
+    if _SHA[path] != want:
+        sys.exit(f"inkmap: {path}: sha256 {_SHA[path]} is not the one models/MODELS.json lists "
+                 f"for it ({want}); download the file again (url in MODELS.json)")
+
+
 def models(spec):
     """A model argument (one file or a comma list): a name that is no existing path is
     looked up as synth/model/NAME, so `--model unet_det_N_v9gen2.pt` works anywhere."""
