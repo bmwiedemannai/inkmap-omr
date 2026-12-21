@@ -314,7 +314,7 @@ class Auto:
 
     def __init__(self, clef, key, shift, bar_q, bars, prev_last=None,
                  next_first=None, whole_rest=False, rest_canon=False,
-                 tie_split=False):
+                 tie_split=False, rest_ferm=False):
         # whole_rest: a whole-bar rest target ("R") is the whole rest only
         # ("r d1 |"), not rest pieces that fill the bar (reader_orchlabels: the
         # NBA prints one whole rest; free pieces let the label model write
@@ -334,6 +334,12 @@ class Auto:
         # Without it the label of such a print merges the tied heads (most of the wrong
         # run/32nd labels the visual check found in the BWV prints).
         self.tie_split = tie_split
+        # rest_ferm (20 Dec 2026, label check): a fermata may follow a complete rest ("r d2 ^"),
+        # as it may follow a note.  Without it the automaton never offers "^" after a rest, so a
+        # label cannot hold a printed fermata on a rest (Haydn parts test: 3 of the checked
+        # agreed-but-wrong bars); like every optional sign it is written only when the label
+        # model sees it (non-core).
+        self.rest_ferm = rest_ferm
         self.must_tie = False
         self.bottom = T.CLEF_BOTTOM[clef]
         self.kalt = T.key_alter(key)
@@ -528,6 +534,9 @@ class Auto:
             return out
         if s == "rtup":
             return [T.TOK["t3"]]
+        if s == "rpost":                       # a rest is complete: its fermata may follow
+            out = self._start_set(core=core)
+            return out if core else out + [T.TOK["^"]]
         if s == "rdot":
             out = []
             q = T.quarters(self.rv)
@@ -539,10 +548,12 @@ class Auto:
             if q <= self.rem:
                 out += [T.TOK["r"]] if self.rem - q > 0 else \
                     self._start_set(self.ei + 1)
+                if self.rem - q == 0 and self.rest_ferm and not core:
+                    out.append(T.TOK["^"])
             if self.whole_ok and self.rv == 1 and T.TOK["|"] not in out:
                 out.append(T.TOK["|"])         # full-bar rest
             if self.whole_ok and self.whole_rest and self.rv == 1:
-                return [T.TOK["|"]]
+                return [T.TOK["|"]] + ([T.TOK["^"]] if self.rest_ferm and not core else [])
             return out
         raise RuntimeError(s)
 
@@ -573,7 +584,7 @@ class Auto:
             self.sub = "rstart"
         else:
             self.ei += 1
-            self.sub = "start"
+            self.sub = "rpost" if self.rest_ferm else "start"
 
     def push(self, tok):
         t = T.VOCAB[tok]
@@ -607,6 +618,11 @@ class Auto:
             self.tied = None
             return
         s = self.sub
+        if s == "rpost":
+            self.sub = "start"
+            if t == "^":
+                return
+            s = "start"
         if s == "post":
             if t == "~":
                 self.tied = self.last
@@ -680,6 +696,15 @@ class Auto:
         elif s == "rtup":
             self._rest_piece(T.quarters(self.rv, 0, 3))
         elif s == "rdot":
+            if t == "^":                       # fermata on the rest this piece completes
+                if self.whole_ok and self.rv == 1:      # the full-bar rest "r d1"
+                    self.rem = Fraction(0)
+                    self.whole_ok = False
+                    self.ei += 1
+                else:
+                    self._rest_piece(T.quarters(self.rv))
+                self.sub = "start"
+                return
             if t == ".":
                 self._rest_piece(T.quarters(self.rv, 1))
             elif t == "..":

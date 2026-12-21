@@ -73,6 +73,28 @@ def staff_truth(tr, mvt, parts, bar):
     return rs[0]["fmt"], [list(x) for x in mk]
 
 
+def pickup_lengths(tr, movements):
+    """{movement: (its first bar, the pickup's length in quarters)} for the movements whose
+    movements.json entry has pickup0: the first bar's length is the longest of the parts' notes
+    there (a part that rests in it has "R", which says nothing about the length)."""
+    first = {}
+    for (m, _p, b) in tr:
+        first[m] = min(first.get(m, b), b)
+    out = {}
+    for m, b0 in first.items():
+        if not (movements.get(str(m)) or {}).get("pickup0"):
+            continue
+        qs = []
+        for (m2, _p, b), r in tr.items():
+            if m2 == m and b == b0 and r["fmt"] not in (None, "R"):
+                k = R.fmt_key(r["fmt"])
+                if k and k != ("R",):
+                    qs.append(sum(Fraction(d) for _o, _q, d in k))
+        if qs:
+            out[m] = (b0, max(qs))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawTextHelpFormatter)
@@ -83,9 +105,24 @@ def main():
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--rest-canon", action="store_true",
                     help="rests in canonical pieces (reader_real.Auto rest_canon, 17 Dec 2026)")
+    ap.add_argument("--rest-ferm", action="store_true",
+                    help="a fermata may follow a rest (reader_real.Auto rest_ferm, 20 Dec 2026)")
+    ap.add_argument("--pickup-rest", action="store_true",
+                    help="a whole-bar rest in the first bar of a movement with a pickup (movements.json "
+                    "pickup0) is a rest of the pickup's length, not the metre's full-bar rest r d1 "
+                    "(20 Dec 2026 label check: the NBA prints the pickup's rest, e.g. r d4. in 12/8)")
     ap.add_argument("--heldout", action="store_true",
                     help="label only the held-out movements (evaluation set)")
+    ap.add_argument("--r5-rules", default="",
+                    help="label_rules to apply to every row (all, or a comma list; default none: "
+                    "rows as before), 20 Dec 2026")
+    ap.add_argument("--r5-text", default=None, help="label_rules: the BWV 248 text dir (tie flags)")
+    ap.add_argument("--r5-clone-text", default=None, help="label_rules: the clone dir (clone sets)")
     a = ap.parse_args()
+    from . import label_rules as LR
+    r5_rules = LR.parse_rules(a.r5_rules)
+    r5_text = LR.load_text(a.r5_text, a.r5_clone_text) if r5_rules else None
+    r5_stat = Counter()
 
     import torch
     from .reader_model import load, strip_input
@@ -100,6 +137,7 @@ def main():
     last_bar = defaultdict(int)          # movement -> its last bar in the truth
     for (m_, _p, b_) in tr:
         last_bar[m_] = max(last_bar[m_], b_)
+    pickup = pickup_lengths(tr, movements) if a.pickup_rest else {}
     sig_h = {R.signature(r["fmt"]) for (m, _p, _b), r in tr.items()
              if m in HELDOUT} - {None}
     k, n = (int(x) for x in a.shard.split("/"))
@@ -131,6 +169,10 @@ def main():
         # in the truth (labels audit, 16 Dec 2026)
         targets = [None if t == ("R",) and b == last_bar[mvt] else t
                    for t, b in zip(targets, bars)]
+        if mvt in pickup:
+            pb, pq = pickup[mvt]
+            targets = [((Fraction(0), None, pq),) if t == ("R",) and b == pb and pq < bar_q else t
+                       for t, b in zip(targets, bars)]
         if not any(t is not None for t in targets):
             stat["staves_no_target"] += 1
             continue
@@ -157,7 +199,7 @@ def main():
             au = R.Auto(clef, key, 0, bar_q, tg,
                         prev_last=edge(r["first"] - 1, True),
                         next_first=edge(r["last"] + 1, False),
-                        whole_rest=True, rest_canon=a.rest_canon)
+                        whole_rest=True, rest_canon=a.rest_canon, rest_ferm=a.rest_ferm)
             res = R.constrained(model, mem, mmask, au, prefix=prefix)
             if res is not None:
                 break
@@ -206,11 +248,14 @@ def main():
                 "hall": False, "v1": None,
                 "recur": R.signature(truth_out[bi]) in sig_h}
                for bi, b in enumerate(bars)]
-        out.write(json.dumps({
+        row = {
             "id": r["id"], "j": r["j"], "mvt": mvt, "src": r["src"],
             "voice": r["part"], "width": int(x.shape[2]), "clef": clef,
             "key": key, "shift": 0, "bars": brs, "sets": sets,
-            "marks": "ly"}, sort_keys=True) + "\n")
+            "marks": "ly"}
+        if r5_rules:
+            row = LR.relabel_row(row, z[f"m{r['j']}"], r5_text, LR.is_direct(row), r5_rules, r5_stat)
+        out.write(json.dumps(row, sort_keys=True) + "\n")
         out.flush()
         stat["staves_labelled"] += 1
         stat["bars"] += len(bars)
@@ -219,6 +264,8 @@ def main():
             if t in T.MARK_TOKENS or t == "^":
                 stat["tok:" + t] += 1
     out.close()
+    if r5_rules:
+        stat.update({f"r5:{kk}": v for kk, v in r5_stat.items()})
     json.dump(dict(sorted(stat.items())), open(os.path.join(
         a.out, f"labels-{k}of{n}.stat.json"), "w"), indent=1, sort_keys=True)
     print(json.dumps(dict(sorted(stat.items())), sort_keys=True))

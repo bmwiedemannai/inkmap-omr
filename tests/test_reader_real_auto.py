@@ -68,6 +68,29 @@ def test_rest_grain():
     assert R.rest_grain(F(4)) == F(1, 2)
 
 
+def test_rest_ferm():
+    b = [((F(0), 60, F(1)), (F(1), None, F(1)))]
+    # off (default): no fermata after a rest, as before
+    assert not run(["p-2", "d4", "r", "d4", "^", "|"], b, bar_q=F(2))
+    assert run(["p-2", "d4", "r", "d4", "|"], b, bar_q=F(2))
+    # on: a fermata may follow the rest that completes the event, and stays optional
+    assert run(["p-2", "d4", "r", "d4", "^", "|"], b, bar_q=F(2), rest_ferm=True)
+    assert run(["p-2", "d4", "r", "d4", "|"], b, bar_q=F(2), rest_ferm=True)
+    # not in the middle of a rest's pieces, and only once
+    assert not run(["p-2", "d4", "r", "d8", "^", "r", "d8", "|"], b, bar_q=F(2), rest_ferm=True)
+    assert not run(["p-2", "d4", "r", "d4", "^", "^", "|"], b, bar_q=F(2), rest_ferm=True)
+    # after a dotted piece, then a note
+    b2 = [((F(0), None, F(3, 2)), (F(3, 2), 60, F(1, 2)))]
+    assert run(["r", "d4", ".", "^", "p-2", "d8", "|"], b2, bar_q=F(2), rest_ferm=True)
+
+
+def test_rest_ferm_whole_rest():
+    w = [("R",)]
+    assert run(["r", "d1", "|"], w, bar_q=F(6), whole_rest=True, rest_ferm=True)
+    assert run(["r", "d1", "^", "|"], w, bar_q=F(6), whole_rest=True, rest_ferm=True)
+    assert not run(["r", "d1", "^", "|"], w, bar_q=F(6), whole_rest=True)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
