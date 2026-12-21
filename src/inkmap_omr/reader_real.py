@@ -67,6 +67,8 @@ def cmd_strips(a):
     torch.set_grad_enabled(False)
     if a.det_model:             # any fine detector, e.g. v9gen2 (reader v4)
         model = load_model(a.det_model, fine=True)
+        if a.device != "cpu":
+            model = model.to(a.device)
     elif a.det == "v5":
         model = load_model(D.V5_MODEL, fine=True)
     else:
@@ -98,7 +100,7 @@ def cmd_strips(a):
         if os.path.exists(cf):
             cls = np.load(cf)["cls"]
         else:
-            cls = D.predict_dev(model, gray)
+            cls = D.predict_dev(model, gray, device=a.device)
             np.savez_compressed(cf, cls=cls)
         staff = cls == 1
         sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
@@ -311,7 +313,34 @@ class Auto:
     gives the token ids that may come next, push() takes the chosen one."""
 
     def __init__(self, clef, key, shift, bar_q, bars, prev_last=None,
-                 next_first=None):
+                 next_first=None, whole_rest=False, rest_canon=False,
+                 tie_split=False, rest_ferm=False):
+        # whole_rest: a whole-bar rest target ("R") is the whole rest only
+        # ("r d1 |"), not rest pieces that fill the bar (reader_orchlabels: the
+        # NBA prints one whole rest; free pieces let the label model write
+        # r d4. r d32 r d64 ... there, 16 Dec 2026)
+        self.whole_rest = whole_rest
+        # rest_canon (17 Dec 2026, label double-check): no rest piece shorter than the rest's
+        # own grain (rest_grain: its smallest power-of-two unit, at most an 8th), dots only
+        # on 8ths and longer or where they fill the rest exactly; the order and split of
+        # the pieces stay the reading's (the print's: r d8 r d8 after an 8th in 3/8).  Free
+        # pieces let the label model write r d8 r d32 r d64 ... (358 garbled bars in the NBA
+        # orchestral labels, 22-104 per other set).  (A first version forced one piece /
+        # largest first: it rewrote 475 of 5,064 held-out bars against the print.)
+        self.rest_canon = rest_canon
+        # tie_split (17 Dec 2026): a target note may be written as a plain value tied to
+        # the rest of its length (8th~16th for a dotted 8th, as parts and vocal scores print
+        # what the text has as one note); the second piece then has to follow with "~".
+        # Without it the label of such a print merges the tied heads (most of the wrong
+        # run/32nd labels the visual check found in the BWV prints).
+        self.tie_split = tie_split
+        # rest_ferm (20 Dec 2026, label check): a fermata may follow a complete rest ("r d2 ^"),
+        # as it may follow a note.  Without it the automaton never offers "^" after a rest, so a
+        # label cannot hold a printed fermata on a rest (Haydn parts test: 3 of the checked
+        # agreed-but-wrong bars); like every optional sign it is written only when the label
+        # model sees it (non-core).
+        self.rest_ferm = rest_ferm
+        self.must_tie = False
         self.bottom = T.CLEF_BOTTOM[clef]
         self.kalt = T.key_alter(key)
         self.clef, self.key, self.shift = clef, key, shift
@@ -452,12 +481,28 @@ class Auto:
                                                       T.POS_MAX + 1)
                     if T.midi_of(self.bottom + pos, self.acc) == m]
         if s == "val":
-            return [T.TOK[f"d{self.ev[self.ei][2][0]}"]]
+            v, dots, tup = self.ev[self.ei][2]
+            out = [T.TOK[f"d{v}"]]
+            if self.tie_split and not tup and not core:
+                q = T.quarters(v, dots)
+                for v2 in T.VALUES:
+                    if v2 != v and T.quarters(v2) < q and \
+                            split_dur(q - T.quarters(v2)) is not None and \
+                            not split_dur(q - T.quarters(v2))[2]:
+                        out.append(T.TOK[f"d{v2}"])
+            return out
         if s == "dot":
-            return [T.TOK["." if self.ev[self.ei][2][1] == 1 else ".."]]
+            v, dots, tup = self.ev[self.ei][2]
+            out = [T.TOK["." if dots == 1 else ".."]]
+            if self.tie_split and not tup and not core and \
+                    split_dur(T.quarters(v, dots) - T.quarters(v)) is not None:
+                out.append(T.TOK["~"])          # plain value, the dots' length tied after it
+            return out
         if s == "tup":
             return [T.TOK["t3"]]
         if s == "post":
+            if self.must_tie:
+                return [T.TOK["~"]]
             out = self._start_set(core=core)
             if core:
                 return out
@@ -478,20 +523,37 @@ class Auto:
                        if T.quarters(v) <= rem]
             if self.whole_ok and T.TOK["d1"] not in out:
                 out.append(T.TOK["d1"])
+            if self.whole_ok and self.whole_rest:
+                return [T.TOK["d1"]]
+            if self.rest_canon and rem.denominator % 3 != 0:
+                g = rest_grain(rem)
+                keep = [T.TOK[f"d{v}"] for v in T.VALUES if T.quarters(v) >= g]
+                if self.whole_ok:
+                    keep.append(T.TOK["d1"])
+                out = [t for t in out if t in keep] or out
             return out
         if s == "rtup":
             return [T.TOK["t3"]]
+        if s == "rpost":                       # a rest is complete: its fermata may follow
+            out = self._start_set(core=core)
+            return out if core else out + [T.TOK["^"]]
         if s == "rdot":
             out = []
             q = T.quarters(self.rv)
             for tok, dots in ((".", 1), ("..", 2)):
-                if T.quarters(self.rv, dots) <= self.rem:
+                if T.quarters(self.rv, dots) <= self.rem and (
+                        not self.rest_canon or self.rv <= 8 or
+                        T.quarters(self.rv, dots) == self.rem):
                     out.append(T.TOK[tok])
             if q <= self.rem:
                 out += [T.TOK["r"]] if self.rem - q > 0 else \
                     self._start_set(self.ei + 1)
+                if self.rem - q == 0 and self.rest_ferm and not core:
+                    out.append(T.TOK["^"])
             if self.whole_ok and self.rv == 1 and T.TOK["|"] not in out:
                 out.append(T.TOK["|"])         # full-bar rest
+            if self.whole_ok and self.whole_rest and self.rv == 1:
+                return [T.TOK["|"]] + ([T.TOK["^"]] if self.rest_ferm and not core else [])
             return out
         raise RuntimeError(s)
 
@@ -522,7 +584,7 @@ class Auto:
             self.sub = "rstart"
         else:
             self.ei += 1
-            self.sub = "start"
+            self.sub = "rpost" if self.rest_ferm else "start"
 
     def push(self, tok):
         t = T.VOCAB[tok]
@@ -556,10 +618,16 @@ class Auto:
             self.tied = None
             return
         s = self.sub
+        if s == "rpost":
+            self.sub = "start"
+            if t == "^":
+                return
+            s = "start"
         if s == "post":
             if t == "~":
                 self.tied = self.last
                 self.tie_ok = False
+                self.must_tie = False
                 return
             if t == "^":
                 self.ferm_ok = self.tie_ok = False
@@ -585,6 +653,15 @@ class Auto:
             self.sub = "val"
         elif s == "val":
             _v, dots, tup = self.ev[self.ei][2]
+            if self.tie_split and t.startswith("d") and int(t[1:]) != _v:
+                # a tied split: this piece plain, the rest of the length tied after it
+                e = self.ev[self.ei]
+                rem = T.quarters(_v, dots, tup) - T.quarters(int(t[1:]))
+                self.ev[self.ei] = (e[0], e[1], (int(t[1:]), 0, 0))
+                self.ev.insert(self.ei + 1, (e[0], e[1], split_dur(rem)))
+                self._note_done()
+                self.must_tie = True
+                return
             if dots:
                 self.sub = "dot"
             elif tup:
@@ -592,6 +669,15 @@ class Auto:
             else:
                 self._note_done()
         elif s == "dot":
+            if t == "~":
+                v, dots, tup = self.ev[self.ei][2]
+                e = self.ev[self.ei]
+                self.ev[self.ei] = (e[0], e[1], (v, 0, 0))
+                self.ev.insert(self.ei + 1, (e[0], e[1], split_dur(T.quarters(v, dots) - T.quarters(v))))
+                self._note_done()
+                self.must_tie = True
+                self._feed("~")
+                return
             if self.ev[self.ei][2][2]:
                 self.sub = "tup"
             else:
@@ -610,6 +696,15 @@ class Auto:
         elif s == "rtup":
             self._rest_piece(T.quarters(self.rv, 0, 3))
         elif s == "rdot":
+            if t == "^":                       # fermata on the rest this piece completes
+                if self.whole_ok and self.rv == 1:      # the full-bar rest "r d1"
+                    self.rem = Fraction(0)
+                    self.whole_ok = False
+                    self.ei += 1
+                else:
+                    self._rest_piece(T.quarters(self.rv))
+                self.sub = "start"
+                return
             if t == ".":
                 self._rest_piece(T.quarters(self.rv, 1))
             elif t == "..":
@@ -639,6 +734,15 @@ def spell(midi, key):
             i, a = T.SEMI.index(pc + 1), -1
     o = (midi - a - T.SEMI[i]) // 12 - 1
     return o * 7 + i, a
+
+
+def rest_grain(rem):
+    """the smallest piece a rest of length rem (quarters) may need: its largest power-of-two
+    unit, at most an 8th (rem 1 -> 1/2, 3/4 -> 1/4, 3/8 -> 1/8)."""
+    g = Fraction(1, 2)
+    while g > Fraction(1, 64) and (rem / g).denominator != 1:
+        g /= 2
+    return g
 
 
 def split_dur(q):
@@ -997,6 +1101,8 @@ def main():
     ap.add_argument("--model")
     ap.add_argument("--det", default="lm", choices=["lm", "v5"],
                     help="strips: detector v5 (32 classes, reader v2) or L+M (v1)")
+    ap.add_argument("--device", default="cpu",
+                    help="strips: the detector's device (cuda for a GPU; the maps are the same up to float rounding)")
     ap.add_argument("--det-model", default=None,
                     help="strips: a detector model file with its own classes "
                          "(e.g. unet_det_N_v9gen2.pt); wins over --det")

@@ -1107,6 +1107,21 @@ def cmd_synth(a):
             import difflib
             sm = difflib.SequenceMatcher(None, hb, rb, autojunk=False)
             ok = sum(bl.size for bl in sm.get_matching_blocks())
+            if model.cfg["n_vocab"] > T.N_VOCAB_V4:
+                # marks (vocabulary v5): per mark token, matched / read /
+                # labelled, bar by bar where the bar counts agree
+                mk = {T.TOK[t]: t for t in T.MARK_TOKENS}
+                if len(hb) == len(rb):
+                    for hbar, rbar in zip(hb, rb):
+                        ch = Counter(mk[t] for t in hbar if t in mk)
+                        cr = Counter(mk[t] for t in rbar if t in mk)
+                        for t in set(ch) | set(cr):
+                            mst = st["marks:" + t]
+                            mst["hit"] += min(ch[t], cr[t])
+                            mst["read"] += ch[t]
+                            mst["label"] += cr[t]
+                else:
+                    st["marks:_skipped"]["staves"] += 1
             for g in (src, "all"):
                 s = st[g]
                 s["staves"] += 1
@@ -1128,6 +1143,15 @@ def cmd_synth(a):
                   f"{s['tok_err'] / s['tok']:.4f}  bars exact "
                   f"{s['bars_ok'] / s['bars']:.4f}  staves exact "
                   f"{s['staff_exact'] / s['staves']:.3f}")
+    for g in sorted(k for k in st if k.startswith("marks:")):
+        s = st[g]
+        rep[g] = dict(s)
+        if s.get("label") or s.get("read"):
+            print(f"  {g:12s} labelled {s['label']:5d} read {s['read']:5d} "
+                  f"recall {s['hit'] / max(1, s['label']):.3f} precision "
+                  f"{s['hit'] / max(1, s['read']):.3f}")
+        else:
+            print(f"  {g}: {dict(s)}")
     if a.out:
         json.dump(rep, open(a.out, "w"), indent=1)
 

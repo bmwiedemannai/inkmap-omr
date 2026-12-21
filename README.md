@@ -89,6 +89,9 @@ are in the docstrings of `src/inkmap_omr/check.py`, `reader_job.py` and
 | `detector-train`, `detector-eval`, `detector-onnx` | `detector_train`, `detector`, `detector_onnx` | train, score and export the detector |
 | `reader-data`, `reader-train`, `reader-finetune`, `reader-eval` | `reader_*` | data, training and scoring of the reader |
 | `reader-jobreal`, `reader-real`, `check-real`, `reader-real-report` | | labels and scores from real scans |
+| `reader-n9`, `reader-orchlabels`, `reader-lymarks`, `reader-petersmarks`, `reader-barlen` | `reader_*` | real-scan labels from a print registration or a full score, their marks, a bar-length check |
+| `reader-relabel` | `label_rules` | print-aware rules on real-scan labels (text ties, tie-carried and courtesy signs, rests, fermatas, printed heads; all off unless asked for) |
+| `reader-markeval`, `reader-unexplained`, `reader-confirm` | `reader_*` | notes and marks scored on labelled real staves; ink a reading does not explain; one reader confirmed by another |
 | `staves-classic`, `staffspace` | | staves by run lengths; staff space of an image |
 | `tag`, `reader-tag` | `page_tag`, `reader_tag` | image-type tag (experiment, off by default) |
 
@@ -104,15 +107,46 @@ on.
 |---|---|---|
 | `synth/model/unet_det_N_v9gen2.{pt,onnx}` | general detector, 32 classes | LilyPond renders only |
 | `synth/model/unet_det_{L,M}.{pt,onnx}` | 17-class detectors; the L+M ensemble is the checker's default on scans | LilyPond renders only |
-| `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters) | renders, then fine-tuned on real staves, see below |
+| `synth/e11c/model_m9/reader.pt` | map reader M9 (15.7 M parameters; notes, marks, dynamics, flags), the default of `read` | reader v4 fine-tuned further on real and synthetic staves, see below |
+| `synth/e11c/model_m7/reader.pt` | map reader M7, the default of `read` until 17 Dec 2026 | as M9, two rounds fewer |
+| `synth/e11c/model_v4/reader.pt` | map reader v4 (15.7 M parameters); confirms M9 in `read`, default of `survey` and `adapt` | renders, then fine-tuned on real staves, see below |
+| `synth/e11c/model_head_t2f0s0/model.pt` | head reader t2f0s0 (one answer per detected note head; `read --vote --vote-head`) | detector maps of real and synthetic staves, ties from the checked BWV 248 text |
+| `synth/e11c/model_graph_r3c0/graph.pt` | notation-graph reader r3c0 (0.6 M parameters; `read --vote --vote-graph`) | as the head reader |
+| `synth/e11c/model_m13/reader.pt` | map reader M13, the M reader of the vote from round 3 (`read --vote --model`) | M9's recipe on the relabelled real staves (ties as printed) |
+| `synth/e11c/model_head_r3s1/model.pt` | head reader r3s1 (round 3; `read --vote --vote-head`) | as t2f0s0, relabelled staves |
+| `synth/e11c/model_graph_r4c0/graph.pt` | notation-graph reader r4c0 (round 3; `read --vote --vote-graph`) | as r3c0, relabelled staves |
 
-The reader weights (62.8 MB) are not in git; download them:
+The reader weights (62.8 MB each) are not in git; download them (`read` needs both):
 
 ```sh
-mkdir -p models/synth/e11c/model_v4
+mkdir -p models/synth/e11c/model_v4 models/synth/e11c/model_m9
 curl -L -o models/synth/e11c/model_v4/reader.pt \
     https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/reader.pt
-sha256sum models/synth/e11c/model_v4/reader.pt    # compare with models/MODELS.json
+curl -L -o models/synth/e11c/model_m9/reader.pt \
+    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m9/reader.pt
+sha256sum models/synth/e11c/model_*/reader.pt     # compare with models/MODELS.json
+```
+
+The vote (`read --vote RULE`, 21 Dec 2026: homr, M9, v4 and two more readers per bar; the
+production rule `r6c+tie` is passed by partitur's `e11c_jobread`) also needs the head and
+graph readers; `read --vote` checks the head and graph readers against their sha256 here:
+
+```sh
+mkdir -p models/synth/e11c/model_head_t2f0s0 models/synth/e11c/model_graph_r3c0
+curl -L -o models/synth/e11c/model_head_t2f0s0/model.pt \
+    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_head_t2f0s0/model.pt
+curl -L -o models/synth/e11c/model_graph_r3c0/graph.pt \
+    https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_graph_r3c0/graph.pt
+```
+
+The round-3 models (M13, head reader r3s1, graph reader r4c0; partitur's `e11c_jobread`
+`--vote-models r3`):
+
+```sh
+for f in model_m13/reader.pt model_head_r3s1/model.pt model_graph_r4c0/graph.pt; do
+    mkdir -p models/synth/e11c/$(dirname $f)
+    curl -L -o models/synth/e11c/$f https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/$f
+done
 ```
 
 Reader v4 was fine-tuned on staves cut from real page images: 18,607 bars of Bach's
@@ -121,6 +155,26 @@ edition, labels from a hand-checked text), 695 bars of Vivaldi's Gloria RV 589 (
 of two typeset full scores, labels from a hand-checked text) and 260 bars of Mozart's
 Requiem (scan of the old Breitkopf & Härtel score, labels from bars two readers agreed
 on). The detectors have seen no scan at all.
+
+Reader M7 (16 Dec 2026) is reader v4 fine-tuned in eight more rounds on staves of
+several printed editions of BWV 248, of the Peters and Breitkopf scores of Haydn's
+Schöpfung and on LilyPond renders with marks, dynamics and flags; it reads more bars
+right than v4 but agrees with homr on more of homr's errors, so `read` accepts a bar
+only when v4 agrees too (`--confirm`, default v4; `--confirm none` for M7 alone).
+Wrong among agreed bars on held-out BWV 248 and Vivaldi Gloria pages: M7 alone
+0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 %.
+
+Reader M9 (17 Dec 2026) is M7 fine-tuned two more rounds (repeated-note runs and 32nd
+figures, notes on ledger lines, rebuilt labels; LilyPond clones of 16 public-domain
+pages checked by a reader and two judges, 13 of them also as real staves). On held-out
+NBA orchestra staves, read as `read` reads them (the reader is not told the metre: ctx:?),
+it gets 96.2 % of the bars fully right, 97.4 % with the decode-time repairs of `read`
+(`--run-repair`: a run one note short, 32nds read as 16ths, each bar measured by the
+part's usual bar length where no time signature is read; 59 bars wrong -> right, none
+right -> wrong). Told the movement's metre (`reader_markeval`, which also runs the
+fermata arc check of `ink_fermata`; `read` does not) the same staves give 96.3 % and
+98.0 % (M7 96.6 %). On held-out BWV 248 pages and the Ricordi Gloria, confirmed by v4,
+wrong among agreed bars stay at 1 of 1,022 and 0 of 549.
 
 Checkpoints (`.pt`) are Python pickles: load only files you trust. The ONNX exports
 give the same class maps bit for bit.

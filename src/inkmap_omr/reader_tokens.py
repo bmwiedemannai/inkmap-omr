@@ -22,6 +22,12 @@ The reader writes what is PRINTED on one staff, not what sounds:
   dD      printed note value 1 2 4 8 16 32 64 and 0 = breve, "." dotted,
           t3 triplet member
   ~       tie to the next note, ^ fermata, | barline (every bar ends with one)
+  marks (vocabulary v5, 15 Dec 2026; only in labels that record them, see
+  MARK_TOKENS): after ^ the event's articulations a:st (staccato dot or
+  wedge) a:ac (accent) a:te (tenuto) a:tr (trill / mordent / pralltriller),
+  then its dynamic dyn:pp|p|mf|f|ff|fz|sf; "sm" before the heads marks a
+  small (cue-size) note or rest; "g pP dD" before an event is a grace note
+  of that event (no duration in the bar; to_voices / to_measures skip it)
   ctx:A/B the metre the staff stands in when the caller knows it (from the
           project or from an earlier staff), ctx:? when not.  It is not
           read from the strip: it is always given to the decoder as a
@@ -66,6 +72,25 @@ VOCAB = (["<pad>", "<bos>", "<eos>"]
          + [".", "..", "t3", "~", "^", "+"])
 N_VOCAB_V1 = len(VOCAB)                    # 88: the prototype of 29 Nov
 VOCAB += ["v1", "v2", "ctx:?"] + [f"ctx:{t}" for t in TIMES] + ["d0"]
+N_VOCAB_V4 = len(VOCAB)                    # 103: readers v2-v4, round A
+ARTS = ["st", "ac", "te", "tr"]
+DYNS = ["pp", "p", "mf", "f", "ff", "fz", "sf"]
+MARK_TOKENS = [f"a:{x}" for x in ARTS] + [f"dyn:{x}" for x in DYNS] \
+    + ["sm", "g"]
+VOCAB += MARK_TOKENS
+N_VOCAB_V5 = len(VOCAB)                    # 116: marks rounds M1-M4
+# v6 (15 Dec 2026): "cannot read this" flags.  The reader does not spell these
+# out; it marks the bar so a more capable reader takes it over:
+#   ?clef  a clef change inside the staff (positions after it are written
+#          positions in the new clef; pitches need that clef)
+#   ?key   a key change inside the staff
+#   ?mr    a multi-bar rest (one drawn bar for several bars of the text)
+#   ?rep   a repeat barline (end: in the bar it closes; start: in the bar it
+#          opens) or the start of a 1st/2nd-ending bracket
+#   ?tup   a tuplet other than a triplet (its notes carry their written values)
+FLAGS = ["clef", "key", "mr", "rep", "tup"]
+FLAG_TOKENS = [f"?{x}" for x in FLAGS]
+VOCAB += FLAG_TOKENS
 BREVE = 0                                  # the value of a breve in events
 TOK = {t: i for i, t in enumerate(VOCAB)}
 PAD, BOS, EOS = 0, 1, 2
@@ -103,10 +128,25 @@ def quarters(value, dots=0, tup=0):
 def event_tokens(e):
     """One event dict (see reader_data) -> its tokens."""
     if e["kind"] == "bar":
+        r = e.get("rep")
+        if r in (":|.", ":..:"):
+            return ["?rep", "|"]
+        if r in (".|:", "volta"):
+            return ["|", "?rep"]
         return ["|"]
-    out = []
+    if e["kind"] in ("clef", "key"):
+        return ["?" + e["kind"]]
+    if e.get("mr"):
+        return ["?mr"]
+    out = ["?tup"] if e.get("xtup_n") else []
+    for g in e.get("graces") or []:
+        out += ["g"] + ([ACC_TOK[g["acc"]]] if g.get("acc") is not None
+                        else []) + ["p%d" % max(POS_MIN, min(POS_MAX, g["pos"])),
+                                    "d%d" % g["value"]]
     if e.get("voice"):
         out.append(VOICE_TOK[e["voice"]])
+    if e.get("small"):
+        out.append("sm")
     if e["kind"] == "rest":
         out.append("r")
     else:
@@ -120,13 +160,18 @@ def event_tokens(e):
     out.append("d%d" % e["value"])
     if e.get("dots"):
         out.append("." if e["dots"] == 1 else "..")
-    if e.get("tup"):
+    if e.get("tup") and not e.get("xtup"):
         out.append("t3")
     if e["kind"] == "note":
         if e.get("tie"):
             out.append("~")
         if e.get("ferm"):
             out.append("^")
+    for x in ARTS:
+        if x in (e.get("art") or ()):
+            out.append(f"a:{x}")
+    if e.get("dyn"):
+        out.append(f"dyn:{e['dyn']}")
     return out
 
 
@@ -154,10 +199,19 @@ def parse(tokens):
     clef = key = time = None
     bars, cur, ev = [], [], None
 
+    graces = []               # grace events read before the next event
+    pend_small = pend_grace = False
+
     def close():
-        nonlocal ev
+        nonlocal ev, graces
         if ev is not None and ev.get("value") is not None:
-            cur.append(ev)
+            if ev.get("grace"):
+                graces.append(ev)
+            else:
+                if graces:
+                    ev["graces"] = graces
+                    graces = []
+                cur.append(ev)
         ev = None
 
     pend_acc = None
@@ -178,7 +232,17 @@ def parse(tokens):
             close()
             bars.append(cur)
             cur = []
+            graces = []
             pend_acc = pend_voice = None
+            pend_small = pend_grace = False
+            chord = False
+        elif t == "g":
+            close()
+            pend_grace = True
+            chord = False
+        elif t == "sm":
+            close()
+            pend_small = True
             chord = False
         elif t in ("v1", "v2"):
             close()
@@ -211,7 +275,12 @@ def parse(tokens):
                 ev["heads"] = [(ev["pos"], ev["acc"])]
             if pend_voice:
                 ev["voice"], ev["i"] = pend_voice
+            if pend_small:
+                ev["small"] = True
+            if pend_grace:
+                ev["grace"] = True
             pend_acc = pend_voice = None
+            pend_small = pend_grace = False
         elif ev is not None:
             if t[0] == "d" and t[1:].isdigit():
                 ev["value"] = int(t[1:])
@@ -225,10 +294,31 @@ def parse(tokens):
                 ev["tie"] = True
             elif t == "^":
                 ev["ferm"] = True
+            elif t.startswith("a:"):
+                ev.setdefault("art", []).append(t[2:])
+            elif t.startswith("dyn:"):
+                ev["dyn"] = t[4:]
     close()
     if cur:
         bars.append(cur)
     return clef, key, time, bars
+
+
+def bar_flags(tokens):
+    """Token strings -> per bar (as parse splits them) the sorted list of
+    its "?" flags (FLAGS without the "?")."""
+    out, cur = [], []
+    for t in tokens:
+        if t == "<eos>":
+            break
+        if t == "|":
+            out.append(sorted(cur))
+            cur = []
+        elif t in FLAG_TOKENS:
+            cur.append(t[1:])
+    if cur:
+        out.append(sorted(cur))
+    return out
 
 
 def is_full_rest(bar):

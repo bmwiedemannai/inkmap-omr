@@ -41,9 +41,30 @@ of a system it cut short); a homr staff none of the found ones matches is
 
 Output (--out): {"version": 1, "model": path, "model_sha256": ...,
  "bars": {manifest bar id: {"agrees": bool, "reading": text,
-                            "fill_ok": bool, "conf": float}},
+                            "fill_ok": bool, "conf": float,
+                            "confirm": bool | None, "why": "confirm_differs" |
+                            "confirm_missing" (only where it unset agrees)}},
+ "confirm_model", "confirm_model_sha256" (the second reader; --confirm none: these
+ three keys are absent and the output is the first reader's alone),
+ "ledger_check": true (--ledger-check on: an agreed bar with a ledger-line mismatch
+ has agrees false and why "ledger"; --ledger-check off: the key is absent),
+ "head_check": true (--head-check on, default: per bar with a run of 3+ equal notes
+ "heads_ok" (the detector's head count in the bar equals the reading's), an agreed bar
+ with heads_ok false has agrees false and why "heads"; off: neither key),
+ "run_repair": {"bar_q": {part: bar length in quarters}} (--run-repair on: the length the
+ repairs measured the part's bars by where the reading names no metre; a part not listed:
+ such bars left alone),
  "pages": [{"image", "staves_found", "staves_used", "bars", "bars_placed",
             "bars_aligned", "staves_layout", "missing": [bbox], "extra": [bbox]}]}
+--vote RULE (reader_vote.py): M9, v4 (--confirm), the head reader (--vote-head) and the graph
+reader (--vote-graph) read the same maps; the bars are M9's, "agrees" is the rule's decision
+(accepted), "why" the reason of an open bar, and per bar "vote": {"agree": readers whose reading
+is the accepted one, "reason", "conf" (weakest link), "status": {reader: agrees / differs / open /
+low_conf / missing}}, "readers": {reader: {"reading", "conf", "open", "homr"}}, "checks": {"fill",
+"heads", "ledger"}, "confirm" (v4 = homr); top level "vote": {"rule", "spec", "readers": models}.
+Every reader's bar carries, in vote mode only, "ctx" (clef/key its positions became pitches with),
+"reading_t" (its reading with "~" after a note tied to the next, a bar's last note into the next
+bar included) and "homr_t" (that tie-aware reading equals homr's: reader_vote +tie).
 A bar without an entry has no reader opinion (no staff found near it, a
 clef the reader cannot write, or no partner in the alignment): that is not
 "agrees".
@@ -55,6 +76,7 @@ FILE: the page images and layout files the manifest names, given only so that
 music-farm uploads them with the task (they are read through the manifest).
 """
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -67,9 +89,76 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
+from .reader_confirm import confirm  # noqa: E402
+from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
+    repair_runs, repair_32nds  # noqa: E402
 
-# reader v4 (1 Dec 2026): v3 fine-tuned on v9gen2 maps with real BWV, Gloria and Requiem bars
-DEFAULT_MODEL = D.paths.model("synth", "e11c", "model_v4", "reader.pt")
+
+def ink_by_bar(r, maps, grey):
+    """--ink-report: reader_unexplained on the decoded staff: {bar index among all bars of the
+    reading (ink_heads.bar_places): sorted reasons of ink the reading does not account for}, or
+    None when the detector's bars do not match."""
+    from .reader_unexplained import ink_items, explain
+    toks = [T.VOCAB[i] for i in r["ids"]]
+    bars, cur = [], []
+    for t in toks:
+        if t == "|":
+            bars.append(cur)
+            cur = []
+        elif not t.startswith(("ctx:", "clef:", "key:", "time:", "<")):
+            cur.append(t)
+    items, edges, sp = ink_items(maps, grey)
+    rep, why = explain(items, edges, sp, bars, maps.shape[2])
+    if why:
+        return None
+    out = {}
+    for it in rep:
+        out.setdefault(it["bar"], set()).add(it["why"])
+    return {b: sorted(v) for b, v in out.items()}
+
+
+# --repair-bar-q usual: the part's usual bar length is the repairs' bar length only where it
+# clearly is the part's metre: at least this share of homr's bars of the part have it (BWV 248
+# held-out and Ricordi jobs: 0.92-1.0 in single-metre movements; chorales with fermata and
+# pickup bars 0.50-0.71, a Gloria movement mixing 4 and 6 quarters 0.44-0.67)
+USUAL_SHARE = 0.9
+
+
+def apply_run_repair(r, maps, bar_q=None):
+    """--run-repair: ink_heads.repair_runs and repair_32nds on a decoded staff, in place (ids
+    and the per-token p / alt / altp; an inserted token gets the values of the token before it).
+    bar_q: the bar length of the bars whose metre the reading does not name (read forces ctx:?,
+    so all bars before a printed time signature).  -> number of bars repaired."""
+    toks = [T.VOCAB[i] for i in r["ids"]]
+    _new, edits = repair_runs(toks, maps, bar_q=bar_q)
+    for _b, pos, ins in sorted(edits, key=lambda e: -e[1]):
+        r["ids"][pos:pos] = [T.TOK[t] for t in ins]
+        for k in ("p", "alt", "altp"):
+            v = r.get(k)
+            if v is not None and len(v) >= pos and pos > 0:
+                v[pos:pos] = [v[pos - 1]] * len(ins)
+    if edits:
+        r["runs_repaired"] = len(edits)
+    toks = [T.VOCAB[i] for i in r["ids"]]
+    _new, e32 = repair_32nds(toks, bar_q=bar_q)
+    for _b, pos in e32:
+        for p in pos:
+            r["ids"][p] = T.TOK["d32"]
+    if e32:
+        r["b32_repaired"] = len(e32)
+    return len(edits) + len(e32)
+
+# reader M7 (16 Dec 2026): v4 -> round A -> marks rounds M1-M7 (vocabulary v6: marks,
+# dynamics, "?" flags), confirmed by reader v4 (v3 fine-tuned on v9gen2 maps with real
+# BWV, Gloria and Requiem bars).  Wrong among agreed on BWV 248 held-out + Ricordi
+# Gloria: M7 alone 0.82 %, v4 alone 0.48 %, M7 confirmed by v4 0.31 % (reader_confirm.py)
+# reader M9 (17 Dec 2026, default since): M7 + rounds M8/M9 (runs, 32nds, ledger lines, rebuilt
+# labels, page clones).  BWV held-out confirmed by v4: right 1210/1258 (M7 1208/1261), wrong
+# among agreed 1/1022 (M7 1/1023); Ricordi m. 1/2/12: right 625/679 (M7 614), wrong among
+# agreed 0/549 (M7 0/541); NBA heldout4 as read reads it (ctx:?): all right 96.18 %, with the
+# repairs and the usual bar length 97.37 % (metre given, reader_markeval: 96.34 / 97.99 %).
+DEFAULT_MODEL = D.paths.model("synth", "e11c", "model_m9", "reader.pt")
+CONFIRM_MODEL = D.paths.model("synth", "e11c", "model_v4", "reader.pt")
 CLEF = {"G2": "treble", "F4": "bass", "C1": "soprano", "C3": "alto",
         "C4": "tenor", "G2-8": "treble_8"}
 STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
@@ -79,6 +168,8 @@ MATCH = 4.0                # a found staff and a homr staff: centres this close 
 
 
 def sha256(path):
+    if path.startswith("graph:"):           # the learned notation graph (graph_read)
+        path = path[6:]
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
@@ -110,6 +201,39 @@ def reader_keys(mm, shift=0):
     k = tuple(sorted({(Fraction(e[0]), e[1] + shift, Fraction(e[2])) for e in mm
                       if e[1] is not None}))
     return k or ("R",)
+
+
+def homr_bar_ties(notes):
+    """--vote: homr_bar's key with the ties: sorted tuple of (onset, midi, dur, tied to the next
+    note); a bar's last note tied into the next bar carries its tie ("tie" of a manifest note
+    is the tie's start, as norm.py's and reader_tokens.to_voices's tie flag)."""
+    cur, last, out = defaultdict(Fraction), {}, []
+    for n in notes:
+        v, du = n.get("voice") or "1", Fraction(n["dur"])
+        if n.get("chord") and v in last:
+            on = last[v]
+        else:
+            on = cur[v]
+            cur[v] = on + du
+        last[v] = on
+        if not n.get("rest") and n.get("step"):
+            midi = 12 * (n["octave"] + 1) + STEP[n["step"]] + (n.get("alter") or 0)
+            out.append((on, midi, du, bool(n.get("tie"))))
+    return tuple(sorted(set(out))) or ("R",)
+
+
+def reader_keys_ties(mm, shift=0):
+    """--vote: reader_keys with the tie flag of every note (to_voices: tied to the next note)."""
+    k = tuple(sorted({(Fraction(e[0]), e[1] + shift, Fraction(e[2]), bool(e[3])) for e in mm
+                      if e[1] is not None}))
+    return k or ("R",)
+
+
+def text_ties(key):
+    """--vote: text() with "~" after a note tied to the next one."""
+    if key == ("R",):
+        return "R"
+    return " ".join(f"{float(o):g}:{p}/{float(d):g}" + ("~" if t else "") for o, p, d, t in key)
 
 
 def text(key):
@@ -156,6 +280,58 @@ def align(reading, template, gap=0.7):
         else:
             j -= 1
     return idx
+
+
+def ledger_mismatch(bar, cls, found, sp):
+    """--ledger-check: does a note of the reading's bar stand off the staff with
+    another number of ledger lines than the detector shows?  Per note with a
+    pitch off the staff (staff position p > 8 or < 0 in the bar's clef; 0 = bottom
+    line): needed lines (p - 8) // 2 above, -p // 2 below; seen = runs of ledger
+    pixels (class 17) in the rows between the staff edge and the head, beside the
+    head (0.45-1 space left or right of its centre: a line through the head is
+    head pixels).  Measured 16 Dec 2026 on agreed bars: BWV held-out 16 of 1,048
+    flagged, 2 of the 3 wrong (a head just above the staff and one on a ledger
+    line, both read one step high by homr and both readers); Ricordi m. 1/2/12
+    2 of 547 (none wrong left there)."""
+    clef = CLEF.get(bar.get("clef"))
+    if clef is None or not found:
+        return False
+    led = cls == 17
+    for n in bar["notes"]:
+        if n.get("rest") or not n.get("step") or n.get("x") is None:
+            continue
+        p = n["octave"] * 7 + "CDEFGAB".index(n["step"]) - T.CLEF_BOTTOM[clef]
+        if 0 <= p <= 8:
+            continue
+        need = (p - 8) // 2 if p >= 10 else ((-p) // 2 if p <= -2 else 0)
+        x, y = n["x"], n["y"]
+        k = int(np.argmin([abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
+                           else float("inf") for st in found]))
+        c = staff_y(found[k], x)
+        ya, yb = (int(y - 0.3 * sp), int(c - 2.5 * sp)) if p > 8 else \
+            (int(c + 2.5 * sp), int(y + 0.3 * sp))
+        rows = led[max(0, ya):min(cls.shape[0], yb + 1)]
+        lft = rows[:, max(0, int(x - sp)):max(1, int(x - 0.45 * sp))]
+        rgt = rows[:, int(x + 0.45 * sp):int(x + sp) + 1]
+        seen, prev = 0, False
+        if lft.size and rgt.size:
+            for v in (lft.sum(1) >= 3) | (rgt.sum(1) >= 3):
+                seen += bool(v) and not prev
+                prev = bool(v)
+        if seen != need:
+            return True
+    return False
+
+
+def shift_rows(xin, dy):
+    """the strip input moved dy rows down (up for dy < 0); the rows moved in are
+    paper (map channel 0 = paper, every other channel 0)."""
+    import torch
+    out = torch.roll(xin, dy, 1)
+    sl = slice(0, dy) if dy > 0 else slice(dy, None)
+    out[:, sl] = 0
+    out[0, sl] = 1.0
+    return out
 
 
 def staff_y(st, x):
@@ -213,6 +389,41 @@ def main():
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--shift-check", type=int, default=0,
+                    help="read every strip again moved N pixels up and down (a staff "
+                         "space is 8); an agreed bar whose notes change is not agreed "
+                         "(why shift; default 0: off)")
+    ap.add_argument("--ink-report", choices=("on", "off"), default="off",
+                    help="reader_unexplained per bar: 'ink' = reasons of detector ink the reading "
+                    "does not account for (script_extra, dynamic_extra, breathe, ...), information "
+                    "for a stronger reader; agreement unchanged.  Clone pages (M9): flags 41 of 131 "
+                    "bars with signs outside the vocabulary, two voices or chords, and 18 %% of the "
+                    "plain bars (lyrics, figures, hairpins), NBA strips 2.5 %%")
+    ap.add_argument("--repair-bar-q", choices=("usual", "none"), default="usual",
+                    help="the bar length --run-repair measures a bar by where the reading names "
+                    "no metre (read gives the reader ctx:?, so every bar before a printed time "
+                    "signature): usual = the part's usual bar length (homr's), when at least "
+                    "%d %%%% of the part's bars have it; none = such bars are left alone (before "
+                    "17 Dec 2026: the repairs acted only on staves with a printed time "
+                    "signature, about 3 %%%% of them)" % round(100 * USUAL_SHARE))
+    ap.add_argument("--run-repair", choices=("on", "off"), default="on",
+                    help="ink_heads.repair_runs / repair_32nds: a repeated run one note short (one "
+                    "more head in the detector, bar one run note short) gets the missing note; an "
+                    "overfull bar that fills when exactly one choice of 16ths is halved gets them as "
+                    "32nds (17 Dec 2026).  A bar is measured by the metre the reading names, else "
+                    "by --repair-bar-q.  NBA heldout4 M9 read with ctx:? as here: 8 + 56 bars "
+                    "repaired, 59 wrong -> right, none right -> wrong, all right 96.18 -> 97.37 %%")
+    ap.add_argument("--head-check", choices=("on", "off"), default="on",
+                    help="ink_heads: an agreed bar with a run of 3+ equal notes whose head count "
+                    "the detector does not show (heads in the bar's strip columns) gets agrees "
+                    "false, why 'heads' (17 Dec 2026; NBA held-out M9: 48 of 57 wrong-count bars "
+                    "flagged at 0.6 %% of the right bars; default on)")
+    ap.add_argument("--ledger-check", choices=("on", "off"), default="on",
+                    help="an agreed bar with a note whose ledger lines the detector does "
+                         "not see as its pitch needs is not agreed (why ledger; default on)")
+    ap.add_argument("--confirm", default=CONFIRM_MODEL,
+                    help="second reader: a bar agrees only when it agrees with homr too "
+                         "(default reader v4; 'none': the first reader alone)")
     # detector v9gen2 (1 Dec 2026): one general detector (v5 + `--variants general` crops,
     # every crop its own style) instead of per-print ones; bench and BWV scans as v7old,
     # Ricordi reader right 591/676 (v7old 588/666), Requiem hollow heads 119/160 (v7old 33).
@@ -247,6 +458,34 @@ def main():
     # differ from torch's in a few pixels (conf on 1-2 bars per job), so the runtime is in
     # the output and in the map cache's file names. Without a matching export the
     # checkpoint runs in torch (a note on stderr).
+    ap.add_argument("--headread", default=None,
+                    help="head reader model (headread_model.py, prototype of 20 Dec 2026): the bars "
+                    "of every staff are the head reader's; clef, key and time come from the "
+                    "--model reader's reading of the same strip.  A bar the head reader leaves "
+                    "open has conf 0 and hr_open (the reason) in the output")
+    ap.add_argument("--headread-rules", choices=("on", "off"), default="on",
+                    help="the head reader's assembly rules (headread.assemble: tie rule and "
+                    "full-bar rest rule); off = the model's own decisions")
+    ap.add_argument("--headread-ties", choices=("auto", "pair", "flag", "flagpair"), default="auto",
+                    help="the head reader's tie decision (headread.assemble ties): auto = the tie "
+                    "partner head when the model has one (round 2), flagpair = whether a tie starts "
+                    "from the tie flag, where it goes from the partner head")
+    ap.add_argument("--headread-bars", choices=("auto", "all"), default="auto",
+                    help="auto: the model's barline decision (round-2 models); all: every barline "
+                    "candidate is a bar boundary (round 1)")
+    ap.add_argument("--vote", default=None,
+                    help="vote mode (reader_vote.py, round 2 of 20 Dec 2026): M9 (--model), v4 "
+                    "(--confirm), the head reader (--vote-head) and the graph reader (--vote-graph) "
+                    "each read every staff; per bar the rule decides accepted (agrees) or open "
+                    "(why), with the agreeing readers, the reason and a confidence (vote).  RULE: "
+                    "a preset (r0 = production, r1-r4, r0n) or 'ALL[;K:ANY]', e.g. "
+                    "'homr,m9;1:v4,head@0.9,graph@0.9'; the readers' opinions are kept per bar, so "
+                    "reader_vote rejudge applies another rule offline.  Head, ledger and fill "
+                    "checks are the rule's vetoes (no separate pass)")
+    ap.add_argument("--vote-head", default=None,
+                    help="--vote: head reader model (headread_model; assembly by --headread-rules / "
+                    "-ties / -bars)")
+    ap.add_argument("--vote-graph", default=None, help="--vote: graph reader model (graph_read)")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -256,6 +495,14 @@ def main():
                     help="page images and layout files, named only so that music-farm "
                          "uploads them")
     a = ap.parse_args()
+    if a.vote:
+        from .reader_vote import parse_rule
+        vote_rule = parse_rule(a.vote)          # a bad rule fails before any reading
+        if a.headread or a.model.startswith("graph:") or a.shift_check:
+            ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
+                     "not with --headread, --model graph: or --shift-check")
+    elif a.vote_head or a.vote_graph:
+        ap.error("--vote-head / --vote-graph need --vote")
     told = {}
     for item in (a.part_clefs or "").split(","):
         if "=" in item:
@@ -264,10 +511,18 @@ def main():
                 told[part.strip()] = CLEF[code.strip()]
     # a model named relative to the work directory (INKMAP_WORK, or the shipped models/),
     # as a work manifest names them
-    for name in ("model", "det"):
+    for name in ("model", "det") + (("confirm",) if a.confirm != "none" else ()) + \
+            tuple(n for n in ("vote_head", "vote_graph") if getattr(a, n)):
         path = getattr(a, name)
+        if path.startswith("graph:"):
+            continue
         if not os.path.isabs(path) and not os.path.exists(path):
             setattr(a, name, D.paths.model(path))
+    # the shipped models must be the files MODELS.json names (sha256)
+    for name in ("model", "det", "confirm", "vote_head", "vote_graph", "headread"):
+        path = getattr(a, name)
+        if path and path != "none":
+            D.paths.verify_model(path[6:] if path.startswith("graph:") else path)
     # read when torch's libgomp loads (torch is imported below, not before)
     os.environ["OMP_WAIT_POLICY"] = a.omp_wait.upper()
     import time
@@ -293,193 +548,361 @@ def main():
     with open(a.manifest, encoding="utf-8") as f:
         man = json.load(f)
     base = os.path.dirname(os.path.abspath(a.manifest))
-    model, ck = load(a.model)
-    mode_in = ck.get("input", "maps")
-    prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
-    det = None
-    det_sha = sha256(a.det)
-    det_run, runtime = a.det, "onnx" if a.det.endswith(".onnx") else "torch"
-    if a.det_runtime == "onnx" and runtime == "torch":
-        onnx = os.path.splitext(a.det)[0] + ".onnx"
-        try:
-            with open(onnx + ".src", encoding="utf-8") as f:
-                src = f.read().split()[0]
-        except (OSError, IndexError):
-            src = None
-        try:
-            import onnxruntime  # noqa: F401
-            have_ort = True
-        except ImportError:
-            have_ort = False
-        if src == det_sha and os.path.exists(onnx) and have_ort:
-            det_run, runtime = onnx, "onnx"
+    maps_memo = {}                      # image -> class maps, shared by both readers
+    ledger_bad = {}                     # bar id -> a ledger-line mismatch (--ledger-check)
+    info = {}
+
+    hr_models = {}                      # head reader models by path
+    strip_memo = {}                     # --vote: (model, image, staff) -> decoded strip
+
+    def read_with(model_path, t0, hr_path=None, prod=True):
+        """the reader_job output of one reader model (and the clock).  hr_path: the head
+        reader's bars replace the model's (clef, key and time stay the model's); prod: the
+        production reader (head check, ink report and shift check are its)."""
+        hr_model = None
+        if hr_path:
+            if hr_path not in hr_models:
+                from .headread_model import load as hr_load
+                hr_models[hr_path] = hr_load(hr_path)[0]
+            hr_model = hr_models[hr_path]
+        graph = None
+        if model_path.startswith("graph:"):
+            # the learned notation graph (graph_read, 20 Dec 2026): one note per head node, no
+            # decoder repairs; bars it leaves open carry "open" (the reason) in the output
+            from .graph_read import GraphReader
+            graph = GraphReader(model_path[6:])
+            model, ck, mode_in, prefix = None, {}, "maps", None
         else:
-            print(f"reader_job: no ONNX export of {os.path.basename(a.det)} with a "
-                  f"matching .onnx.src (or no onnxruntime); the detector runs in torch",
-                  file=sys.stderr)
-    # torch's maps keep the old cache names (shared with reader_adapt's label pass)
-    det_key = det_sha[:12] + ("-onnx" if runtime == "onnx" and det_run != a.det else "")
-    # the usual bar length of every part (the reading's own): the valid fill
-    lengths = defaultdict(Counter)
-    for page in man["pages"]:
-        for b in page["bars"]:
-            part = b["id"].split("/")[0]
-            lengths[part][homr_bar(b["notes"])[1]] += 1
-    usual = {p: c.most_common(1)[0][0] for p, c in lengths.items()}
-    result, pages, staves = {}, [], []
-    # the bars of rests only, per page image (omrpipe assemble lists them apart, since
-    # the checker has nothing to look at there); a page with nothing but those is read too
-    empties = {pg["image"]: pg["bars"] for pg in man.get("empty", [])}
-    order = [pg["image"] for pg in man["pages"]]
-    order += sorted(set(empties) - set(order))
-    by_image = {pg["image"]: pg for pg in man["pages"]}
-    for image in order:
-        page = by_image.get(image, {"image": image, "bars": []})
-        img = os.path.normpath(os.path.join(base, page["image"]))
-        t0 = tick("setup", t0)
-        gray = cv2.imread(img, cv2.IMREAD_GRAYSCALE)
-        cls = None
-        if a.cache:
-            os.makedirs(a.cache, exist_ok=True)
-            # the maps of this image by this detector
-            cf = os.path.join(a.cache, sha256(img)[:24] + "-" + det_key + ".npz")
-            if os.path.exists(cf):
-                cls = np.load(cf)["cls"]
-        if cls is None:
-            if det is None:
-                det = load_model(det_run, fine=True)
-            cls = D.predict_dev(det, gray)
-            if a.cache:
-                np.savez_compressed(cf, cls=cls)
-        t0 = tick("detector", t0)
-        K = 32
-        staff = cls == 1
-        sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
-        found = D.find_staves(staff, sp)
-        # every bar to the found staff nearest to its notes
-        placed = defaultdict(list)            # staff index -> bars
-        n_placed = 0
-        empty = empties.get(page["image"], [])
-        for b in page["bars"] + empty:
-            pts = [(n["x"], n["y"]) for n in b["notes"]
-                   if not n.get("rest") and n.get("x") is not None] or \
-                  [(n["x"], n["y"]) for n in b["notes"] if n.get("x") is not None]
-            if not pts or not found:
-                continue
-            x = float(np.median([p[0] for p in pts]))
-            y = float(np.median([p[1] for p in pts]))
-            d = [abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
-                 else float("inf") for st in found]
-            k = int(np.argmin(d))
-            if d[k] <= NEAR * sp:
-                placed[k].append(b)
-                n_placed += 1
-        placed_staves = 0
-        for k in sorted(placed):
-            bars = placed[k]
-            # one staff of the reading per found staff: the most frequent among the
-            # bars with notes (a bar of rests is placed by its rest, less surely)
-            voters = [b for b in bars if any(not n.get("rest") for n in b["notes"])] or bars
-            owner = Counter(b["id"].rsplit("/", 1)[0] for b in voters).most_common(1)[0][0]
-            mine = {int(b["id"].rsplit("/b", 1)[1]): b for b in bars
-                    if b["id"].rsplit("/", 1)[0] == owner}
+            model, ck = load(model_path)
+            mode_in = ck.get("input", "maps")
+            prefix = [T.TOK["ctx:?"]] if model.cfg["n_vocab"] > T.N_VOCAB_V1 else None
+        det = None
+        det_sha = sha256(a.det)
+        det_run, runtime = a.det, "onnx" if a.det.endswith(".onnx") else "torch"
+        if a.det_runtime == "onnx" and runtime == "torch":
+            onnx = os.path.splitext(a.det)[0] + ".onnx"
+            try:
+                with open(onnx + ".src", encoding="utf-8") as f:
+                    src = f.read().split()[0]
+            except (OSError, IndexError):
+                src = None
+            try:
+                import onnxruntime  # noqa: F401
+                have_ort = True
+            except ImportError:
+                have_ort = False
+            if src == det_sha and os.path.exists(onnx) and have_ort:
+                det_run, runtime = onnx, "onnx"
+            else:
+                print(f"reader_job: no ONNX export of {os.path.basename(a.det)} with a "
+                      f"matching .onnx.src (or no onnxruntime); the detector runs in torch",
+                      file=sys.stderr)
+        # torch's maps keep the old cache names (shared with reader_adapt's label pass)
+        det_key = det_sha[:12] + ("-onnx" if runtime == "onnx" and det_run != a.det else "")
+        info["det_run"] = det_run
+        # the usual bar length of every part (the reading's own): the valid fill
+        lengths = defaultdict(Counter)
+        for page in man["pages"]:
+            for b in page["bars"]:
+                part = b["id"].split("/")[0]
+                lengths[part][homr_bar(b["notes"])[1]] += 1
+        usual = {p: c.most_common(1)[0][0] for p, c in lengths.items()}
+        # the repairs' bar length: the usual one where it clearly is the part's metre
+        usual_q = {p: c.most_common(1)[0][0] for p, c in lengths.items()
+                   if a.repair_bar_q == "usual" and
+                   c.most_common(1)[0][1] >= USUAL_SHARE * sum(c.values()) and
+                   c.most_common(1)[0][0] > 0}
+        info["repair_bar_q"] = {p: str(q) for p, q in usual_q.items()}
+        result, pages, staves = {}, [], []
+        # the bars of rests only, per page image (omrpipe assemble lists them apart, since
+        # the checker has nothing to look at there); a page with nothing but those is read too
+        empties = {pg["image"]: pg["bars"] for pg in man.get("empty", [])}
+        order = [pg["image"] for pg in man["pages"]]
+        order += sorted(set(empties) - set(order))
+        by_image = {pg["image"]: pg for pg in man["pages"]}
+        for image in order:
+            page = by_image.get(image, {"image": image, "bars": []})
+            img = os.path.normpath(os.path.join(base, page["image"]))
+            t0 = tick("setup", t0)
+            gray = cv2.imread(img, cv2.IMREAD_GRAYSCALE)
+            cls = maps_memo.get(img)
+            if cls is None and a.cache:
+                os.makedirs(a.cache, exist_ok=True)
+                # the maps of this image by this detector
+                cf = os.path.join(a.cache, sha256(img)[:24] + "-" + det_key + ".npz")
+                if os.path.exists(cf):
+                    cls = np.load(cf)["cls"]
+            if cls is None:
+                if det is None:
+                    det = load_model(det_run, fine=True)
+                cls = D.predict_dev(det, gray)
+                if a.cache:
+                    np.savez_compressed(cf, cls=cls)
+            maps_memo[img] = cls
+            t0 = tick("detector", t0)
+            K = 32
+            staff = cls == 1
+            sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
+            found = D.find_staves(staff, sp)
+            if a.ledger_check == "on":
+                for b in page["bars"]:
+                    ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp)
+            # every bar to the found staff nearest to its notes
+            placed = defaultdict(list)            # staff index -> bars
+            n_placed = 0
+            empty = empties.get(page["image"], [])
+            for b in page["bars"] + empty:
+                pts = [(n["x"], n["y"]) for n in b["notes"]
+                       if not n.get("rest") and n.get("x") is not None] or \
+                      [(n["x"], n["y"]) for n in b["notes"] if n.get("x") is not None]
+                if not pts or not found:
+                    continue
+                x = float(np.median([p[0] for p in pts]))
+                y = float(np.median([p[1] for p in pts]))
+                d = [abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
+                     else float("inf") for st in found]
+                k = int(np.argmin(d))
+                if d[k] <= NEAR * sp:
+                    placed[k].append(b)
+                    n_placed += 1
+            placed_staves = 0
+            for k in sorted(placed):
+                bars = placed[k]
+                # one staff of the reading per found staff: the most frequent among the
+                # bars with notes (a bar of rests is placed by its rest, less surely)
+                voters = [b for b in bars if any(not n.get("rest") for n in b["notes"])] or bars
+                owner = Counter(b["id"].rsplit("/", 1)[0] for b in voters).most_common(1)[0][0]
+                mine = {int(b["id"].rsplit("/b", 1)[1]): b for b in bars
+                        if b["id"].rsplit("/", 1)[0] == owner}
+                first = mine[min(mine)]
+                clef = CLEF.get(first["clef"])
+                part = owner.split("/")[0]
+                if clef is None and a.clef == "reading" and part not in told:
+                    continue
+                lens = {usual[part]} if usual.get(part) else None
+                maps, grey = D.strip(cls, gray, found[k], sp, K=K)
+                xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
+                t0 = tick("staves", t0)
+                gbars = None
+                if graph is not None:
+                    res = graph.read(maps, grey, bar_q=usual_q.get(part))
+                    r = {"ids": res["ids"], "p": res["p"]}
+                    gbars = res["bars"]
+                    t0 = tick("read", t0)
+                else:
+                    # --vote: M9's decoded strip is read once and shared with the head reader
+                    memo = (model_path, img, k)
+                    r = copy.deepcopy(strip_memo[memo]) if memo in strip_memo else None
+                    if r is None:
+                        if n_dec != a.threads:
+                            torch.set_num_threads(n_dec)
+                        r = read_strip(model, xin, "cpu", prefix=prefix)
+                        t0 = tick("read", t0)
+                        if lens:
+                            repair_fill(model, r, lens)
+                        t0 = tick("repair", t0)
+                        if n_dec != a.threads:
+                            torch.set_num_threads(a.threads)
+                        if a.run_repair == "on":
+                            apply_run_repair(r, maps, bar_q=usual_q.get(part))
+                        if a.vote:
+                            strip_memo[memo] = copy.deepcopy(r)
+                    if hr_model is not None:
+                        from .headread_model import job_r
+                        r = job_r(hr_model, r, maps, grey, bar_q=usual_q.get(part),
+                                  rules=a.headread_rules == "on", ties=a.headread_ties,
+                                  bars=a.headread_bars)
+                        t0 = tick("headread", t0)
+                own_clef, own_key, rb = staff_bars(r)
+                # rb leaves out the bars without an event ("?mr |"); the detector's barlines
+                # and the ink report count them
+                place, n_all = bar_places([T.VOCAB[i] for i in r["ids"]])
+                hc = head_counts(maps, n_all) if a.head_check == "on" and prod else None
+                ink = None
+                if a.ink_report == "on" and prod:
+                    ink = ink_by_bar(r, maps, grey)
+                rbs = []
+                if a.shift_check and prod and graph is None:
+                    # --shift-check: the same strip moved up and down; a bar whose
+                    # notes change is near a decision edge (a head between a line
+                    # and a space, a ledger line seen or not)
+                    if n_dec != a.threads:
+                        torch.set_num_threads(n_dec)
+                    for dy in (a.shift_check, -a.shift_check):
+                        r2 = read_strip(model, shift_rows(xin, dy), "cpu", prefix=prefix)
+                        if lens:
+                            repair_fill(model, r2, lens)
+                        rbs.append(staff_bars(r2)[2])
+                    if n_dec != a.threads:
+                        torch.set_num_threads(a.threads)
+                    t0 = tick("shift", t0)
+                if hr_model is not None:
+                    # the head reader's open reasons, parallel to rb (bars with an event)
+                    hr_open = [b["open"] for b in r["hr"] if T.parse(["<bos>"] + b["toks"])[3][0]]
+                else:
+                    hr_open = None
+                staves.append({"hr_open": hr_open,
+                               "part": part, "clef": clef, "own_clef": own_clef if own_clef
+                               in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
+                               "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
+                               "heads": hc, "ink": ink, "place": place, "gbars": gbars})
+                placed_staves += 1
+            entry = {"image": page["image"], "staves_found": len(found),
+                     "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
+                     "bars_placed": n_placed, "bars_aligned": 0}
+            homr = layout_staves(os.path.splitext(img)[0] + ".layout.json")
+            if homr is not None:
+                missing, extra = match_staves(found, homr, sp, set(placed))
+                entry.update({"staves_layout": len(homr), "missing": missing, "extra": extra})
+            pages.append(entry)
+            print(f"{page['image']}: {len(found)} staves found, {placed_staves} read",
+                  flush=True)
+        # the key: the one the reader reads most often on the part's staves (one misread
+        # signature does not decide; homr misreads some), the reading's with --key reading
+        # The clef likewise: the one the reader reads most often on the part's staves, so
+        # that a clef the reading got wrong is not copied (homr reads C clefs badly) and one
+        # the reader misread on one staff does not count
+        keys_of, clefs_of = defaultdict(Counter), defaultdict(Counter)
+        for st in staves:
+            if st["own_key"] is not None:
+                keys_of[st["part"]][st["own_key"]] += 1
+            if st["own_clef"] is not None:
+                clefs_of[st["part"]][st["own_clef"]] += 1
+        for st in staves:
+            mine, rb, lens = st["mine"], st["rb"], st["lens"]
             first = mine[min(mine)]
-            clef = CLEF.get(first["clef"])
-            part = owner.split("/")[0]
-            if clef is None and a.clef == "reading" and part not in told:
-                continue
-            lens = {usual[part]} if usual.get(part) else None
-            maps, grey = D.strip(cls, gray, found[k], sp, K=K)
-            xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
-            t0 = tick("staves", t0)
-            if n_dec != a.threads:
-                torch.set_num_threads(n_dec)
-            r = read_strip(model, xin, "cpu", prefix=prefix)
-            t0 = tick("read", t0)
-            if lens:
-                repair_fill(model, r, lens)
-            t0 = tick("repair", t0)
-            if n_dec != a.threads:
-                torch.set_num_threads(a.threads)
-            own_clef, own_key, rb = staff_bars(r)
-            staves.append({"part": part, "clef": clef, "own_clef": own_clef if own_clef
-                           in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
-                           "mine": mine, "lens": lens, "page": len(pages)})
-            placed_staves += 1
-        entry = {"image": page["image"], "staves_found": len(found),
-                 "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
-                 "bars_placed": n_placed, "bars_aligned": 0}
-        homr = layout_staves(os.path.splitext(img)[0] + ".layout.json")
-        if homr is not None:
-            missing, extra = match_staves(found, homr, sp, set(placed))
-            entry.update({"staves_layout": len(homr), "missing": missing, "extra": extra})
-        pages.append(entry)
-        print(f"{page['image']}: {len(found)} staves found, {placed_staves} read",
-              flush=True)
-    # the key: the one the reader reads most often on the part's staves (one misread
-    # signature does not decide; homr misreads some), the reading's with --key reading
-    # The clef likewise: the one the reader reads most often on the part's staves, so
-    # that a clef the reading got wrong is not copied (homr reads C clefs badly) and one
-    # the reader misread on one staff does not count
-    keys_of, clefs_of = defaultdict(Counter), defaultdict(Counter)
-    for st in staves:
-        if st["own_key"] is not None:
-            keys_of[st["part"]][st["own_key"]] += 1
-        if st["own_clef"] is not None:
-            clefs_of[st["part"]][st["own_clef"]] += 1
-    for st in staves:
-        mine, rb, lens = st["mine"], st["rb"], st["lens"]
-        first = mine[min(mine)]
-        if a.key.lstrip("-").isdigit():
-            key = int(a.key)
-        elif a.key == "own" and keys_of[st["part"]]:
-            key = keys_of[st["part"]].most_common(1)[0][0]
-        else:
-            key = first["key"]
-        if st["part"] in told:
-            clef = told[st["part"]]           # the manifest's clef for the part
-        elif a.clef == "own" and clefs_of[st["part"]]:
-            clef = clefs_of[st["part"]].most_common(1)[0][0]
-        else:
-            clef = st["clef"]
-        if clef is None:
-            continue                      # a clef the reader cannot write
-        mm, _tied = T.to_voices([x[0] for x in rb], clef, key)
-        numbers = list(range(min(mine), max(mine) + 1))
-        template = [homr_bar(mine[n]["notes"])[0] if n in mine else ("R",)
-                    for n in numbers]
-        # an octave clef (tenor: treble or treble_8) is not a misreading worth a
-        # mark on every bar: the whole staff is moved by the octave that makes
-        # most bars agree
-        best = None
-        for shift in (0, -12, 12):
-            keys = [reader_keys(m, shift) for m in mm]
-            idx = align(keys, template)
-            same = sum(1 for tk, i in zip(template, idx)
-                       if i is not None and tk != ("R",) and keys[i] == tk)
-            if best is None or same > best[0]:
-                best = (same, keys, idx)
-        _same, rkeys, idx = best
-        for n, tk, i in zip(numbers, template, idx):
-            if n not in mine or i is None:
-                continue
-            fill = T.bar_fill(rb[i][0])
-            result[mine[n]["id"]] = {
-                "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
-                "fill_ok": fill is None or not lens or fill in lens,
-                "conf": round(float(rb[i][1]), 4)}
-            pages[st["page"]]["bars_aligned"] += 1
-    out = {"version": 1, "model": os.path.basename(os.path.dirname(a.model)) + "/"
-           + os.path.basename(a.model), "model_sha256": sha256(a.model),
-           "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
-           "detector_runtime": runtime,
-           "clef": a.clef, **({"part_clefs": dict(sorted(told.items()))} if told else {}),
-           "key": a.key, "bars": dict(sorted(result.items())), "pages": pages}
+            if a.key.lstrip("-").isdigit():
+                key = int(a.key)
+            elif a.key == "own" and keys_of[st["part"]]:
+                key = keys_of[st["part"]].most_common(1)[0][0]
+            else:
+                key = first["key"]
+            if st["part"] in told:
+                clef = told[st["part"]]           # the manifest's clef for the part
+            elif a.clef == "own" and clefs_of[st["part"]]:
+                clef = clefs_of[st["part"]].most_common(1)[0][0]
+            else:
+                clef = st["clef"]
+            if clef is None:
+                continue                      # a clef the reader cannot write
+            mm, _tied = T.to_voices([x[0] for x in rb], clef, key)
+            numbers = list(range(min(mine), max(mine) + 1))
+            template = [homr_bar(mine[n]["notes"])[0] if n in mine else ("R",)
+                        for n in numbers]
+            # an octave clef (tenor: treble or treble_8) is not a misreading worth a
+            # mark on every bar: the whole staff is moved by the octave that makes
+            # most bars agree
+            best = None
+            for shift in (0, -12, 12):
+                keys = [reader_keys(m, shift) for m in mm]
+                idx = align(keys, template)
+                same = sum(1 for tk, i in zip(template, idx)
+                           if i is not None and tk != ("R",) and keys[i] == tk)
+                if best is None or same > best[0]:
+                    best = (same, keys, idx, shift)
+            _same, rkeys, idx, oct_shift = best
+            if a.vote:
+                # the tie-aware keys (reader_vote +tie): the reader's ties against homr's
+                rkeys_t = [reader_keys_ties(m, oct_shift) for m in mm]
+                template_t = [homr_bar_ties(mine[n]["notes"]) if n in mine else ("R",)
+                              for n in numbers]
+            moved = []                     # per shifted reading: its keys, or None
+            for rb2 in st["rbs"]:
+                if len(rb2) != len(rb):
+                    moved.append(None)     # another bar count: every bar unstable
+                else:
+                    mm2, _t2 = T.to_voices([x[0] for x in rb2], clef, key)
+                    moved.append([reader_keys(m, oct_shift) for m in mm2])
+            for n, tk, i in zip(numbers, template, idx):
+                if n not in mine or i is None:
+                    continue
+                fill = T.bar_fill(rb[i][0])
+                result[mine[n]["id"]] = {
+                    "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
+                    "fill_ok": fill is None or not lens or fill in lens,
+                    "conf": round(float(rb[i][1]), 4)}
+                if a.vote:
+                    # the clef and key the staff's positions became pitches with (the head
+                    # reader's are M9's): reader_vote's +ctx asks an independent reader for them
+                    result[mine[n]["id"]]["ctx"] = f"{clef}/{key}"
+                    j_ = numbers.index(n)
+                    result[mine[n]["id"]]["reading_t"] = text_ties(rkeys_t[i])
+                    result[mine[n]["id"]]["homr_t"] = rkeys_t[i] == template_t[j_]
+                if st.get("hr_open") is not None:
+                    result[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
+                if st.get("gbars") is not None:
+                    gb = st["gbars"][st["place"][i]]
+                    result[mine[n]["id"]]["conf"] = gb["conf"]
+                    if gb["open"]:
+                        result[mine[n]["id"]]["open"] = gb["open"]
+                if st.get("ink") is not None:
+                    result[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
+                if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
+                    result[mine[n]["id"]]["heads_ok"] = \
+                        st["heads"][st["place"][i]] == reading_heads(rb[i][0])
+                if st["rbs"]:
+                    result[mine[n]["id"]]["shift_ok"] = all(
+                        mv is not None and mv[i] == rkeys[i] for mv in moved)
+                pages[st["page"]]["bars_aligned"] += 1
+        out = {"version": 1, "model": ("graph:" if graph is not None else "")
+               + os.path.basename(os.path.dirname(model_path)) + "/"
+               + os.path.basename(model_path), "model_sha256": sha256(model_path),
+               **({"headread": os.path.basename(hr_path), "headread_sha256": sha256(hr_path),
+                   "headread_rules": a.headread_rules, "headread_ties": a.headread_ties,
+                   "headread_bars": a.headread_bars}
+                  if hr_path else {}),
+               "detector": os.path.basename(a.det), "detector_sha256": sha256(a.det),
+               "detector_runtime": runtime,
+               "clef": a.clef, **({"part_clefs": dict(sorted(told.items()))} if told else {}),
+               "key": a.key, "bars": dict(sorted(result.items())), "pages": pages}
+        return out, t0
+
+    if a.vote:
+        # every reader on the same maps; M9's decoded strips are shared with the head reader
+        from .reader_vote import vote_job
+        outs = {}
+        outs["m9"], t0 = read_with(a.model, t0)
+        if a.confirm != "none":
+            outs["v4"], t0 = read_with(a.confirm, t0, prod=False)
+        if a.vote_head:
+            outs["head"], t0 = read_with(a.model, t0, hr_path=a.vote_head, prod=False)
+        if a.vote_graph:
+            outs["graph"], t0 = read_with("graph:" + a.vote_graph, t0, prod=False)
+        # the checks are the rule's vetoes: ledger (homr's notes), heads and fill (M9's bar)
+        out = vote_job(outs, vote_rule, ledger=ledger_bad if a.ledger_check == "on" else {})
+        if a.ledger_check == "on":
+            out["ledger_check"] = True
+        if a.head_check == "on":
+            out["head_check"] = True
+    else:
+        out, t0 = read_with(a.model, t0, hr_path=a.headread)
+        if a.confirm != "none":
+            # the second reader confirms the agreement (reader_confirm.py)
+            second, t0 = read_with(a.confirm, t0, hr_path=a.headread, prod=False)
+            out = confirm(out, second)
+        if a.ledger_check == "on":
+            for k, b in out["bars"].items():
+                if b["agrees"] and ledger_bad.get(k):
+                    out["bars"][k] = dict(b, agrees=False, why="ledger")
+            out["ledger_check"] = True
+        if a.head_check == "on":
+            for k, b in out["bars"].items():
+                if b["agrees"] and b.get("heads_ok") is False:
+                    out["bars"][k] = dict(b, agrees=False, why="heads")
+            out["head_check"] = True
+    if a.run_repair == "on":
+        # the bar length each part's repairs used where the reading names no metre
+        out["run_repair"] = {"bar_q": dict(sorted(info["repair_bar_q"].items()))}
+    if a.shift_check:
+        for k, b in out["bars"].items():
+            if b["agrees"] and b.get("shift_ok") is False:
+                out["bars"][k] = dict(b, agrees=False, why="shift")
+        out["shift_check"] = a.shift_check
     tick("staves", t0)
     # the time per phase, on stderr only (the output stays byte-identical)
     print("reader_job time: " + ", ".join(
         f"{k} {w:.1f} s wall / {c:.1f} s cpu" for k, (w, c) in clock.items())
-        + f"; detector {os.path.basename(det_run)}; threads {a.threads}, decode {n_dec}, OMP_WAIT_POLICY "
+        + f"; detector {os.path.basename(info['det_run'])}; threads {a.threads}, decode {n_dec}, OMP_WAIT_POLICY "
         f"{os.environ.get('OMP_WAIT_POLICY', '-')}", file=sys.stderr, flush=True)
     tmp = a.out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

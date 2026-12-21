@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Tests of reader_vote.py: rule parsing, the per-bar decision, r0 = the production path
+(reader_confirm + ledger + head checks), rejudge, determinism.
+
+Usage: python -I test_vote.py      (plain asserts, prints "ok"), or pytest
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+from inkmap_omr import reader_vote as V  # noqa: E402
+from inkmap_omr.reader_confirm import confirm  # noqa: E402
+
+
+def test_parse_presets_and_specs():
+    r = V.parse_rule("r0")
+    assert r["all"] == [("homr", None), ("m9", None)] and r["k"] == 1 and r["any"] == [("v4", None)]
+    r = V.parse_rule("homr,m9;1:head@0.85,graph@0.9")
+    assert r["any"] == [("head", 0.85), ("graph", 0.9)] and r["name"] == r["spec"]
+    for bad in ("x9", "m9;3:v4,head", "m9,m9", ";1:v4"):
+        try:
+            V.parse_rule(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    for name in V.PRESETS:
+        V.parse_rule(name)
+
+
+def op(reading, homr=None, conf=0.99, open_=None):
+    return {"reading": reading, "homr": homr, "conf": conf, "open": open_}
+
+
+def test_decide_homr_rules():
+    ops = {"homr": {}, "m9": op("A", True), "v4": op("B", False), "head": op("A", True, 0.95),
+           "graph": op("A", True, 0.5)}
+    d = V.decide(V.parse_rule("r0"), ops)
+    assert not d["accepted"] and d["reason"] == "need_1_of:v4_differs"
+    assert d["agree"] == ["homr", "m9", "head", "graph"]
+    d = V.decide(V.parse_rule("r1"), ops)
+    assert d["accepted"] and d["reason"] == "accepted" and d["conf"] == 0.95
+    d = V.decide(V.parse_rule("homr,m9;1:head@0.96,graph@0.9"), ops)
+    assert not d["accepted"] and d["status"]["head"] == "low_conf" and d["status"]["graph"] == "low_conf"
+    # M9 differs from homr: open whatever the others say
+    ops["m9"] = op("C", False)
+    d = V.decide(V.parse_rule("r1"), ops)
+    assert not d["accepted"] and d["reason"] == "m9_differs" and d["agree"] == ["homr", "head", "graph"]
+    # an open head bar does not agree
+    ops = {"homr": {}, "m9": op("A", True), "head": op("A", True, 0.0, "fill")}
+    d = V.decide(V.parse_rule("r2"), ops)
+    assert not d["accepted"] and d["reason"] == "head_open"
+
+
+def test_decide_no_homr_rules():
+    ops = {"m9": op("A"), "v4": op(None), "head": op("A", conf=0.97), "graph": op("A", conf=0.4)}
+    d = V.decide(V.parse_rule("r4"), ops)
+    assert d["accepted"] and d["agree"] == ["m9", "head", "graph"]
+    assert d["conf"] == 0.4                     # the second agreeing reader is the weak link
+    d = V.decide(V.parse_rule("m9;2:v4,head,graph@0.5"), ops)
+    assert not d["accepted"] and d["reason"].startswith("need_2_of:v4_missing,head_agrees,graph_low_conf")
+    # homr named on a set without homr: missing
+    d = V.decide(V.parse_rule("r0"), ops)
+    assert not d["accepted"] and d["reason"] == "homr_missing"
+    # readers without a confidence (markeval staves) pass a threshold
+    ops = {"m9": op("A", conf=None), "v4": op("A", conf=None)}
+    d = V.decide(V.parse_rule("m9,v4@0.9"), ops)
+    assert d["accepted"] and d["conf"] is None
+
+
+def test_ctx_head_needs_an_independent_clef():
+    def o(reading, homr, ctx):
+        return dict(op(reading, homr), ctx=ctx)
+    # homr, M9 and the head reader share a clef error; the graph reader reads another clef
+    ops = {"homr": {}, "m9": o("A", True, "alto/2"), "head": o("A", True, "alto/2"),
+           "v4": o("R", False, "treble/2"), "graph": o("B", False, "treble/2")}
+    assert V.decide(V.parse_rule("r2"), ops)["accepted"]
+    d = V.decide(V.parse_rule("r2c"), ops)
+    assert not d["accepted"] and d["reason"] == "head_ctx_unconfirmed"
+    ops["graph"]["ctx"] = "alto/2"              # an independent reader read the same clef
+    assert V.decide(V.parse_rule("r2c"), ops)["accepted"]
+    # no ctx anywhere (labelled staves): no constraint
+    ops = {"m9": op("A"), "head": op("A")}
+    assert V.decide(V.parse_rule("m9,head+ctx"), ops)["accepted"]
+    assert V.parse_rule("r1c")["ctx"] and not V.parse_rule("r1")["ctx"]
+
+
+def test_tie_flags_parse():
+    r = V.parse_rule("r1c+tie")
+    assert r["ctx"] and r["tie"] == "tie" and r["spec"] == "homr,m9;1:v4,head,graph+ctx+tie"
+    assert V.parse_rule("r6c+tieall")["tie"] == "tieall" and V.parse_rule("r0")["tie"] is None
+    assert V.parse_rule("r6c+tiem")["tie"] == "tiem"
+    for bad in ("r0+tie+tie1", "r0+tie+tiem", "r0+ties", "m9,v4+foo"):
+        try:
+            V.parse_rule(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def top(reading, homr, homr_t, conf=0.99, open_=None):
+    return dict(op(reading, homr, conf, open_), homr_t=homr_t)
+
+
+def test_tie_veto():
+    # homr, M9 and v4 agree on the notes; the head reader has the notes but another tie
+    ops = {"homr": {}, "m9": top("A", True, False), "v4": top("A", True, True),
+           "head": top("A", True, False), "graph": top("B", False, None)}
+    assert V.decide(V.parse_rule("r0"), ops)["accepted"]
+    d = V.decide(V.parse_rule("r0+tie"), ops)
+    assert not d["accepted"] and d["reason"] == "tie:head"
+    # M9's ties are no opinion under +tie, they count under +tieall
+    ops["head"] = top("A", True, True)
+    assert V.decide(V.parse_rule("r0+tie"), ops)["accepted"]
+    assert V.decide(V.parse_rule("r0+tieall"), ops)["reason"] == "tie:m9"
+    # +tiem: the M reader's ties count, v4's do not
+    assert V.decide(V.parse_rule("r0+tiem"), ops)["reason"] == "tie:m9"
+    ops["m9"] = top("A", True, True)
+    ops["v4"] = top("A", True, False)
+    assert V.decide(V.parse_rule("r0+tiem"), ops)["accepted"]
+    assert V.decide(V.parse_rule("r0+tieall"), ops)["reason"] == "tie:v4"
+    ops["m9"], ops["v4"] = top("A", True, False), top("A", True, True)
+    # an open head bar, or no tie-aware comparison, is no opinion; +tie1 then has no confirmer
+    ops["head"] = top("A", True, False, 0.0, "fill")
+    assert V.decide(V.parse_rule("r0+tie"), ops)["accepted"]
+    assert V.decide(V.parse_rule("r0+tie1"), ops)["reason"] == "tie_unconfirmed"
+    ops["graph"] = top("A", True, True)
+    assert V.decide(V.parse_rule("r0+tie1"), ops)["accepted"]
+    # no homr in the rule: no tie check
+    assert V.decide(V.parse_rule("r0n+tie"), {"m9": top("A", None, False), "v4": top("A", None, None),
+                                               "head": top("A", None, False)})["accepted"]
+
+
+def test_tie_keys_of_reader_job():
+    from fractions import Fraction as F
+    from inkmap_omr import reader_tokens as T
+    from inkmap_omr.reader_job import homr_bar_ties, reader_keys_ties, text_ties, homr_bar, \
+        reader_keys
+    # homr: a half tied to the next bar, a chord note sharing the onset
+    notes = [{"dur": "1", "step": "C", "octave": 4, "tie": False},
+             {"dur": "1", "step": "E", "octave": 4, "chord": True},
+             {"dur": "2", "step": "G", "octave": 4, "tie": True}]
+    hk = homr_bar_ties(notes)
+    assert hk == ((F(0), 60, F(1), False), (F(0), 64, F(1), False), (F(1), 67, F(2), True))
+    assert tuple(x[:3] for x in hk) == homr_bar(notes)[0]
+    assert text_ties(hk) == "0:60/1 0:64/1 1:67/2~"
+    # the reader: "~" on a bar's last note is its tie into the next bar
+    toks = ["<bos>", "clef:treble", "key:0", "p-2", "d4", "p2", "d2", "~", "|", "p2", "d2", "|", "<eos>"]
+    _c, _k, _t, bars = T.parse(toks)
+    mm, _tied = T.to_voices([b for b in bars if b], "treble", 0)
+    k0, k1 = reader_keys_ties(mm[0]), reader_keys_ties(mm[1])
+    assert [x[3] for x in k0] == [False, True] and [x[3] for x in k1] == [False]
+    assert tuple(x[:3] for x in k0) == reader_keys(mm[0])
+
+
+def test_rejudge_keeps_tie_opinions():
+    m9, v4, ledger = cases()
+    head = job({k: dict(bar(b["agrees"], b["reading"], conf=0.95), homr_t=b["agrees"] and
+                        k.endswith(("0", "2", "4")), reading_t=b["reading"])
+                for k, b in m9["bars"].items()}, "t2f0s0/model.pt")
+    outs = {"m9": m9, "v4": v4, "head": head}
+    for rule in ("r0+tie", "r6c+tie1", "r1+tieall"):
+        direct = V.vote_job(outs, rule, ledger=ledger)
+        again = V.rejudge(V.vote_job(outs, "r0", ledger=ledger), rule)
+        assert json.dumps(direct, sort_keys=True) == json.dumps(again, sort_keys=True), rule
+    n0 = sum(b["agrees"] for b in V.vote_job(outs, "r0", ledger=ledger)["bars"].values())
+    nt = sum(b["agrees"] for b in V.vote_job(outs, "r0+tie", ledger=ledger)["bars"].values())
+    assert nt < n0
+
+
+def test_checks_veto_in_production_order():
+    ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
+    r0 = V.parse_rule("r0")
+    assert V.decide(r0, ops, {"fill": False, "ledger": True, "heads": False})["reason"] == "fill_bad"
+    assert V.decide(r0, ops, {"fill": True, "ledger": True, "heads": False})["reason"] == "ledger"
+    assert V.decide(r0, ops, {"fill": None, "ledger": None, "heads": False})["reason"] == "heads"
+    assert V.decide(r0, ops, {"fill": True, "ledger": False, "heads": None})["accepted"]
+    # M9's checks do not veto a bar whose accepted reading M9 does not share (r6)
+    ops6 = {"homr": {}, "m9": op("X", False), "v4": op("A", True), "head": op("A", True)}
+    d = V.decide(V.parse_rule("r6"), ops6, {"fill": False, "heads": False, "ledger": False})
+    assert d["accepted"] and d["agree"] == ["homr", "v4", "head"]
+    assert V.decide(V.parse_rule("r6"), ops6, {"ledger": True})["reason"] == "ledger"
+    # ledger is a check of homr's notes: no veto for a rule without homr
+    ops = {"m9": op("A"), "v4": op("A")}
+    assert V.decide(V.parse_rule("r0n"), ops, {"ledger": True})["accepted"]
+
+
+def job(bars, model="m9/reader.pt"):
+    return {"version": 1, "model": model, "model_sha256": "0" * 64, "bars": bars, "pages": []}
+
+
+def bar(agrees, reading, conf=0.99, fill_ok=True, **kw):
+    return dict({"agrees": agrees, "reading": reading, "conf": conf, "fill_ok": fill_ok}, **kw)
+
+
+def production(m9raw, v4raw, ledger_bad):
+    """reader_job's production path on raw outputs: confirm, then the ledger and head checks."""
+    out = confirm(m9raw, v4raw)
+    for k, b in out["bars"].items():
+        if b["agrees"] and ledger_bad.get(k):
+            out["bars"][k] = dict(b, agrees=False, why="ledger")
+    for k, b in out["bars"].items():
+        if b["agrees"] and b.get("heads_ok") is False:
+            out["bars"][k] = dict(b, agrees=False, why="heads")
+    return out
+
+
+def cases():
+    """every combination of M9 / v4 agreement, fill, heads and ledger, and a missing v4 bar."""
+    m9, v4, ledger = {}, {}, {}
+    i = 0
+    for ma in (True, False):
+        for va in (True, False, None):
+            for fill in (True, False, None):
+                for heads in (True, False, None):
+                    for led in (True, False):
+                        k = f"P1/s0/b{i:03d}"
+                        kw = {} if heads is None else {"heads_ok": heads}
+                        m9[k] = bar(ma, "A" if ma else "X", fill_ok=fill, **kw)
+                        if va is not None:
+                            v4[k] = bar(va, "A" if va else "Y")
+                        ledger[k] = led
+                        i += 1
+    return job(m9), job(v4, "model_v4/reader.pt"), ledger
+
+
+def test_r0_is_the_production_path():
+    m9, v4, ledger = cases()
+    prod = production(m9, v4, ledger)
+    vote = V.vote_job({"m9": m9, "v4": v4}, "r0", ledger=ledger)
+    assert sorted(prod["bars"]) == sorted(vote["bars"])
+    for k in prod["bars"]:
+        assert prod["bars"][k]["agrees"] == vote["bars"][k]["agrees"], k
+        assert vote["bars"][k]["confirm"] == prod["bars"][k]["confirm"], k
+    # agreed: M9 and v4 agree, fill ok / None, heads ok / None, no ledger mismatch: 2 x 2
+    assert sum(b["agrees"] for b in vote["bars"].values()) == 4
+    # the same from M9's own output with its checks applied (reader_job --confirm none): the raw
+    # agreement and the ledger flag are recovered from why
+    m9c = {"bars": {}}
+    for k, b in m9["bars"].items():
+        if b["agrees"] and ledger[k]:
+            b = dict(b, agrees=False, why="ledger")
+        elif b["agrees"] and b.get("heads_ok") is False:
+            b = dict(b, agrees=False, why="heads")
+        m9c["bars"][k] = b
+    vote2 = V.vote_job({"m9": dict(m9, **m9c), "v4": v4}, "r0")
+    assert {k: b["agrees"] for k, b in vote2["bars"].items()} == \
+        {k: b["agrees"] for k, b in prod["bars"].items()}
+
+
+def test_rejudge_equals_direct_vote_and_is_deterministic():
+    m9, v4, ledger = cases()
+    head = job({k: bar(b["agrees"], b["reading"], conf=0.85) for k, b in m9["bars"].items()},
+               "g1/model.pt")
+    outs = {"m9": m9, "v4": v4, "head": head}
+    for rule in ("r1", "r2", "homr,m9;1:v4,head@0.9", "r4"):
+        direct = V.vote_job(outs, rule, ledger=ledger)
+        again = V.rejudge(V.vote_job(outs, "r0", ledger=ledger), rule)
+        assert json.dumps(direct, sort_keys=True) == json.dumps(again, sort_keys=True), rule
+    a = json.dumps(V.vote_job(outs, "r1", ledger=ledger), sort_keys=True, indent=1)
+    b = json.dumps(V.vote_job(dict(reversed(list(outs.items()))), "r1", ledger=ledger),
+                   sort_keys=True, indent=1)
+    assert a == b
+
+
+def test_every_bar_has_reason_and_conf():
+    m9, v4, ledger = cases()
+    out = V.vote_job({"m9": m9, "v4": v4}, "r1", ledger=ledger)
+    for k, b in out["bars"].items():
+        assert b["vote"]["reason"] and (b["agrees"] == (b["vote"]["reason"] == "accepted"))
+        assert "conf" in b["vote"] and (b["agrees"] or b["why"] == b["vote"]["reason"])
+        assert set(b["vote"]["status"]) >= {"homr", "m9", "v4"}
+
+
+def test_production_keys_in_vote_output():
+    m9, v4, ledger = cases()
+    out = V.vote_job({"m9": m9, "v4": v4}, "r0", ledger=ledger)
+    assert out["confirm_model"] == "model_v4/reader.pt" and out["confirm_model_sha256"] == "0" * 64
+    for k, b in out["bars"].items():
+        if k in v4["bars"]:
+            assert b["confirm_fill_ok"] == v4["bars"][k]["fill_ok"]
+        else:
+            assert "confirm_fill_ok" not in b and b["confirm"] is None
+
+
+def test_verify_model_against_models_json(tmp_path=None):
+    import hashlib
+    import tempfile
+    from inkmap_omr import paths
+    d = tmp_path or tempfile.mkdtemp()
+    d = str(d)
+    os.makedirs(os.path.join(d, "synth", "e11c", "model_x"))
+    f = os.path.join(d, "synth", "e11c", "model_x", "reader.pt")
+    with open(f, "wb") as fh:
+        fh.write(b"weights")
+    sha = hashlib.sha256(b"weights").hexdigest()
+    with open(os.path.join(d, "MODELS.json"), "w") as fh:
+        json.dump({"models": [{"path": "synth/e11c/model_x/reader.pt", "sha256": sha}]}, fh)
+    old = paths.MODELS, paths._LISTED
+    try:
+        paths.MODELS, paths._LISTED = d, None
+        paths._SHA.clear()
+        paths.verify_model(f)                       # listed, right sha: passes
+        paths.verify_model(os.path.join(d, "MODELS.json"))   # not listed: passes
+        with open(f, "wb") as fh:
+            fh.write(b"other")
+        paths._SHA.clear()
+        try:
+            paths.verify_model(f)
+        except SystemExit as e:
+            assert "sha256" in str(e)
+        else:
+            raise AssertionError("a wrong sha256 must stop")
+    finally:
+        paths.MODELS, paths._LISTED = old
+        paths._SHA.clear()
+
+
+if __name__ == "__main__":
+    for name, f in sorted(globals().items()):
+        if name.startswith("test_"):
+            f()
+    print("ok")
