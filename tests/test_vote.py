@@ -90,7 +90,8 @@ def test_tie_flags_parse():
     r = V.parse_rule("r1c+tie")
     assert r["ctx"] and r["tie"] == "tie" and r["spec"] == "homr,m9;1:v4,head,graph+ctx+tie"
     assert V.parse_rule("r6c+tieall")["tie"] == "tieall" and V.parse_rule("r0")["tie"] is None
-    for bad in ("r0+tie+tie1", "r0+ties", "m9,v4+foo"):
+    assert V.parse_rule("r6c+tiem")["tie"] == "tiem"
+    for bad in ("r0+tie+tie1", "r0+tie+tiem", "r0+ties", "m9,v4+foo"):
         try:
             V.parse_rule(bad)
         except ValueError:
@@ -113,6 +114,13 @@ def test_tie_veto():
     ops["head"] = top("A", True, True)
     assert V.decide(V.parse_rule("r0+tie"), ops)["accepted"]
     assert V.decide(V.parse_rule("r0+tieall"), ops)["reason"] == "tie:m9"
+    # +tiem: the M reader's ties count, v4's do not
+    assert V.decide(V.parse_rule("r0+tiem"), ops)["reason"] == "tie:m9"
+    ops["m9"] = top("A", True, True)
+    ops["v4"] = top("A", True, False)
+    assert V.decide(V.parse_rule("r0+tiem"), ops)["accepted"]
+    assert V.decide(V.parse_rule("r0+tieall"), ops)["reason"] == "tie:v4"
+    ops["m9"], ops["v4"] = top("A", True, False), top("A", True, True)
     # an open head bar, or no tie-aware comparison, is no opinion; +tie1 then has no confirmer
     ops["head"] = top("A", True, False, 0.0, "fill")
     assert V.decide(V.parse_rule("r0+tie"), ops)["accepted"]
