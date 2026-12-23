@@ -1746,12 +1746,82 @@ def refine_sp(staff, sp):
     return float((cand[good] * score[good]).sum() / score[good].sum())
 
 
-def find_staves(staff, sp):
+# Staff ends that leave the straight line (round 4, 23 Dec 2026): on phone photos of an open book the
+# staff bends near the gutter (slope up to 0.35).  The robust line below drops the bent bands as
+# outliers (> 0.4 spaces off) and the centre is carried on flat, so the strip leaves the staff: the
+# centre was more than 0.4 spaces off in the first tenth of 161 of 388 Taize staffs.  _trace_end
+# follows the five lines outwards from the last band on the line in steps of one space.  The traced
+# centre is used only where it leaves the fitted one by TRACE_OFF spaces or more, or carries the
+# staff TRACE_GROW spaces further; every other staff keeps its old numbers bit for bit.
+# INKMAP_TRACE_ENDS=0 switches the tracing off.
+TRACE_ENDS = os.environ.get("INKMAP_TRACE_ENDS", "1") != "0"
+TRACE_OFF = 0.25
+TRACE_GROW = 2.0
+
+
+def _trace_end(staff, sp, yc, xa, step_dir):
+    """Follow a staff outwards from column xa (on the fitted centre yc) in steps of one staff space:
+    in each step the five-line comb is matched within 0.35 spaces of where the last slope points.
+    Returns [(x, y)] of the matched steps, nearest first; the walk ends at the page edge or after
+    6 spaces without a match (the gap find_staves allows for a clef or a beam group)."""
+    H, W = staff.shape
+    w = max(4, int(round(sp)))
+    r = max(1, int(round(0.15 * sp)))
+    ker = np.ones(2 * r + 1, np.float32)
+    offs = [int(round((k - 2) * sp)) for k in range(5)]
+    tol = max(2, int(round(0.35 * sp)))
+    x = float(xa)
+    y = float(yc[int(min(max(xa, 0), W - 1))])
+    xb = int(min(max(xa - step_dir * 6 * sp, 0), W - 1))
+    slope = (y - float(yc[xb])) / (xa - xb) if xb != int(xa) else 0.0
+    out = []
+    miss = 0
+    while True:
+        a = int(round(x + (step_dir * w if step_dir < 0 else 0)))
+        b = a + w
+        if a < 0 or b > W:
+            break
+        yp = y + slope * step_dir * w
+        lo = int(round(yp)) - tol + offs[0] - r
+        hi = int(round(yp)) + tol + offs[4] + r + 1
+        if lo < 0 or hi > H:
+            break
+        prof = staff[lo:hi, a:b].mean(1).astype(np.float32)
+        prof = np.minimum(1.0, np.convolve(prof, ker, mode="same"))
+        base = r - offs[0]                 # index of the centre row at shift -tol
+        best, bs, bm = None, 0.0, 0.0
+        for d in range(2 * tol + 1):
+            v = [prof[base + d + o] for o in offs]
+            sm, mn = float(sum(v)), float(min(v))
+            # among equal sums the shift nearest the prediction
+            if sm > bs + 1e-6 or (abs(sm - bs) <= 1e-6 and best is not None
+                                  and abs(d - tol) < abs(best - tol)):
+                best, bs, bm = d, sm, mn
+        x += step_dir * w
+        if best is not None and bs >= 2.5 and bm >= 0.3:
+            yn = float(int(round(yp)) - tol + best)
+            # the slope follows the matches slowly: one step may be a neighbouring blob
+            slope = 0.7 * slope + 0.3 * (yn - y) / (step_dir * w)
+            y = yn
+            out.append((x - step_dir * w / 2, y))
+            miss = 0
+        else:
+            y = yp
+            miss += 1
+            if miss * w > 6 * sp:
+                break
+    return out
+
+
+def find_staves(staff, sp, trace=None):
     """Staves in a boolean staff-line mask: [(x0, x1, xs, ycs, y)] top to
     bottom, where ycs is the staff centre at the columns xs.  A comb of five
     lines `sp` apart is matched to each band's row profile, the matches are
     chained across bands, and a robust line through each chain removes
-    bands that locked onto a neighbouring line."""
+    bands that locked onto a neighbouring line.  Staff ends that bend away
+    from that line are followed by _trace_end (trace, default TRACE_ENDS)."""
+    if trace is None:
+        trace = TRACE_ENDS
     H, W = staff.shape
     edges, profs = _bands(staff, sp)
     nb = len(profs)
@@ -1814,22 +1884,56 @@ def find_staves(staff, sp):
             rk = np.convolve(np.r_[rk[0], rk, rk[-1]], [0.25, 0.5, 0.25],
                              mode="valid")
         yc = slope * cols + icpt + np.interp(cols, xk, rk)
-        rows = (yc[None, :] + np.arange(-int(2.6 * sp), int(2.6 * sp) + 1)
-                [:, None]).round().astype(int).clip(0, H - 1)
-        cnt = staff[rows, cols[None, :]].sum(0)
-        pos = cnt[cnt > 0]
-        if len(pos) < 4 * sp:
+
+        def extent(yc):
+            rows = (yc[None, :] + np.arange(-int(2.6 * sp), int(2.6 * sp) + 1)
+                    [:, None]).round().astype(int).clip(0, H - 1)
+            cnt = staff[rows, cols[None, :]].sum(0)
+            pos = cnt[cnt > 0]
+            if len(pos) < 4 * sp:
+                return None
+            on = np.flatnonzero(cnt >= 0.5 * np.median(pos))
+            if len(on) < 4 * sp:
+                return None
+            # longest stretch without a gap of more than 6 spaces (a clef or a
+            # dense beam group hides the lines for a few spaces)
+            gaps = np.flatnonzero(np.diff(on) > 6 * sp)
+            starts = np.r_[0, gaps + 1]
+            ends = np.r_[gaps, len(on) - 1]
+            i = int(np.argmax(on[ends] - on[starts]))
+            return int(on[starts[i]]), int(on[ends[i]])
+
+        ext = extent(yc)
+        if trace and len(xk) >= 2:
+            # follow the staff outwards from the outermost bands on the line
+            pts = sorted(_trace_end(staff, sp, yc, float(xk[0]), -1)
+                         + _trace_end(staff, sp, yc, float(xk[-1]), 1))
+            if pts:
+                tx = np.array([q[0] for q in pts])
+                ty = np.array([q[1] for q in pts])
+                left, right = tx < xk[0], tx > xk[-1]
+                y2 = yc.copy()
+                if left.any():
+                    xs_l = np.r_[tx[left], xk[0]]
+                    ys_l = np.r_[ty[left], yc[int(xk[0])]]
+                    m = cols < xk[0]
+                    y2[m] = np.interp(cols[m], xs_l, ys_l)
+                if right.any():
+                    xs_r = np.r_[xk[-1], tx[right]]
+                    ys_r = np.r_[yc[int(xk[-1])], ty[right]]
+                    m = cols > xk[-1]
+                    y2[m] = np.interp(cols[m], xs_r, ys_r)
+                ext2 = extent(y2)
+                if ext2 is not None:
+                    seen = (cols >= tx[0]) & (cols <= tx[-1])
+                    off = float(np.abs(y2 - yc)[seen].max()) if seen.any() else 0.0
+                    grow = (ext2[1] - ext2[0]) - (ext[1] - ext[0]) if ext is not None \
+                        else ext2[1] - ext2[0]
+                    if off >= TRACE_OFF * sp or grow >= TRACE_GROW * sp:
+                        yc, ext = y2, ext2
+        if ext is None:
             continue
-        on = np.flatnonzero(cnt >= 0.5 * np.median(pos))
-        if len(on) < 4 * sp:
-            continue
-        # longest stretch without a gap of more than 6 spaces (a clef or a
-        # dense beam group hides the lines for a few spaces)
-        gaps = np.flatnonzero(np.diff(on) > 6 * sp)
-        starts = np.r_[0, gaps + 1]
-        ends = np.r_[gaps, len(on) - 1]
-        i = int(np.argmax(on[ends] - on[starts]))
-        x0, x1 = int(on[starts[i]]), int(on[ends[i]])
+        x0, x1 = ext
         if x1 - x0 < 8 * sp:
             continue
         out.append((x0, x1, cols[::8].astype(np.float32),
