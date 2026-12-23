@@ -755,6 +755,61 @@ def apply_general(img, cls, rng, page=None):
     return o, cls
 
 
+CURL_PAD = 96            # context kept around a 'curl' window (slope 0.38 moves ink 50 px at its edge)
+CURL_SLOPE = (0.05, 0.38)  # staff-line slope at a curled staff end (Taize photos: p50 0.09, p90 0.26, p99 0.35)
+
+
+def apply_curl(img, cls, rng, page=None, at=None):
+    """'curl' crop variant (round 4, 23 Dec 2026): a phone photo of an open book near the gutter or a
+    lifted page edge.  On the Taize photos the staff lines at such staff ends slope by up to 0.35
+    (0.04 in the middle of a staff), bend, and stand a little closer; detector v9gen2 called them slur
+    or tie there, because no training crop had staff lines steeper than 0.05.  Here the window is
+    sheared (slope, three quarters from CURL_SLOPE, the rest flatter), bent (slope change of up to
+    0.12 over 256 px), squeezed vertically (0.9-1.05) and foreshortened, labels warped alike; one
+    side may sink into shade and go out of focus; then apply_phone's light, blur, noise and JPEG.
+    at=(x, y): the point that stays in place (the crop centre).  Returns (img, cls)."""
+    seed = rng.randrange(2 ** 31) if rng is not None else 0
+    nr = np.random.default_rng(seed)
+    img = img.copy()
+    cls = cls.copy()
+    if nr.random() < 0.3:
+        # staff and ledger lines 1.5-2.5x as thick (as 'general')
+        k = int(nr.integers(2, 5))
+        ln = ((cls == 1) | (cls == 17)).astype(np.uint8)
+        grown = cv2.dilate(ln, np.ones((k, 1), np.uint8)) > 0
+        add = grown & (cls == 0)
+        img[add] = 0
+        src = cv2.dilate(np.where(cls == 17, 2, ln).astype(np.uint8), np.ones((k, 1), np.uint8))
+        cls[add] = np.where(src[add] == 2, 17, 1)
+    if nr.random() < 0.3:
+        img, cls = thicken_pair(img, cls, rng)
+    h, w = img.shape[:2]
+    cx, cy = (float(at[0]), float(at[1])) if at is not None else (w / 2, h / 2)
+    slope = nr.uniform(*CURL_SLOPE) if nr.random() < 0.75 else nr.uniform(0.0, CURL_SLOPE[0])
+    slope *= 1 if nr.random() < 0.5 else -1
+    bend = nr.uniform(-0.12, 0.12) / 256          # slope change per px
+    ysc = nr.uniform(0.9, 1.05)                   # line spacing against the flat page
+    fx = nr.uniform(-0.1, 0.1) / 256              # foreshortening along the staff
+    x = np.arange(w, dtype=np.float32) - cx
+    dy = slope * x + 0.5 * bend * x * x
+    mapx = np.repeat((cx + x * (1 + 0.5 * fx * x))[None, :], h, 0).astype(np.float32)
+    mapy = (cy + (np.arange(h, dtype=np.float32)[:, None] - cy - dy[None, :]) / ysc).astype(np.float32)
+    o = cv2.remap(img.astype(np.float32), mapx, mapy, cv2.INTER_LINEAR,
+                  borderMode=cv2.BORDER_CONSTANT, borderValue=255)
+    cls = cv2.remap(cls, mapx, mapy, cv2.INTER_NEAREST,
+                    borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    if nr.random() < 0.5:
+        # the gutter side: darker and less sharp towards one edge of the window
+        t = np.clip((x / max(1.0, w / 2)) * (1 if nr.random() < 0.5 else -1) * 0.5 + 0.5, 0, 1)
+        t = (t ** nr.uniform(1.0, 3.0))[None, :].astype(np.float32)
+        if nr.random() < 0.7:
+            bl = cv2.GaussianBlur(o, (0, 0), nr.uniform(1.0, 3.0))
+            o = o * (1 - t) + bl * t
+        o = o * (1 - nr.uniform(0.1, 0.5) * t)
+    o = np.clip(o, 0, 255).astype(np.uint8)
+    return apply_phone(o, cls, rng, page=page)
+
+
 GEN_PAD = 48             # context kept around a 'general' window
 
 
@@ -1105,6 +1160,16 @@ def make_page(rec, variant, rng, center=None, rot=0.0, rot_aug=0.0,
     cls_full = label_map(rec, clean.shape)
     if cls_full is None:
         return None
+    if isinstance(center, str):
+        # "staff_end": a random staff line's left or right end (curl crops)
+        sy, sx = np.nonzero(cls_full == 1)
+        if len(sy):
+            y = int(sy[rng.randrange(len(sy))])
+            row = np.flatnonzero(cls_full[y] == 1)
+            xe = int(row[0] if rng.random() < 0.5 else row[-1])
+            center = (xe + rng.randint(-60, 60), y + rng.randint(-50, 50))
+        else:
+            center = None
     if variant in ("scan", "photo"):
         import zlib
         base = os.path.basename(rec["png"])[:-4]
@@ -1156,14 +1221,15 @@ def make_page(rec, variant, rng, center=None, rot=0.0, rot_aug=0.0,
         if thicken and rng is not None and rng.random() < thicken:
             imgv, cls_out = thicken_pair(imgv, cls_out, rng)
         page = None
-        if variant == "general" and win:
+        if variant in ("general", "curl") and win:
             # 'general' works on the crop window plus GEN_PAD context, not
             # the whole page: pick the window here (make_pair then lands on
             # it again through the returned centre)
             H, W = imgv.shape[:2]
             y0, x0 = pick_window(H, W, win, rng, center=center)
-            ey0, ex0 = max(0, y0 - GEN_PAD), max(0, x0 - GEN_PAD)
-            ey1, ex1 = min(H, y0 + win + GEN_PAD), min(W, x0 + win + GEN_PAD)
+            pad_ = GEN_PAD if variant == "general" else CURL_PAD
+            ey0, ex0 = max(0, y0 - pad_), max(0, x0 - pad_)
+            ey1, ex1 = min(H, y0 + win + pad_), min(W, x0 + win + pad_)
             imgv = imgv[ey0:ey1, ex0:ex1]
             cls_out = cls_out[ey0:ey1, ex0:ex1]
             center = (x0 - ex0 + win // 2, y0 - ey0 + win // 2)
@@ -1180,6 +1246,8 @@ def make_page(rec, variant, rng, center=None, rot=0.0, rot_aug=0.0,
             imgv, cls_out = apply_reqprint(imgv, cls_out, rng)
         elif variant == "general":
             imgv, cls_out = apply_general(imgv, cls_out, rng, page=page)
+        elif variant == "curl":
+            imgv, cls_out = apply_curl(imgv, cls_out, rng, page=page, at=center)
     imgv, cls_out = rotate_pair(imgv, cls_out, rot)
     return imgv, cls_out, center
 
@@ -1260,7 +1328,9 @@ ROT_SWEEP = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0)
 ALL_VARIANTS = ("clean", "scan", "photo", "1bit", "1bitphoto")
 VARIANT_W = {"clean": 0.3, "scan": 0.2, "photo": 0.2, "1bit": 0.2,
              "1bitphoto": 0.1, "1bitworn": 0.15, "phone": 0.3, "oldprint": 0.3,
-             "reqprint": 0.3, "general": 0.3}
+             "reqprint": 0.3, "general": 0.3, "curl": 0.3}
+# v5 classes that stand at a staff start: clefs, key signature, time signature
+CURL_START_KINDS = (18, 19, 20, 22, 23, 24, 25)
 
 
 def eval_samples(held, var, rot=0.0):
@@ -1305,7 +1375,18 @@ def _crop_worker(job):
         var = rng.choices(variants, wts)[0]
         center = None
         u = rng.random() if kinds5 else 1.0
-        if u < 0.15:
+        clef5 = [k for k in kinds5 if k in CURL_START_KINDS] if var == "curl" else []
+        if clef5 and u < 0.35:
+            # curl: a staff start (clef, key, time signature) ...
+            lst = rare5[clef5[rng.randrange(len(clef5))]]
+            rec, bb = lst[rng.randrange(len(lst))]
+            center = (bb[1] + bb[3] // 2 + rng.randint(-70, 70),
+                      bb[2] + bb[4] // 2 + rng.randint(-40, 40))
+        elif var == "curl" and u < 0.6:
+            # ... or the end of a staff line
+            rec = rng.choices(train_recs, page_w)[0]
+            center = "staff_end"
+        elif u < 0.15:
             lst = rare5[kinds5[rng.randrange(len(kinds5))]]
             rec, bb = lst[rng.randrange(len(lst))]
             center = (bb[1] + bb[3] // 2 + rng.randint(-70, 70),
