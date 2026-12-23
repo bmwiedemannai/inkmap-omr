@@ -35,7 +35,9 @@ head node, with a confidence per note and per bar and a reason where a bar is le
               bar is open ("voices_col", "voices_dir", "voices_fill").  Before the sweep two
               events of one column with stems of one direction in one line, a head's height
               apart (a chord's stem cut at its inner head by the detector), are joined to one
-              chord when their values agree, else the bar is open ("voices_stem")
+              chord when their values agree, else the bar is open ("voices_stem").  When the
+              sweep fails it is tried once more with notes of two voices a second or a unison
+              apart (printed side by side, centres within 1.75 spaces) as one column
 Open (the bar keeps its tokens, but has no answer): two voices that do not decode (above),
 a stemless filled head, a hollow head with beams, the bar's length differs from the metre the
 caller gives (bar_q), a clef / key / repeat inside the staff (written as ?clef ?key ?rep),
@@ -280,12 +282,41 @@ def voices(evs, by, bar_q, extra):
         return None, why
     items += list(extra)
     items.sort(key=lambda t: (t[0]["x"], t[1]))
+    # columns by overlap first; when that sweep fails, with the heads of two voices a second (or a
+    # unison) apart, which are printed side by side, taken as one column too
+    c1, c2 = _columns(items, False), _columns(items, True)
+    if bar_q is None and [len(c) for c in c1] != [len(c) for c in c2]:
+        return None, "voices_fill"            # no metre to tell the two column readings apart
+    first = None
+    for cols in (c1, c2):
+        out, why = _sweep(cols, bar_q)
+        if out is not None:
+            return out, None
+        first = first or why
+    return None, first
+
+
+def _second_shift(a, va, b, vb):
+    """two notes of two voices printed side by side: a second or a unison apart, stems not of one
+    direction, centres within 1.75 spaces."""
+    if a["kind"] != "note" or b["kind"] != "note" or (va and va == vb):
+        return False
+    return abs(a["x"] - b["x"]) <= 1.75 * G.PX_SP and \
+        min(abs(p[0] - q[0]) for p in a["heads"] for q in b["heads"]) <= 1
+
+
+def _columns(items, second):
     cols = []
     for e, v in items:
-        if cols and any(_same_col(f, e) for f, _v in cols[-1]):
+        if cols and any(_same_col(f, e) or (second and _second_shift(f, vf, e, v)) for f, vf in cols[-1]):
             cols[-1].append((e, v))
         else:
             cols.append([(e, v)])
+    return cols
+
+
+def _sweep(cols, bar_q):
+    S = G.PX_SP
     end = {1: Fraction(0), 2: Fraction(0)}
     out = []
     for col in cols:

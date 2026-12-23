@@ -360,3 +360,26 @@ def test_decode_chord_on_a_split_stem():
         assert R.decode(nodes(), [(0, 80, None)], sorted(P), P, bar_q=Fraction(2))["bars"][0]["open"] == "voices"
     finally:
         R.VOICES = old
+
+
+def test_decode_two_voices_a_second_apart_side_by_side():
+    """round 5: two voices a second apart are printed side by side (no overlap in x): the sweep by
+    overlap misses the metre, the second pass takes them as one column."""
+    nds = [_n(0, "head", 15, 64, 25, 72, "filled", pos=3), _n(1, "stem", 25, 40, 25, 68),
+           _n(2, "head", 26, 68, 36, 76, "filled", pos=2), _n(3, "stem", 26, 72, 26, 100),
+           _n(4, "head", 60, 56, 70, 64, "filled", pos=5), _n(5, "stem", 70, 32, 70, 60),
+           _n(6, "head", 61, 76, 71, 84, "filled", pos=0), _n(7, "stem", 61, 80, 61, 108)]
+    P = {("head_stem", 0, 1): np.array([0.01, 0.99]), ("head_stem", 2, 3): np.array([0.01, 0.99]),
+         ("head_stem", 4, 5): np.array([0.01, 0.99]), ("head_stem", 6, 7): np.array([0.01, 0.99])}
+    for h in (0, 2, 4, 6):
+        P[("head_kind", h, -1)] = np.array([1.0, 0, 0])
+    for s_ in (1, 3, 5, 7):
+        P[("stem_nbeam", s_, -1)] = np.array([1.0, 0, 0, 0, 0])
+    out = R.decode(nds, [(0, 90, None)], sorted(P), P, bar_q=Fraction(2))
+    assert out["bars"][0]["open"] is None, out["bars"]
+    assert out["tokens"][4:-1] == ["v1", "p3", "d4", "v2", "p2", "d4", "v1", "p5", "d4", "v2", "p0", "d4", "|"]
+    # the metre decides between the two column readings: in a 3-beat bar the same heads are two
+    # notes after each other (both parts on each) and one column; without a metre the bar is open
+    out = R.decode(nds, [(0, 90, None)], sorted(P), P, bar_q=Fraction(3))
+    assert out["tokens"][4:-1] == ["p3", "d4", "p2", "d4", "v1", "p5", "d4", "v2", "p0", "d4", "|"]
+    assert R.decode(nds, [(0, 90, None)], sorted(P), P)["bars"][0]["open"] == "voices_fill"
