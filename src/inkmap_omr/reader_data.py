@@ -1904,6 +1904,10 @@ def find_staves(staff, sp, trace=None):
             return int(on[starts[i]]), int(on[ends[i]])
 
         ext = extent(yc)
+        # the staff as the straight fit alone gives it: which of two tracks at one height is
+        # the staff is decided on these lengths, so a track that locked onto a neighbouring
+        # line in part of the staff cannot win by being traced along the whole staff
+        old_len = ext[1] - ext[0] if ext is not None and ext[1] - ext[0] >= 8 * sp else 0
         if trace and len(xk) >= 2:
             # follow the staff outwards from the outermost bands on the line
             pts = sorted(_trace_end(staff, sp, yc, float(xk[0]), -1)
@@ -1938,17 +1942,19 @@ def find_staves(staff, sp, trace=None):
             continue
         out.append((x0, x1, cols[::8].astype(np.float32),
                     yc[::8].astype(np.float32),
-                    float(np.median(yc[x0:x1]))))
+                    float(np.median(yc[x0:x1])), old_len))
     out.sort(key=lambda s: s[4])
     uniq = []                              # one staff per vertical position
     for s in out:
         if uniq and abs(s[4] - uniq[-1][4]) < 3 * sp and \
                 min(s[1], uniq[-1][1]) > max(s[0], uniq[-1][0]):
-            if s[1] - s[0] > uniq[-1][1] - uniq[-1][0]:
+            u = uniq[-1]
+            if (s[5], s[1] - s[0]) > (u[5], u[1] - u[0]) if (s[5] or u[5]) and s[5] != u[5] \
+                    else s[1] - s[0] > u[1] - u[0]:
                 uniq[-1] = s
         else:
             uniq.append(s)
-    return uniq
+    return [s[:5] for s in uniq]
 
 
 def _strip_check(maps, lo, hi):

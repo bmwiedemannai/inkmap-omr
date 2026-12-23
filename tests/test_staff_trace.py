@@ -64,3 +64,21 @@ def test_trace_does_not_run_past_the_staff_end():
     b = D.find_staves(m, 20.0, trace=True)
     assert a[0][:2] == b[0][:2] and np.array_equal(a[0][3], b[0][3])
     assert b[0][1] <= 2255
+
+
+def test_track_on_a_neighbouring_line_does_not_win_by_tracing():
+    # NBA2 p. 37: a long flat tie under the staff is called staff, the comb locks two spaces low
+    # along it; traced along the whole staff that track must not replace the staff itself
+    m, xs, yc = page(lambda x: 0.0 * x)
+    sp = 20
+    a, b = 500, 1150
+    for k in (-2, -1):                     # the upper two lines are not seen there
+        m[300 + k * sp:300 + k * sp + 2, a:b] = False
+    for k in (3, 4):                       # two flat strokes below the staff
+        m[300 + k * sp:300 + k * sp + 2, a:b] = True
+    old = D.find_staves(m, 20.0, trace=False)
+    new = D.find_staves(m, 20.0, trace=True)
+    assert len(old) == len(new) == 1
+    e_old, _, _ = centre_err(old[0], xs, yc, 20.0)
+    e_new, _, _ = centre_err(new[0], xs, yc, 20.0)
+    assert e_old < 0.2 and e_new < 0.2, (e_old, e_new)
