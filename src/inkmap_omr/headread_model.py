@@ -411,7 +411,9 @@ def cmd_train(a):
     if a.init:
         # fine-tuning: the weights of a trained model, a fresh optimizer and schedule
         ck0 = torch.load(a.init, map_location="cpu", weights_only=False, pickle_module=_PickleModule)
-        model.load_state_dict(ck0["model"])
+        # a model from before round 4 has no voice output: with --voices that head starts fresh
+        miss = model.load_state_dict(ck0["model"], strict=False)
+        assert not miss.unexpected_keys and all(k.startswith("out.vce.") for k in miss.missing_keys), miss
         say(f"init from {a.init} (sha256 {sha256(a.init)[:16]}, step {ck0.get('step')})")
     say(f"params {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M")
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01)
