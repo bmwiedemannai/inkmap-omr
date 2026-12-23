@@ -80,8 +80,10 @@ def real_items(a, real=None, gold=None):
     the staves (the amount curve)."""
     real = real or a.real
     gold = gold or a.gold
+    # a row with "cv" (reader_cv: chords / two voices written from the text) is a partial label
+    # without rests and accidentals: never a sequence target
     rows = [r for r in R.load_labels(real)
-            if a.src == "all" or r["src"] in a.src.split(",")]
+            if (a.src == "all" or r["src"] in a.src.split(",")) and not r.get("cv")]
     if a.mvts:
         want = {int(x) for x in a.mvts.split(",")}
         rows = [r for r in rows if r["mvt"] in want]

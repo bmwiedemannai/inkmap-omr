@@ -39,6 +39,7 @@ COMMANDS = {
     "reader-petersmarks": ("reader_petersmarks", "marks of a marks layer into real-scan labels"),
     "reader-barlen": ("reader_barlen", "bar-length check of real-scan labels"),
     "reader-relabel": ("label_rules", "print-aware rules on real-scan labels (r5: text ties, rests, fermatas)"),
+    "reader-cv": ("reader_cv", "real label rows with chords / two voices written from a trusted text (head and graph builders)"),
     "reader-markeval": ("reader_markeval", "score notes and marks on labelled real staves"),
     "reader-unexplained": ("reader_unexplained", "staff ink that a reading does not explain"),
     "reader-real-report": ("reader_real_report", "summary of real-label files"),

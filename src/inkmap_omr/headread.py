@@ -271,6 +271,38 @@ def geo(objs, cuts, width):
 
 # ---------------------------------------------------------------- label alignment
 
+def cv_units(events, cols):
+    """alignment units of a bar of a cv row (reader_cv: chords / two voices written from the
+    text; no rests, no accidentals).  cols: per onset the indices of its events.  One unit per
+    onset: the heads of all its events from the bottom up ("evs" / "es": per head its event id
+    and event).  Two events of one onset with the same length get no pair target (the text does
+    not say whether the two heads share a stem): the heads of the second carry event id -1.
+    Two voices on one staff position at one onset (one shared head, or two side by side): no
+    target for the bar."""
+    units = []
+    for col in cols:
+        hs = []
+        seen = {}
+        for ei in col:
+            e = events[ei]
+            if e["kind"] != "note" or e.get("graces"):
+                return None, "cv_form"
+            key = (e["value"], e["dots"], e["tup"])
+            ev = -1 if key in seen else ei
+            seen.setdefault(key, ei)
+            for p, _a in e.get("heads") or [(e["pos"], None)]:
+                hs.append((p, ev, e))
+        hs.sort(key=lambda h: h[0])
+        if len({p for p, _ev, _e in hs}) != len(hs):
+            return None, "cv_unison"
+        units.append({"kind": "note", "pos": [h[0] for h in hs], "acc": [None] * len(hs),
+                      "evs": [h[1] for h in hs], "es": [h[2] for h in hs], "ev": col[0],
+                      "e": events[col[0]], "cv": True})
+    if not units:
+        return None, "empty"
+    return units, None
+
+
 def bar_units(events):
     """parsed events of one label bar -> alignment units, or (None, reason)."""
     units = []
@@ -331,6 +363,9 @@ def align_bar(dets, units):
     -> (labels per candidate or None, best cost, second cost)."""
     n, m = len(dets), len(units)
     INF = float("inf")
+    # a cv bar (cv_units) does not know its rests: a rest candidate is passed over at no cost
+    # and gets no target ("skip")
+    cv = bool(units) and bool(units[0].get("cv"))
     # best[i][j] = sorted list of up to 2 (cost, back) for state (i, j)
     best = [[[] for _ in range(m + 1)] for _ in range(n + 1)]
     best[0][0] = [(0.0, None)]
@@ -346,7 +381,9 @@ def align_bar(dets, units):
             for r, (c, _b) in enumerate(best[i][j]):
                 if c == INF:
                     continue
-                if i < n:
+                if i < n and cv and dets[i]["typ"] == TYP_REST:
+                    push(i + 1, j, c, (i, j, r, "skip", None))
+                elif i < n:
                     push(i + 1, j, c + C_FALSE, (i, j, r, "false", None))
                 if j < m and i < n:
                     u = units[j]
@@ -378,8 +415,8 @@ def align_bar(dets, units):
     while (i, j) != (0, 0):
         _c, back = best[i][j][r]
         pi, pj, pr, what, lab = back
-        if what == "false":
-            labs[pi] = {"kind": "false"}
+        if what in ("false", "skip"):
+            labs[pi] = {"kind": what}
         elif what == "rest":
             labs[pi] = {"kind": "rest", "unit": pj}
         else:
@@ -390,15 +427,34 @@ def align_bar(dets, units):
 
 
 def obj_labels(dets, labs, units):
-    """per candidate the training targets (dict of ints, -1 = no target) and its event id."""
+    """per candidate the training targets (dict of ints, -1 = no target) and its event id; None
+    for a candidate without any target (a rest candidate of a cv bar).  A head of a cv bar
+    (cv_units) has no accidental, tie and fermata target: the text does not give them."""
     out = []
     for d, lb in zip(dets, labs):
+        if lb["kind"] == "skip":
+            out.append(None)
+            continue
         t = {"kind": KINDS.index(lb["kind"]), "dpos": -1, "acc": -1, "val": -1, "dots": -1,
              "tup": -1, "tie": -1, "ferm": -1, "ev": -1, "tiej": -1}
         if lb["kind"] != "false":
             u = units[lb["unit"]]
             e = u["e"]
             t["ev"] = u["ev"] if lb["kind"] != "grace" else -1
+            if u.get("cv"):
+                if lb["kind"] != "note":           # a merged second: which events is not known
+                    out.append(None)
+                    continue
+                k = u["pos"].index(lb["pos"])
+                e = u["es"][k]
+                t["ev"] = u["evs"][k]
+                t["val"] = VAL_LIST.index(e["value"]) if e.get("value") in VAL_LIST else -1
+                t["dots"] = int(e.get("dots") or 0)
+                t["tup"] = int(bool(e.get("tup")))
+                dp = int(lb["pos"]) - int(round(d["pd"]))
+                t["dpos"] = dp + DPOS if abs(dp) <= DPOS else -1
+                out.append(t)
+                continue
             t["val"] = VAL_LIST.index(e["value"]) if e.get("value") in VAL_LIST else -1
             if lb["kind"] != "grace":
                 t["dots"] = int(e.get("dots") or 0)
@@ -414,15 +470,16 @@ def obj_labels(dets, labs, units):
     return out
 
 
-def _units_of(toks):
-    """label bar tokens -> (units, events) or (None, reason)."""
+def _units_of(toks, cols=None):
+    """label bar tokens -> (units, events) or (None, reason).  cols: the bar of a cv row
+    (reader_cv), per onset the indices of its events."""
     if any(t in T.FLAG_TOKENS for t in toks):
         return None, "flag"
     bars = T.parse(["<bos>"] + list(toks))[3]
     events = bars[0] if bars else []
     if not events:
         return None, "empty"
-    units, why = bar_units(events)
+    units, why = cv_units(events, cols) if cols is not None else bar_units(events)
     if units is None:
         return None, why
     return units, events
@@ -572,9 +629,11 @@ def _dp_cuts(P, nb, cost):
     return sorted(out), "dp"
 
 
-def label_staff(maps, bar_toks, use):
+def label_staff(maps, bar_toks, use, cols=None):
     """objects and targets of one labelled strip.
     bar_toks: per label bar its tokens (ending with "|"); use: per bar whether it is trained.
+    cols: a cv row (reader_cv), per bar the events of each onset: its bars are aligned onset by
+    onset, heads only (cv_units); no rest, accidental, fermata and tie targets.
     -> (objs, cuts, targets per object or None, stat Counter)
 
     Round 2: the barline candidates get a target (bar boundary or not; select_cuts chooses the
@@ -588,7 +647,12 @@ def label_staff(maps, bar_toks, use):
     tg = [None] * len(objs)
     for o in objs:
         o["pd"] = pos_of_y(o["y"])
-    parsed = [_units_of(t) for t in bar_toks]
+    parsed = [_units_of(t, cols[b] if cols is not None and use[b] else None)
+              for b, t in enumerate(bar_toks)]
+    if cols is not None:
+        # only the bars with a target are known: the others' content is not (their tokens are
+        # empty), so they must not take part in the choice of the barlines
+        parsed = [p if use[b] else (None, "cv_no_target") for b, p in enumerate(parsed)]
     units = [u if u is not None else ev for u, ev in parsed]
     bnd, cache, how = select_cuts(objs, cuts, units)
     if bnd is None:
@@ -638,8 +702,14 @@ def label_staff(maps, bar_toks, use):
         st["bars_aligned"] += 1
         st["bars_with_false"] += any(lb["kind"] == "false" for lb in labs)
         st["bars_with_merge"] += any(lb["kind"] == "note2" for lb in labs)
+        if cols is not None:
+            st["cv_bars_aligned"] += 1
+            st["cv_bars_voices"] += any(e.get("voice") for e in ev)
+            st["cv_bars_chord"] += any(len(e.get("heads") or []) > 1 for e in ev)
         dets = [objs[i] for i in idx]
         for i, t in zip(idx, obj_labels(dets, labs, u)):
+            if t is None:
+                continue
             t["bar"] = b
             tg[i] = t
     # tie partners: per aligned bar and event the heads (candidate, staff positions)
@@ -653,8 +723,8 @@ def label_staff(maps, bar_toks, use):
                 ps = {lb["pos"]} if lb["kind"] == "note" else {lb["pos"], lb["pos"] + 1}
                 heads.setdefault((b, parsed[b][0][lb["unit"]]["ev"]), []).append((i, ps))
     for b in range(nb):
-        if al[b] is None or not use[b]:
-            continue
+        if al[b] is None or not use[b] or cols is not None:
+            continue                   # a cv row does not know its ties: no partner targets
         idx, labs = al[b]
         evs = parsed[b][1]
         for i, lb in zip(idx, labs):
@@ -803,7 +873,8 @@ def cmd_build(a):
             st["rows_out_test_page"] += 1
             continue
         bars, use = label_bar_tokens(r)
-        if btext is not None:
+        cols = [b.get("cols") or [] for b in r["bars"]] if r.get("cv") else None
+        if btext is not None and cols is None:
             bars, nch = retie_row_bars(r, bars, btext, only=use)
             st["bars_tie_text_changed"] += nch
         if not any(use):
@@ -815,9 +886,12 @@ def cmd_build(a):
             cache[f] = np.load(f)
         z = cache[f]
         maps = z[f"m{r['j']}"]
-        objs, cuts, tg, s = label_staff(maps, bars, use)
+        objs, cuts, tg, s = label_staff(maps, bars, use, cols=cols)
         st.update(s)
         st["rows"] += 1
+        if cols is not None:
+            st["cv_rows"] += 1
+            st["cv_bars"] += sum(use)
         key = [name, r.get("src", ""), r["id"], r["j"]]
         out.write(json.dumps(staff_record(key, objs, cuts, tg, maps.shape[2],
                                           {"mvt": r["mvt"], "strip": os.path.relpath(f, d),

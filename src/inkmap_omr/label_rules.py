@@ -69,9 +69,20 @@ and gets forced False, so reader_real.bar_weight leaves it out.  apply_overrides
 checked corrections of trainlabels on top (stale rule).  Deterministic: no randomness, fixed
 thresholds, rows in their input order.
 
+Round r6 (23 Dec 2026), both off unless asked for:
+  --checked-wins  a checked override line decides its bar also where a rule has changed the bar
+                  since (r5 left such lines out as stale: 3 checked bars stayed wrong, each with a
+                  sign the print lacks next to a tie the rules had added).  The line still has to
+                  fit the bar's label before the rules.
+  --screen FILE   lines {set, src, id, j, bar, label, readers, why}: a trained bar whose label
+                  two readers of different kinds read otherwise, both alike (work/round4/
+                  labels-r6/screen.py).  The bar is left unknown (rule "screen") where its label
+                  still equals the line's and no checked override line covers it: the print is
+                  not viewed, so the label is not replaced.
+
 CLI (inkmap reader-relabel): --labels DIR --out DIR --rules all [--bwv-text D | --clone-text D]
-[--overrides overrides-train.jsonl --set NAME]; without --rules and --overrides the label files
-are copied byte for byte.  reader_orchlabels and reader_n9 take --r5-rules / --r5-text
+[--overrides overrides-train.jsonl --set NAME [--checked-wins]] [--screen FILE]; without --rules,
+--overrides and --screen the label files are copied byte for byte.  reader_orchlabels and reader_n9 take --r5-rules / --r5-text
 (--r5-clone-text) and apply the same rules to each row they write.
 """
 import json
@@ -1182,14 +1193,68 @@ def override_conf(x):
     return {"r1": 0.9, "2of3": 0.8, "3of3": 0.95, "manual": 0.8}.get(x.get("decided"), 0.8)
 
 
-def apply_overrides(row, lines, stat):
+def _agnostic(toks):
+    """a bar's tokens without marks (a:* dyn:* sm, graces with their heads and value)."""
+    out, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "g":
+            i += 1
+            while i < len(toks) and (toks[i] in T.ACCS or toks[i][:1] == "p" and toks[i][1:].lstrip("-").isdigit()):
+                i += 1
+            i += 1
+            continue
+        if not (t.startswith(MARKISH) or t == "sm"):
+            out.append(t)
+        i += 1
+    return out
+
+
+def row_bars(row):
+    """the token lists of a row's bars (sets.truth)."""
+    s = row["sets"]["truth"]
+    toks = [T.VOCAB[t] for t in s["ids"]]
+    return [toks[lo:hi + 1] for lo, hi in s["spans"]]
+
+
+def apply_screen(row, lines, stat, checked=()):
+    """the reader screen's lines on one row (module text, --screen): a trained bar whose label
+    still equals the line's label is left unknown, unless a checked override line covers it
+    (`checked`: bar indices)."""
+    if not lines:
+        return row
+    s = row["sets"]["truth"]
+    bars = row_bars(row)
+    for x in sorted(lines, key=lambda y: y["bar"]):
+        b = x["bar"]
+        if b >= len(bars) or bars[b] != x["label"]:
+            stat["screen:stale"] += 1
+            continue
+        if b in checked:
+            stat["screen:checked_bar"] += 1
+            continue
+        if not (s["forced"][b] and row["bars"][b].get("truth") is not None):
+            stat["screen:not_trained"] += 1
+            continue
+        s["forced"][b] = False
+        _rec(row["bars"][b], "screen", None, x.get("why") or "two readers of different kinds agree "
+             "with each other, not with the label", unknown=True)
+        stat["screen:unknown"] += 1
+    return row
+
+
+def apply_overrides(row, lines, stat, orig=None, checked_wins=False):
     """trainlabels' overrides (overrides-train.jsonl, keyed to M9's sets: set, src, id, j, bar =
     the row's bar index) on one row, each only where the bar's label still equals the line's
     "label" (labelfix's stale rule).  A checked line (kind cand / random / tie) decides the bar:
     label_right keeps the label and trains the bar, label_wrong / variant put the readers' reading
     in its place (the old label's marks carried over event by event on a marks-aware row; a bar
     whose marks cannot be carried is not trained), unclear leaves the bar out.  A text_tie line
-    (not viewed) applies only to a bar that is still trained.  Records rule "override"."""
+    (not viewed) applies only to a bar that is still trained.  Records rule "override".
+    checked_wins (r6) with orig = the bars' tokens before the rules: a checked line whose label
+    equals the bar's tokens before the rules decides the bar also where a rule has changed it
+    (label_right: the label before the rules comes back; label_wrong / variant: the checked
+    reading replaces the rules' result unless that already equals it, marks apart)."""
     if not lines:
         return row
     s = row["sets"]["truth"]
@@ -1205,12 +1270,21 @@ def apply_overrides(row, lines, stat):
         if b >= len(bars):
             stat["override:missing"] += 1
             continue
+        checked = x.get("kind") in ("cand", "random", "tie")
         if bars[b] != x["label"]:
             fx = x.get("fixed")
-            stat["override:stale_already" if fx and bars[b] == fx else "override:stale"] += 1
-            continue
+            wins = checked_wins and checked and orig is not None and b < len(orig) and \
+                orig[b] == x["label"] and x["action"] in ("keep", "replace", "variant") and \
+                not (fx and _agnostic(bars[b]) == _agnostic(fx))
+            if not wins:
+                stat["override:stale_already" if fx and bars[b] == fx else "override:stale"] += 1
+                continue
+            # the checked line fits the label before the rules: undo the rules' change of this bar
+            _rec(row["bars"][b], "override", override_conf(x), "checked line over a rule's change", was=bars[b])
+            bars[b] = list(orig[b])
+            stat["override:checked_wins"] += 1
+            changed = True
         bi = row["bars"][b]
-        checked = x.get("kind") in ("cand", "random", "tie")
         if not checked and not (forced[b] and bi.get("truth") is not None):
             stat["override:text_tie_on_unknown"] += 1
             continue
@@ -1307,14 +1381,23 @@ def main():
     ap.add_argument("--overrides", default=None,
                     help="overrides-train.jsonl: checked corrections, applied after the rules where "
                     "the label still equals the line's label (stale rule)")
-    ap.add_argument("--set", default=None, help="the set's name in --overrides (e.g. nbaorch2)")
+    ap.add_argument("--set", default=None, help="the set's name in --overrides / --screen (e.g. nbaorch2)")
+    ap.add_argument("--checked-wins", action="store_true",
+                    help="r6: a checked override line decides its bar also where a rule changed the bar")
+    ap.add_argument("--screen", default=None,
+                    help="r6: reader-screen lines (set, src, id, j, bar, label): the bar is left unknown")
     a = ap.parse_args()
-    ov = defaultdict(list)
+    ov, scr = defaultdict(list), defaultdict(list)
     if a.overrides:
         for line in open(a.overrides):
             x = json.loads(line)
             if x["set"] == a.set:
                 ov[(x.get("src"), x["id"], x["j"])].append(x)
+    if a.screen:
+        for line in open(a.screen):
+            x = json.loads(line)
+            if x["set"] == a.set:
+                scr[(x.get("src"), x["id"], x["j"])].append(x)
     rules = parse_rules(a.rules)
     text = load_text(a.bwv_text, a.clone_text)
     os.makedirs(a.out, exist_ok=True)
@@ -1326,24 +1409,38 @@ def main():
     for f in sorted(glob.glob(os.path.join(a.labels, "labels-*.jsonl"))):
         with open(os.path.join(a.out, os.path.basename(f)), "w") as out:
             for line in open(f):
-                if not rules and not ov:
+                if not rules and not ov and not scr:
                     out.write(line)
                     continue
                 r = json.loads(line)
+                orig = row_bars(r)
                 d = is_direct(r) if a.direct == "auto" else a.direct == "yes"
                 maps = None
                 sf = R.strip_file(a.labels, r["id"])
                 if rules and os.path.exists(sf):
                     maps = np.load(sf)[f"m{r['j']}"]
                 nr = relabel_row(r, maps, text, d, rules, stat)
-                nr = apply_overrides(nr, ov.get((r.get("src"), r["id"], r["j"])), stat)
+                k = (r.get("src"), r["id"], r["j"])
+                nr = apply_overrides(nr, ov.get(k), stat, orig=orig, checked_wins=a.checked_wins)
+                if scr.get(k):
+                    if nr is r:
+                        import copy
+                        nr = copy.deepcopy(r)
+                    nr = apply_screen(nr, scr[k], stat,
+                                      checked={x["bar"] for x in ov.get(k, ())
+                                               if x.get("kind") in ("cand", "random", "tie")})
                 out.write(json.dumps(nr, sort_keys=True) + "\n")
     for f in sorted(glob.glob(os.path.join(a.labels, "*.stat.json"))) + \
             sorted(glob.glob(os.path.join(a.labels, "barlen-stat.json"))):
         import shutil
         shutil.copyfile(f, os.path.join(a.out, os.path.basename(f)))
-    json.dump({"rules": list(rules), "overrides": os.path.basename(a.overrides) if a.overrides else None,
-               "stat": dict(sorted(stat.items()))},
+    info = {"rules": list(rules), "overrides": os.path.basename(a.overrides) if a.overrides else None,
+            "stat": dict(sorted(stat.items()))}
+    if a.checked_wins:
+        info["checked_wins"] = True
+    if a.screen:
+        info["screen"] = os.path.basename(a.screen)
+    json.dump(info,
               open(os.path.join(a.out, "relabel-stat.json"), "w"), indent=1, sort_keys=True)
     print(json.dumps(dict(sorted(stat.items())), sort_keys=True))
 

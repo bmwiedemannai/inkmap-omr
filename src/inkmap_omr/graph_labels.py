@@ -121,6 +121,34 @@ def _match_seq(lab_pos, det, key="pos"):
     return None
 
 
+CV_SPAN = 3.0 * G.PX_SP          # the heads of one onset of a cv bar lie within this width
+
+
+def match_bar_cv(events, nds_bar, cols):
+    """a bar of a cv row (reader_cv: chords / two voices written from the text; cols = per onset
+    the indices of its events): the detected heads in x order, taken onset by onset, must be
+    exactly the onset's staff positions (no head left over, none missing; two heads of one
+    onset on one staff position: no match).  Rests are not matched (the text has none).
+    -> (assign, [], reason or None); assign[node]["col"] = the onset's index."""
+    heads = sorted([d for d in nds_bar if d["kind"] == "head" and G._in_staff(d)],
+                   key=lambda d: (d["cx"], -d["cy"], d["i"]))
+    assign, k = {}, 0
+    for ci, col in enumerate(cols):
+        want = sorted((pos, ei, hi) for ei in col for hi, (pos, _a) in enumerate(events[ei]["heads"]))
+        if len({w[0] for w in want}) != len(want):
+            return None, None, "cv_unison"
+        got = sorted(heads[k:k + len(want)], key=lambda d: (d["pos"], d["cx"], d["i"]))
+        k += len(want)
+        if len(got) != len(want) or [d["pos"] for d in got] != [w[0] for w in want] or \
+                max(d["cx"] for d in got) - min(d["cx"] for d in got) > CV_SPAN:
+            return None, None, "heads"
+        for d, (_pos, ei, hi) in zip(got, want):
+            assign[d["i"]] = {"ev": ei, "head": hi, "grace": False, "acc": None, "col": ci}
+    if k != len(heads):
+        return None, None, "heads"
+    return assign, [], None
+
+
 def match_bar(events, nds_bar):
     """-> (assign dict node index -> info, spurious node indices, reason or None)."""
     lh = label_heads(events)
@@ -167,12 +195,22 @@ def _touch(a, b, tol=1):
 TIE_RELS = ("head_tie", "tie_end")
 
 
-def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None):
+def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None, cv=None):
     """labelled samples [(rel, a, b, target)] of one matched bar, or None (bar left out; the
     reason is counted in st).  tie_skip: event indices whose tie pairs are left out; tie_text:
-    {event index: tied} from the text, replacing the label's tie."""
+    {event index: tied} from the text, replacing the label's tie.  cv: the bar of a cv row
+    (reader_cv), per onset the indices of its events: no accidental, tie, rest and fermata
+    samples (the text does not give them), no dot samples for a head with another head of its
+    onset a step away, and no chord sample for two heads of one onset whose events have the same
+    length (one stem or two: not known)."""
     bar_nodes = [d for d in nds if lo <= d["cx"] <= hi]
-    assign, spur, why = match_bar(events, bar_nodes)
+    if cv is not None:
+        if any(e["kind"] != "note" or e.get("graces") for e in events):
+            st["bars_left_cv_form"] += 1
+            return None
+        assign, spur, why = match_bar_cv(events, bar_nodes, cv)
+    else:
+        assign, spur, why = match_bar(events, bar_nodes)
     if assign is None:
         st[f"bars_left_{why}"] += 1
         return None
@@ -258,7 +296,9 @@ def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None):
         h = by_i[i]
         e = events[a["ev"]]
         ca = [by_i[x] for x in cb.get("head_acc", {}).get(i, [])]
-        if a["acc"] is None:
+        if cv is not None:
+            pass
+        elif a["acc"] is None:
             out += [("head_acc", i, x["i"], 0) for x in ca]
         else:
             want = ACC_SUB.get(a["acc"])
@@ -270,7 +310,10 @@ def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None):
                 out += [("head_acc", i, x["i"], int(x is ok[0])) for x in ca]
         cd = [by_i[x] for x in cb.get("head_dot", {}).get(i, [])]
         dots = 0 if a.get("grace") else e.get("dots", 0)
-        if not dots:
+        if cv is not None and any(j != i and b["col"] == a["col"] and
+                                  abs(by_i[j]["pos"] - h["pos"]) <= 1 for j, b in assign.items()):
+            st["pairs_left_head_dot_cv"] += 1
+        elif not dots:
             out += [("head_dot", i, x["i"], 0) for x in cd]
         else:
             ok = sorted([x for x in cd if abs(x["cy"] - h["cy"]) <= 0.8 * G.PX_SP],
@@ -289,7 +332,9 @@ def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None):
             else:
                 st[f"ties_text_{'same' if bool(tt) == bool(tied) else 'flip_to_tie' if tt else 'flip_to_none'}"] += 1
                 tied = tt
-        if tie_skip is not None and a["ev"] in tie_skip:
+        if cv is not None:
+            pass
+        elif tie_skip is not None and a["ev"] in tie_skip:
             st["pairs_left_head_tie_text"] += 1
         elif not tied:
             out += [(rel, i, x["i"], 0) for x in ct for rel in TIE_RELS]
@@ -304,9 +349,16 @@ def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None):
             else:
                 out += [(rel, i, x["i"], int(x is ok[0])) for x in ct for rel in TIE_RELS]
     # chords
+    def same_len(i, j):
+        a, b = events[ev_of[i]], events[ev_of[j]]
+        return (a["value"], a["dots"], a["tup"]) == (b["value"], b["dots"], b["tup"])
     for i in ev_of:
         for j in cb.get("head_head", {}).get(i, []):
             if j in ev_of:
+                if cv is not None and ev_of[i] != ev_of[j] and \
+                        assign[i]["col"] == assign[j]["col"] and same_len(i, j):
+                    st["pairs_left_head_head_cv"] += 1
+                    continue
                 out.append(("head_head", i, j, int(ev_of[i] == ev_of[j]
                                                      and not assign[i]["grace"]
                                                      and not assign[j]["grace"])))
@@ -337,6 +389,8 @@ def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None):
         out.append(("head_kind", i, -1, 1 if a["grace"] else 0))
         out.append(("head_t3", i, -1, int(bool(e.get("tup")) and not a["grace"])))
     # fermatas
+    if cv is not None:
+        return out
     scripts = [d for d in bar_nodes if d["kind"] == "script"]
     ferm = [ei for ei, e in enumerate(events) if e.get("ferm")]
     fpos = set()
@@ -384,17 +438,19 @@ def bar_cats(toks):
     return c + ["all"]
 
 
-def bar_ok(toks):
-    """bars the graph labels can hold: no voices, flags or small notes."""
-    if any(t in ("v1", "v2", "sm") or t.startswith("?") for t in toks):
+def bar_ok(toks, cv=False):
+    """bars the graph labels can hold: no voices, flags or small notes (cv: the bar of a cv
+    row, reader_cv, may have two voices)."""
+    if any((t in ("v1", "v2") and not cv) or t == "sm" or t.startswith("?") for t in toks):
         return "voices_flags"
     return None
 
 
 def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.0, keep_common=1.0,
-                  tie_skip=None, tie_text=None):
+                  tie_skip=None, tie_text=None, cols=None):
     """one staff -> list of samples (img, geo, rel id, target).  tie_skip: per bar a set of
-    event indices whose tie pairs are left out (or None)."""
+    event indices whose tie pairs are left out (or None).  cols: a cv row (reader_cv), per bar
+    the events of each onset."""
     nds = G.nodes(maps)
     segs = G.bars(maps, nds)
     st["staves"] += 1
@@ -411,9 +467,13 @@ def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.
         if not u:
             continue
         cats = bar_cats(toks)
+        if cols is not None:
+            cats = [c for c in cats if c != "voices_flags"] + \
+                ["cv", "cv_voices" if "v1" in toks or "v2" in toks else "cv_chord" if "+" in toks
+                 else "cv_plain"]
         for c in cats:
             st[f"cat_{c}_all"] += 1
-        why = bar_ok(toks)
+        why = bar_ok(toks, cv=cols is not None)
         if why:
             st[f"bars_left_{why}"] += 1
             continue
@@ -423,7 +483,8 @@ def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.
             continue
         smp = bar_samples(events, nds, lo, hi, cands, st,
                           tie_skip=tie_skip[b] if tie_skip is not None else None,
-                          tie_text=tie_text[b] if tie_text is not None else None)
+                          tie_text=tie_text[b] if tie_text is not None else None,
+                          cv=cols[b] if cols is not None else None)
         if smp is None:
             continue
         st["bars_matched"] += 1
@@ -742,7 +803,9 @@ def cmd_build(a):
         ttx = bwv_tie_text(item[0], bars, use, bwv_text) if kind == "real" and bwv_text and \
             src in ("nba-orch", "bwv-vocal") else None
         smp = staff_samples(maps, grey, bars, use, st, key, keep_neg=a.keep_neg, keep_node=a.keep_node,
-                            keep_common=a.keep_common, tie_skip=skip, tie_text=ttx)
+                            keep_common=a.keep_common, tie_skip=skip, tie_text=ttx,
+                            cols=[b.get("cols") or [] for b in item[0]["bars"]]
+                            if kind == "real" and item[0].get("cv") else None)
         for img, g, rel, tgt in smp:
             imgs.append(img)
             geos.append(g)

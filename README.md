@@ -90,7 +90,8 @@ are in the docstrings of `src/inkmap_omr/check.py`, `reader_job.py` and
 | `reader-data`, `reader-train`, `reader-finetune`, `reader-eval` | `reader_*` | data, training and scoring of the reader |
 | `reader-jobreal`, `reader-real`, `check-real`, `reader-real-report` | | labels and scores from real scans |
 | `reader-n9`, `reader-orchlabels`, `reader-lymarks`, `reader-petersmarks`, `reader-barlen` | `reader_*` | real-scan labels from a print registration or a full score, their marks, a bar-length check |
-| `reader-relabel` | `label_rules` | print-aware rules on real-scan labels (text ties, tie-carried and courtesy signs, rests, fermatas, printed heads; all off unless asked for) |
+| `reader-relabel` | `label_rules` | print-aware rules on real-scan labels (text ties, tie-carried and courtesy signs, rests, fermatas, printed heads; all off unless asked for); `--checked-wins`, `--screen` (r6) |
+| `reader-cv` | `reader_cv` | real label rows with chords or two voices, written from a trusted text and checked against the detector's heads; partial labels for the head and graph builders only |
 | `reader-markeval`, `reader-unexplained`, `reader-confirm` | `reader_*` | notes and marks scored on labelled real staves; ink a reading does not explain; one reader confirmed by another |
 | `staves-classic`, `staffspace` | | staves by run lengths; staff space of an image |
 | `tag`, `reader-tag` | `page_tag`, `reader_tag` | image-type tag (experiment, off by default) |

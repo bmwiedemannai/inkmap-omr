@@ -342,6 +342,70 @@ def test_cli_without_rules_copies_bytes():
     assert open(os.path.join(out, "labels-0of1.jsonl"), "rb").read() == (line + line).encode()
 
 
+def test_checked_override_wins_over_a_rule():
+    """r6: the rules added the text's tie, so the checked line (sign the print lacks + the tie) no longer
+    equals the label; with checked_wins it decides the bar, without it the line is stale as in r5."""
+    orig = [["p2", "d2", "acc:n", "p3", "d2", "|"], ["p3", "d1", "|"]]
+    ruled = [["p2", "d2", "acc:n", "p3", "d2", "~", "|"], ["p3", "d1", "|"]]
+    line = {"set": "x", "src": "nba", "id": "p-1", "j": 0, "bar": 0, "kind": "cand", "verdict": "label_wrong",
+            "action": "replace", "label": orig[0], "fixed": ["p2", "d2", "p3", "d2", "~", "|"], "decided": "3of3"}
+    st = Counter()
+    out = L.apply_overrides(make_row(ruled, ["G4/2 A4/2", "A4/4"]), [line], st)
+    assert bars_of(out)[0] == ruled[0] and st["override:stale"] == 1
+    st = Counter()
+    out = L.apply_overrides(make_row(ruled, ["G4/2 A4/2", "A4/4"]), [line], st, orig=orig, checked_wins=True)
+    assert bars_of(out)[0] == ["p2", "d2", "p3", "d2", "~", "|"] and st["override:checked_wins"] == 1
+    assert out["sets"]["truth"]["forced"][0]
+    # the rules' result already equals the checked reading (marks apart): nothing to do
+    st = Counter()
+    same = [["p2", "d2", "a:st", "p3", "d2", "~", "|"], ["p3", "d1", "|"]]
+    out = L.apply_overrides(make_row(same, ["G4/2 A4/2", "A4/4"]), [line], st, orig=orig, checked_wins=True)
+    assert bars_of(out)[0] == same[0] and st["override:checked_wins"] == 0
+    # a checked "label right" brings the label before the rules back
+    keep = dict(line, verdict="label_right", action="keep", fixed=None)
+    st = Counter()
+    out = L.apply_overrides(make_row(ruled, ["G4/2 A4/2", "A4/4"]), [keep], st, orig=orig, checked_wins=True)
+    assert bars_of(out)[0] == orig[0] and st["override:keep"] == 1
+    # a line that does not fit the label before the rules stays stale
+    st = Counter()
+    out = L.apply_overrides(make_row(ruled, ["G4/2 A4/2", "A4/4"]), [line], st,
+                            orig=[["p2", "d1", "|"], orig[1]], checked_wins=True)
+    assert bars_of(out)[0] == ruled[0] and st["override:stale"] == 1
+
+
+def test_screen_leaves_the_bar_unknown():
+    bars = [["p2", "d2", "p3", "d2", "|"], ["p3", "d1", "|"], ["p4", "d1", "|"]]
+    r = make_row(bars, ["G4/2 A4/2", "A4/4", "B4/4"])
+    lines = [{"set": "x", "src": "nba", "id": "p-1", "j": 0, "bar": 0, "label": bars[0], "readers": ["head", "graph"]},
+             {"set": "x", "src": "nba", "id": "p-1", "j": 0, "bar": 1, "label": ["p3", "d2", "|"]},     # stale
+             {"set": "x", "src": "nba", "id": "p-1", "j": 0, "bar": 2, "label": bars[2]}]             # checked bar
+    st = Counter()
+    out = L.apply_screen(r, lines, st, checked={2})
+    assert out["sets"]["truth"]["forced"] == [False, True, True]
+    assert bars_of(out) == bars                                   # tokens stay
+    assert out["bars"][0]["r5"][0]["rule"] == "screen" and out["bars"][0]["r5"][0]["unknown"]
+    assert st["screen:unknown"] == 1 and st["screen:stale"] == 1 and st["screen:checked_bar"] == 1
+
+
+def test_cli_screen_and_checked_wins():
+    d = tempfile.mkdtemp()
+    src, out = os.path.join(d, "a"), os.path.join(d, "b")
+    os.makedirs(src)
+    row = make_row(*TIED_ROW)
+    open(os.path.join(src, "labels-0of1.jsonl"), "w").write(json.dumps(row) + "\n")
+    scr = os.path.join(d, "screen.jsonl")
+    open(scr, "w").write(json.dumps({"set": "x", "src": "nba", "id": "p-1", "j": 0, "bar": 1,
+                                     "label": bars_of(row)[1]}) + "\n")
+    subprocess.check_call([sys.executable, "-m", "inkmap_omr.label_rules", "--labels", src, "--out", out,
+                           "--screen", scr, "--set", "x", "--checked-wins"],
+                          env=dict(os.environ, PYTHONPATH=os.path.join(HERE, "..", "src")),
+                          stdout=subprocess.DEVNULL)
+    got = json.loads(open(os.path.join(out, "labels-0of1.jsonl")).read())
+    assert got["sets"]["truth"]["forced"] == [True, False] and bars_of(got) == bars_of(row)
+    info = json.load(open(os.path.join(out, "relabel-stat.json")))
+    assert info["screen"] == "screen.jsonl" and info["checked_wins"] and info["stat"]["screen:unknown"] == 1
+
+
 if __name__ == "__main__":
     for k, f in sorted(globals().items()):
         if k.startswith("test_"):
