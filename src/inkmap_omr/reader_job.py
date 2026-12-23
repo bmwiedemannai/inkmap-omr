@@ -54,6 +54,10 @@ Output (--out): {"version": 1, "model": path, "model_sha256": ...,
  "run_repair": {"bar_q": {part: bar length in quarters}} (--run-repair on: the length the
  repairs measured the part's bars by where the reading names no metre; a part not listed:
  such bars left alone),
+ "onsets": "manifest" (the manifest gives its notes' onsets, "onset" in quarters from the
+ start of the bar, and the reading's bars were compared with them: a second voice entering
+ inside a bar stands where the reading has it; a manifest without onsets: the key is absent,
+ the onsets run per voice and the output is what it always was),
  "pages": [{"image", "staves_found", "staves_used", "bars", "bars_placed",
             "bars_aligned", "staves_layout", "missing": [bbox], "extra": [bbox]}]}
 --vote RULE (reader_vote.py): M9, v4 (--confirm), the head reader (--vote-head) and the graph
@@ -177,24 +181,46 @@ def sha256(path):
     return h.hexdigest()
 
 
-def homr_bar(notes):
-    """manifest notes of a bar -> (key, length in quarters): key = sorted
-    tuple of (onset, midi, dur) of the notes, ("R",) without any; onsets
-    run per voice in manifest order, a chord note shares the onset of the
-    note before it."""
+def has_onsets(man):
+    """True where the manifest gives a note's onset ("onset": quarters from the start of the
+    bar, the reading's own timing; omr-service's assemble writes it since 23 Dec 2026)."""
+    return any(n.get("onset") is not None for part in ("pages", "empty")
+               for page in man.get(part, ()) for b in page["bars"] for n in b["notes"])
+
+
+def _timed(notes):
+    """(onset, note) of a bar's manifest notes. A note with an "onset" stands there (the
+    reading's own timing): a second voice that enters inside the bar is not moved to its first
+    beat. Without one (manifests before 23 Dec 2026) the onsets run per voice in manifest
+    order and a chord note shares the onset of the note before it, as always.  Also the
+    bar's length in quarters: the latest end of a voice."""
     cur, last, out = defaultdict(Fraction), {}, []
     for n in notes:
         v, du = n.get("voice") or "1", Fraction(n["dur"])
-        if n.get("chord") and v in last:
+        if n.get("onset") is not None:
+            on = Fraction(n["onset"])
+            cur[v] = max(cur[v], on + du)
+        elif n.get("chord") and v in last:
             on = last[v]
         else:
             on = cur[v]
             cur[v] = on + du
         last[v] = on
+        out.append((on, n))
+    return out, max(cur.values(), default=Fraction(0))
+
+
+def homr_bar(notes):
+    """manifest notes of a bar -> (key, length in quarters): key = sorted
+    tuple of (onset, midi, dur) of the notes, ("R",) without any; the onsets
+    are the manifest's where it gives them, else they run per voice (_timed)."""
+    timed, length = _timed(notes)
+    out = []
+    for on, n in timed:
         if not n.get("rest") and n.get("step"):
             midi = 12 * (n["octave"] + 1) + STEP[n["step"]] + (n.get("alter") or 0)
-            out.append((on, midi, du))
-    return (tuple(sorted(set(out))) or ("R",)), max(cur.values(), default=Fraction(0))
+            out.append((on, midi, Fraction(n["dur"])))
+    return (tuple(sorted(set(out))) or ("R",)), length
 
 
 def reader_keys(mm, shift=0):
@@ -207,18 +233,11 @@ def homr_bar_ties(notes):
     """--vote: homr_bar's key with the ties: sorted tuple of (onset, midi, dur, tied to the next
     note); a bar's last note tied into the next bar carries its tie ("tie" of a manifest note
     is the tie's start, as norm.py's and reader_tokens.to_voices's tie flag)."""
-    cur, last, out = defaultdict(Fraction), {}, []
-    for n in notes:
-        v, du = n.get("voice") or "1", Fraction(n["dur"])
-        if n.get("chord") and v in last:
-            on = last[v]
-        else:
-            on = cur[v]
-            cur[v] = on + du
-        last[v] = on
+    out = []
+    for on, n in _timed(notes)[0]:
         if not n.get("rest") and n.get("step"):
             midi = 12 * (n["octave"] + 1) + STEP[n["step"]] + (n.get("alter") or 0)
-            out.append((on, midi, du, bool(n.get("tie"))))
+            out.append((on, midi, Fraction(n["dur"]), bool(n.get("tie"))))
     return tuple(sorted(set(out))) or ("R",)
 
 
@@ -890,6 +909,9 @@ def main():
                 if b["agrees"] and b.get("heads_ok") is False:
                     out["bars"][k] = dict(b, agrees=False, why="heads")
             out["head_check"] = True
+    if has_onsets(man):
+        # the reading's bars were rebuilt with the manifest's onsets (homr_bar)
+        out["onsets"] = "manifest"
     if a.run_repair == "on":
         # the bar length each part's repairs used where the reading names no metre
         out["run_repair"] = {"bar_q": dict(sorted(info["repair_bar_q"].items()))}

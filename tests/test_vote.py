@@ -322,3 +322,35 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             f()
     print("ok")
+
+
+def test_manifest_onsets_place_a_second_voice_where_the_reading_has_it():
+    """A second voice that enters inside the bar: without onsets (old manifests) it lands on the
+    first beat, as before; with the manifest's onsets it stands where the reading has it."""
+    from fractions import Fraction as F
+    from inkmap_omr.reader_job import has_onsets, homr_bar, homr_bar_ties
+    def note(step, octave, dur, voice, onset=None, **kw):
+        n = {"rest": False, "step": step, "alter": 0, "octave": octave, "dur": dur, "voice": voice, **kw}
+        if onset is not None:
+            n["onset"] = onset
+        return n
+    old = [note("C", 5, "2", "1"), note("D", 5, "2", "1"), note("E", 4, "2", "2")]
+    new = [note("C", 5, "2", "1", "0"), note("D", 5, "2", "1", "2"), note("E", 4, "2", "2", "2")]
+    # without onsets: exactly the old reading of the bar (voice 2 on beat 0)
+    assert homr_bar(old) == (((F(0), 64, F(2)), (F(0), 72, F(2)), (F(2), 74, F(2))), F(4))
+    # with onsets: the lower voice enters on the third quarter
+    assert homr_bar(new) == (((F(0), 72, F(2)), (F(2), 64, F(2)), (F(2), 74, F(2))), F(4))
+    assert tuple(x[:3] for x in homr_bar_ties(new)) == homr_bar(new)[0]
+    assert homr_bar_ties(new)[1] == (F(2), 64, F(2), False)
+    # a chord note carries its own onset; one voice in order reads the same either way
+    chord_old = [note("C", 4, "1", "1"), note("E", 4, "1", "1", chord=True), note("G", 4, "3", "1")]
+    chord_new = [note("C", 4, "1", "1", "0"), note("E", 4, "1", "1", "0", chord=True),
+                 note("G", 4, "3", "1", "1")]
+    assert homr_bar(chord_old) == homr_bar(chord_new)
+    assert homr_bar_ties(chord_old) == homr_bar_ties(chord_new)
+    # a gap in the reading's timing is kept: the bar's length is its latest end
+    gap = [note("C", 4, "1", "1", "0"), note("D", 4, "1", "1", "3")]
+    assert homr_bar(gap) == (((F(0), 60, F(1)), (F(3), 62, F(1))), F(4))
+    man = lambda notes: {"pages": [{"image": "x.png", "bars": [{"id": "P1/s1/b1", "notes": notes}]}]}
+    assert not has_onsets(man(old)) and has_onsets(man(new))
+    assert has_onsets({"pages": [], "empty": man(new)["pages"]})
