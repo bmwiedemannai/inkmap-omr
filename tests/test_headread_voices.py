@@ -169,6 +169,18 @@ def test_assemble_shared_head_rest_and_chord_per_voice():
     assert bars[0]["open"] is None
 
 
+def test_shared_head_accidental_is_written_once():
+    m = strip(heads=[(60, 4), (140, 5), (140, 1)], bars=[300])
+    objs, cuts = H.propose(m)
+    pr = probs(objs, {(60, 4): (4, 3), (140, 5): (4, 1), (140, 1): (4, 2)})
+    pr["acc"][heads_of(objs)[(60, 4)]] = onehot(6, 1)
+    bars = H.assemble(objs, cuts, pr, bar_q=Fraction(2))
+    assert bars[0]["toks"] == ["v1", "acc:#", "p4", "d4", "v2", "p4", "d4", "v1", "p5", "d4",
+                               "v2", "p1", "d4", "|"], bars[0]
+    ev = T.parse(["<bos>"] + bars[0]["toks"])[3]
+    assert [m_[1] for m_ in T.to_voices(ev, "treble", 0)[0][0]][:2] == [72, 72]      # both B sharp
+
+
 def test_assemble_onsets_against_the_x_order():
     # upper: two eighths at x 60 and 100; the lower voice's quarter stands under the second
     m = strip(heads=[(60, 6), (100, 7), (100, 1)], bars=[300])

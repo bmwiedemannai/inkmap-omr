@@ -1418,6 +1418,11 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
                 for i, k, _c in mem:
                     p0 = int(round(pos_of_y(objs[i]["y"]))) + int(pr["dpos"][i].argmax()) - DPOS
                     acc = ACC_LIST[int(pr["acc"][i].argmax())]
+                    if b in vbars and voice == 2 and int(vce[i]) == VCE_SHARED:
+                        # a shared head's accidental is written once, with the upper voice's event
+                        # (the labels' convention: it holds for the position in both voices, and a
+                        # lower voice tied into this head keeps its pitch)
+                        acc = None
                     c *= float(pr["dpos"][i].max()) * float(pr["acc"][i].max()) * pc.get(i, 1.0)
                     heads.append((p0, acc))
                     cand.append((i, {p0, p0 + 1} if k == "note2" else {p0}))
