@@ -2420,8 +2420,10 @@ def photo_filter():
 
 
 CURL_TOL = 2.0             # sp: a photo staff may start / end this much short
-CURL_KEYS = ("scale", "gut_side", "gut_slope", "gut_len", "gut_squeeze",
-             "gut_shade", "gut_x", "gut_fan")
+# the photo's parameters a maps log line keeps ("gut": the page curls into
+# a binding at all; the other gut_* numbers are drawn either way)
+CURL_KEYS = ("scale", "gut", "gut_side", "gut_slope", "gut_len",
+             "gut_squeeze", "gut_shade", "gut_x", "gut_fan")
 
 
 def curl_strips(model, gray, seed, device="cpu", amp=False, batch=6,
