@@ -301,6 +301,80 @@ def align(reading, template, gap=0.7):
     return idx
 
 
+ALIGN_TOL = 0.5            # --align-check: the centre of the reading's bar may lie this many
+#                            staff spaces outside the reader's bar and still be at its place
+
+
+def align_notes(reading, template, idx, gap=0.7):
+    """--align-check: what the content alignment (align) leaves undecided.  Per template bar j
+    (amb, ambw, slid):
+    amb: another alignment of the same cost pairs bar j with another reader bar or with none
+      (a row of equal bars where one side has a bar more: which one is extra is not known);
+    ambw: such an alternative gives bar j another word (another reading, or none);
+    slid: bar j is paired, and the alignment drops a reader bar before it and a template bar
+      after it or the other way round: every pair in between lies one place off on one side
+      (two differing bars cost more than two gaps, so a row of equal bars slides onto the
+      neighbours' places: Ricordi m. 1 S 43, 24 Dec 2026)."""
+    def dist(x, y):
+        if x == y:
+            return 0.0
+        sx, sy = set(x), set(y)
+        return 1.0 - len(sx & sy) / max(1, len(sx | sy))
+    n, m = len(reading), len(template)
+    inf = float("inf")
+    fw = [[inf] * (m + 1) for _ in range(n + 1)]
+    bw = [[inf] * (m + 1) for _ in range(n + 1)]
+    fw[0][0] = bw[n][m] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if i and j:
+                fw[i][j] = min(fw[i][j], fw[i - 1][j - 1] + dist(reading[i - 1], template[j - 1]))
+            if i:
+                fw[i][j] = min(fw[i][j], fw[i - 1][j] + gap)
+            if j:
+                fw[i][j] = min(fw[i][j], fw[i][j - 1] + gap)
+    for i in range(n, -1, -1):
+        for j in range(m, -1, -1):
+            if i < n and j < m:
+                bw[i][j] = min(bw[i][j], bw[i + 1][j + 1] + dist(reading[i], template[j]))
+            if i < n:
+                bw[i][j] = min(bw[i][j], bw[i + 1][j] + gap)
+            if j < m:
+                bw[i][j] = min(bw[i][j], bw[i][j + 1] + gap)
+    total, eps = fw[n][m], 1e-9
+    lone_r = sorted(set(range(n)) - {i for i in idx if i is not None})
+    lone_t = [j for j in range(m) if idx[j] is None]
+    out = []
+    for j in range(m):
+        opts = {i for i in range(n)
+                if fw[i][j] + dist(reading[i], template[j]) + bw[i + 1][j + 1] <= total + eps}
+        if any(fw[i][j] + gap + bw[i][j + 1] <= total + eps for i in range(n + 1)):
+            opts.add(None)
+        i0 = idx[j]
+        amb = opts != {i0}
+        ambw = any(o is None or i0 is None or reading[o] != reading[i0] for o in opts - {i0})
+        slid = i0 is not None and (
+            (any(i < i0 for i in lone_r) and any(t > j for t in lone_t)) or
+            (any(t < j for t in lone_t) and any(i > i0 for i in lone_r)))
+        out.append((amb, ambw, slid))
+    return out
+
+
+def bar_spans(maps, n_all, gbars=None):
+    """--align-check: the place of every bar of a reading along its strip, [(x0, x1)] in strip
+    pixels, or None.  The graph reader's bars are the detector's segments (gbars); a token
+    reader's bars have a place where the detector shows as many barlines as the reading has
+    bars (as ink_heads.head_counts: the final barline may be missing)."""
+    if gbars is not None:
+        return [tuple(b["x"]) for b in gbars] if len(gbars) == n_all else None
+    from .reader_unexplained import bar_edges
+    edges = list(bar_edges(maps.argmax(0), maps.shape[1] / 16))
+    if len(edges) not in (n_all, n_all - 1):
+        return None
+    cuts = [0] + edges + [maps.shape[2]]
+    return [(int(cuts[b]), int(cuts[b + 1])) for b in range(n_all)]
+
+
 def ledger_mismatch(bar, cls, found, sp):
     """--ledger-check: does a note of the reading's bar stand off the staff with
     another number of ledger lines than the detector shows?  Per note with a
@@ -505,6 +579,16 @@ def main():
                     help="--vote: head reader model (headread_model; assembly by --headread-rules / "
                     "-ties / -bars)")
     ap.add_argument("--vote-graph", default=None, help="--vote: graph reader model (graph_read)")
+    ap.add_argument("--align-check", choices=("off", "report", "on", "narrow"),
+                    default=os.environ.get("INKMAP_ALIGN_CHECK", "off"),
+                    help="a reader's word for a bar must come from the reader's bar at that place "
+                    "(default: $INKMAP_ALIGN_CHECK, else off = the content alignment alone).  Place: "
+                    "the centre of the reading's bar lies in the reader's bar (the detector's "
+                    "barlines; the graph reader's segments).  on: a word from another place, or "
+                    "without a place from a pairing the alignment leaves undecided (amb or slid, "
+                    "align_notes), is open with the reason 'unplaced'; narrow: without a place "
+                    "only where an alternative gives another word (ambw or slid); report: the "
+                    "bar's 'align' entry only, no decision changes")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -736,6 +820,13 @@ def main():
                 # rb leaves out the bars without an event ("?mr |"); the detector's barlines
                 # and the ink report count them
                 place, n_all = bar_places([T.VOCAB[i] for i in r["ids"]])
+                spans = sx = None
+                if a.align_check != "off":
+                    # the strip's columns on the page (reader_data.strip): x = xa + column / xk
+                    spans = bar_spans(maps, n_all, gbars)
+                    xa = max(0, int(found[k][0] - 1.5 * sp))
+                    xb = min(cls.shape[1], int(found[k][1] + 1.5 * sp))
+                    sx = (xa, maps.shape[2] / max(1, xb - xa))
                 hc = head_counts(maps, n_all) if a.head_check == "on" and prod else None
                 ink = None
                 if a.ink_report == "on" and prod:
@@ -764,7 +855,8 @@ def main():
                                "part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
-                               "heads": hc, "ink": ink, "place": place, "gbars": gbars})
+                               "heads": hc, "ink": ink, "place": place, "gbars": gbars,
+                               "spans": spans, "sx": sx})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
                      "staves_used": placed_staves, "bars": len(page["bars"]) + len(empty),
@@ -820,6 +912,7 @@ def main():
                 if best is None or same > best[0]:
                     best = (same, keys, idx, shift)
             _same, rkeys, idx, oct_shift = best
+            notes_al = align_notes(rkeys, template, idx) if a.align_check != "off" else None
             if a.vote:
                 # the tie-aware keys (reader_vote +tie): the reader's ties against homr's
                 rkeys_t = [reader_keys_ties(m, oct_shift) for m in mm]
@@ -862,6 +955,28 @@ def main():
                 if st["rbs"]:
                     result[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
+                if notes_al is not None:
+                    amb, ambw, slid = notes_al[numbers.index(n)]
+                    xs_ = [nt["x"] for nt in mine[n]["notes"]
+                           if not nt.get("rest") and nt.get("x") is not None] or \
+                          [nt["x"] for nt in mine[n]["notes"] if nt.get("x") is not None]
+                    pl = None
+                    if st["spans"] is not None and xs_:
+                        cx = (float(np.median(xs_)) - st["sx"][0]) * st["sx"][1]
+                        lo, hi = st["spans"][st["place"][i]]
+                        tol = ALIGN_TOL * D.PX_SP
+                        pl = "ok" if lo - tol <= cx <= hi + tol else "off"
+                    loose = (ambw if a.align_check == "narrow" else amb) or slid
+                    unplaced = pl == "off" or (pl is None and loose)
+                    e_ = result[mine[n]["id"]]
+                    e_["align"] = {"place": pl, "amb": amb, "ambw": ambw, "slid": slid,
+                                   "unplaced": unplaced}
+                    if unplaced and a.align_check in ("on", "narrow"):
+                        # not the reader's bar at this place: no word (the vote: open)
+                        e_["open"] = e_.get("open") or "unplaced"
+                        if e_["agrees"]:
+                            e_["agrees"] = False
+                            e_["why"] = "unplaced"
                 pages[st["page"]]["bars_aligned"] += 1
         out = {"version": 1, "model": ("graph:" if graph is not None else "")
                + os.path.basename(os.path.dirname(model_path)) + "/"
@@ -874,6 +989,8 @@ def main():
                "detector_runtime": runtime,
                "clef": a.clef, **({"part_clefs": dict(sorted(told.items()))} if told else {}),
                "key": a.key, "bars": dict(sorted(result.items())), "pages": pages}
+        if a.align_check != "off":
+            out["align_check"] = a.align_check
         return out, t0
 
     if a.vote:

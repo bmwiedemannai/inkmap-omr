@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Tests of reader_job --align-check: what the content alignment leaves undecided (align_notes),
+the place of a reading's bars along the strip (bar_spans), and the vote on an unplaced word.
+
+Usage: python -I test_align_check.py      (plain asserts, prints "ok"), or pytest
+"""
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+from inkmap_omr import reader_job as J  # noqa: E402
+from inkmap_omr import reader_vote as V  # noqa: E402
+from inkmap_omr.reader_unexplained import BARLINES  # noqa: E402
+
+A = (("0", 69, "4"),)       # a whole note A4
+G = (("0", 68, "4"),)       # G sharp (homr's A flat has the same midi number)
+B = (("0", 71, "4"),)
+C = (("0", 72, "2"), ("2", 74, "2"))
+E = (("0", 76, "1"), ("1", 77, "3"))
+
+
+def test_slide_along_a_row_of_whole_notes():
+    """Ricordi m. 1 S 43: the reader reads A A G G, homr G G and two other bars; two differing
+    bars cost more than two gaps, so the reader's G bars slide onto homr's first two."""
+    reading, template = [A, A, G, G], [G, G, B, C]
+    idx = J.align(reading, template)
+    assert idx == [2, 3, None, None], idx
+    notes = J.align_notes(reading, template, idx)
+    assert [s for _a, _w, s in notes] == [True, True, False, False], notes
+
+
+def test_plain_staff_is_decided():
+    reading = [A, C, B, E, G]
+    idx = J.align(reading, reading)
+    assert idx == [0, 1, 2, 3, 4]
+    assert J.align_notes(reading, reading, idx) == [(False, False, False)] * 5
+    # one bar the reader reads differently: still one alignment, nothing slid
+    other = [A, C, E, E, G]
+    idx = J.align(other, reading)
+    assert idx == [0, 1, 2, 3, 4]
+    assert J.align_notes(other, reading, idx) == [(False, False, False)] * 5
+
+
+def test_extra_bar_in_a_row_of_equal_bars_is_ambiguous():
+    reading, template = [A, A, A, C], [A, A, C]
+    idx = J.align(reading, template)
+    notes = J.align_notes(reading, template, idx)
+    # which A is the extra one is not known: the A bars are ambiguous (same word either way),
+    # the bar after the row is not
+    assert [a for a, _w, _s in notes] == [True, True, False], notes
+    assert [w for _a, w, _s in notes] == [False, False, False], notes
+    # the reader skips a bar next to a differing one: the alternative gives another word
+    reading, template = [A, C], [A, B, C]
+    idx = J.align(reading, template)
+    assert idx == [0, None, 1]
+    assert J.align_notes(reading, template, idx) == [(False, False, False)] * 3
+    reading, template = [A, B, A], [A, A]
+    idx = J.align(reading, template)
+    notes = J.align_notes(reading, template, idx)
+    assert notes[0] == (False, False, False) and notes[1][0] is False, notes
+
+
+def _maps(width, lines):
+    m = np.zeros((32, 128, width), np.uint8)
+    m[0] = 255
+    for x in lines:
+        m[0, :, x:x + 2] = 0
+        m[BARLINES[0], :, x:x + 2] = 255
+    return m
+
+
+def test_bar_spans():
+    m = _maps(400, [100, 200, 300])
+    # four bars, no final barline; and three bars closed by the last line
+    assert J.bar_spans(m, 4) == [(0, 101), (101, 201), (201, 301), (301, 400)]
+    assert J.bar_spans(m, 3) == [(0, 101), (101, 201), (201, 301)]
+    # another number of barlines than bars: no place
+    assert J.bar_spans(m, 6) is None and J.bar_spans(m, 2) is None
+    # the graph reader's own segments
+    g = [{"x": [10, 99]}, {"x": [103, 199]}]
+    assert J.bar_spans(m, 2, g) == [(10, 99), (103, 199)] and J.bar_spans(m, 3, g) is None
+
+
+def test_unplaced_word_is_open_in_the_vote():
+    rule = V.parse_rule("r6c+tie")
+    def op(homr, **kw):
+        return {"reading": "0:68/4", "conf": 0.95, "open": None, "homr": homr, "ctx": "treble/2",
+                "reading_t": "0:68/4", "homr_t": homr, **kw}
+    ops = {"homr": {}, "m9": op(True), "v4": op(True), "head": op(True)}
+    assert V.decide(rule, ops, {"fill": True, "heads": None, "ledger": None})["accepted"]
+    ops = {"homr": {}, "m9": op(False, open="unplaced"), "v4": op(False, open="unplaced"),
+           "head": op(False, open="unplaced")}
+    d = V.decide(rule, ops, {"fill": True, "heads": None, "ledger": None})
+    assert not d["accepted"] and d["status"]["m9"] == "open", d
+    # one unplaced reader of three: the two others still carry the bar
+    ops = {"homr": {}, "m9": op(False, open="unplaced"), "v4": op(True), "head": op(True),
+           "graph": op(True)}
+    d = V.decide(rule, ops, {"fill": True, "heads": None, "ledger": None})
+    assert d["status"]["m9"] == "open" and d["status"]["v4"] == "agrees", d
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+    print("ok")
