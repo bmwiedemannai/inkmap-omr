@@ -285,7 +285,7 @@ def job_opinions(out, homr=True):
         raw = bool(b["agrees"]) or b.get("why") in VETO_WHY
         op = {"reading": b.get("reading"), "conf": b.get("conf"),
               "open": b.get("open") or b.get("hr_open") or None}
-        for key in ("ctx", "reading_t", "homr_t"):
+        for key in ("ctx", "reading_t", "homr_t", "align"):
             if key in b:
                 op[key] = b[key]
         if homr:
