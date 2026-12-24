@@ -588,7 +588,8 @@ def main():
                     "without a place from a pairing the alignment leaves undecided (amb or slid, "
                     "align_notes), is open with the reason 'unplaced'; narrow: without a place "
                     "only where an alternative gives another word (ambw or slid); report: the "
-                    "bar's 'align' entry only, no decision changes")
+                    "bar's 'align' entry only, no decision changes.  The check only withdraws "
+                    "words: in the vote a bar that is open with the words as aligned stays open")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -972,7 +973,10 @@ def main():
                     e_["align"] = {"place": pl, "amb": amb, "ambw": ambw, "slid": slid,
                                    "unplaced": unplaced}
                     if unplaced and a.align_check in ("on", "narrow"):
-                        # not the reader's bar at this place: no word (the vote: open)
+                        # not the reader's bar at this place: no word (the vote: open).  "was":
+                        # the word before, so that the vote only withdraws support (a bar that
+                        # was open with this word stays open: reader_vote.vote_job)
+                        e_["align"]["was"] = {"agrees": e_["agrees"], "open": e_.get("open")}
                         e_["open"] = e_.get("open") or "unplaced"
                         if e_["agrees"]:
                             e_["agrees"] = False

@@ -102,6 +102,29 @@ def test_unplaced_word_is_open_in_the_vote():
     assert d["status"]["m9"] == "open" and d["status"]["v4"] == "agrees", d
 
 
+def test_the_check_only_withdraws_words():
+    """M9's bar does not fill the metre (fill_bad) and is unplaced: without M9 the fill veto would
+    be gone and v4 + graph would carry the bar; it stays open with the reason it had."""
+    def bar(agrees, **kw):
+        return {"agrees": agrees, "reading": "0:68/4", "conf": 0.9, "fill_ok": True, "ctx": "treble/2",
+                "reading_t": "0:68/4", "homr_t": agrees, **kw}
+    unpl = {"align": {"place": "off", "amb": False, "ambw": False, "slid": False, "unplaced": True,
+                      "was": {"agrees": True, "open": None}}, "open": "unplaced"}
+    outs = {"m9": {"bars": {"b": bar(False, fill_ok=False, why="unplaced", **unpl)}},
+            "v4": {"bars": {"b": bar(True)}}, "graph": {"bars": {"b": bar(True)}}}
+    o = V.vote_job(outs, "r6c+tie", ledger={})["bars"]["b"]
+    assert not o["agrees"] and o["why"] == "fill_bad" and o["vote"]["status"]["m9"] == "open", o
+    # the same with a bar that fills the metre: v4 and the graph reader carry it
+    outs["m9"]["bars"]["b"]["fill_ok"] = True
+    o = V.vote_job(outs, "r6c+tie", ledger={})["bars"]["b"]
+    assert o["agrees"] and o["vote"]["agree"] == ["homr", "v4", "graph"], o
+    # all readers unplaced: open
+    outs = {"m9": {"bars": {"b": bar(False, why="unplaced", **unpl)}},
+            "v4": {"bars": {"b": bar(False, why="unplaced", **unpl)}}}
+    o = V.vote_job(outs, "r6c+tie", ledger={})["bars"]["b"]
+    assert not o["agrees"] and o["why"].startswith("need_2_of"), o
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
