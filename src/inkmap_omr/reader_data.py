@@ -998,8 +998,10 @@ def _rhythm_plain(rng, time, bar_q, dens, free):
     return rhythm_bar(rng, time, bar_q, dens, True)
 
 
-def two_voice_staff(rng):
-    """Random music for a staff with two voices and/or chords:
+def two_voice_staff(rng, fixed=None):
+    """Random music for a staff with two voices and/or chords (fixed: a dict
+    with any of clef, key, minor, time, bar_q given by the caller, for the
+    staffs of one system):
     (clef, key, minor, time, bar_q, bar) where bar() gives the bar's events
     in token order.  Events carry voice (0 = both: a chord, one voice, a
     shared rest; 1 upper, 2 lower), on (onset in the bar), heads [[d,
@@ -1012,6 +1014,10 @@ def two_voice_staff(rng):
     minor = rng.random() < 0.4
     clef = rng.choices(["treble", "bass", "treble_8", "alto", "tenor",
                         "soprano"], [10, 8, 1, 0.5, 0.3, 0.3])[0]
+    if fixed:
+        clef, key = fixed.get("clef", clef), fixed.get("key", key)
+        minor, time = fixed.get("minor", minor), fixed.get("time", time)
+        bar_q = fixed.get("bar_q", bar_q)
     centre = T.CLEF_BOTTOM[clef] + 4
     kalt = T.key_alter(key)
     dens = rng.choice([0, 0, 1, 1, 2])
@@ -1114,6 +1120,22 @@ def two_voice_staff(rng):
                 st["s2"] = d
             e["heads"] = [[d, alt_of(d)]]
             e["tie"] = rng.random() < 0.04
+        if UNISON:
+            for e in e2:
+                if e["kind"] != "note":
+                    continue
+                up = [u for u in e1 if u["kind"] == "note"
+                      and u["on"] == e["on"]]
+                if up and rng.random() < UNISON:
+                    e["heads"] = [list(up[0]["heads"][0])]
+                    st["s2"] = e["heads"][0][0]
+                elif rng.random() < UNISON / 2:
+                    d = e["heads"][0][0] - rng.choice([2, 2, 3, 5])
+                    e["heads"] = [[d, alt_of(d)]] + e["heads"]
+            for u in e1:
+                if u["kind"] == "note" and rng.random() < UNISON / 2:
+                    d = u["heads"][-1][0] + rng.choice([2, 2, 3, 5])
+                    u["heads"] = u["heads"] + [[d, alt_of(d)]]
         # rests of the two voices at one onset with one value: one rest
         by = {(e["on"], e["value"], e["dots"]): e for e in e2
               if e["kind"] == "rest"}
@@ -1129,6 +1151,296 @@ def two_voice_staff(rng):
         ev.sort(key=lambda e: (e["on"], e["voice"]))
         return ev
     return clef, key, minor, time, bar_q, bar
+
+
+_CORPUS = None
+_CORPUS_W = []
+# share of the corpus draws per collection (Palestrina has three quarters of
+# the pieces; the songbook and hymnal look is nearest to the chorales)
+CORPUS_COLL = {"bach": 0.6, "palestrina": 0.25, "monteverdi": 0.15}
+
+
+def corpus_pick(rng):
+    """A corpus piece, the collections in the shares of CORPUS_COLL."""
+    idx = corpus_index()
+    return rng.choices(idx, _CORPUS_W)[0]
+
+
+def corpus_index():
+    """The four-part pieces of --corpus: [(name, key, time, bar_q, parts)],
+    parts from the top down, each a list of measures (the measure form of
+    the BWV 248 voices files) or None where a measure cannot be used."""
+    global _CORPUS
+    if _CORPUS is None:
+        _CORPUS = []
+        colls = []
+        for d in json.load(open(CORPUS)) if CORPUS else []:
+            if d["time"] not in T.TIMES or len(d["parts"]) < 4:
+                continue
+            num, den = (int(x) for x in d["time"].split("/"))
+            _CORPUS.append((d["name"], int(d["key"]), d["time"],
+                            Fraction(4 * num, den), d["parts"]))
+            colls.append(d.get("coll", ""))
+        n = {c: colls.count(c) for c in set(colls)}
+        _CORPUS_W[:] = [CORPUS_COLL.get(c, 0.1) / n[c] for c in colls]
+    return _CORPUS
+
+
+def corpus_pair(rng, piece, pi, pj, clef, start, shared):
+    """bar() for two parts of a corpus piece on one staff, as the events of
+    two_voice_staff (voice 1 = part pi, voice 2 = part pj).  bar() gives
+    None where the run ends: the piece's end, a measure that cannot be set
+    (unusable in the corpus, a tuplet, a note outside the token range, a
+    bar's rest in one voice that is not one printed value).  shared: a bar
+    in which both parts have one rhythm and the same ties stands on one
+    stem (a chord per onset)."""
+    _name, key, _time, bar_q, parts = piece
+    state = {"i": start}
+    bottom = T.CLEF_BOTTOM[clef]
+    merge_rest = rng.choice([0.2, 0.7, 0.95])
+    whole = split_dur(bar_q)
+
+    def voice(m, v):
+        ev = bwv_bar(m, key, bar_q)
+        if ev is None:
+            return None
+        if len(ev) == 1 and ev[0].get("full"):
+            return "full"
+        out, on = [], Fraction(0)
+        for e in ev:
+            if e.get("tup"):
+                return None
+            du = T.quarters(e["value"], e["dots"])
+            o = {"kind": e["kind"], "value": e["value"], "dots": e["dots"],
+                 "tup": 0, "voice": v, "on": on, "dur": du}
+            if e["kind"] == "note":
+                if not T.POS_MIN + 1 <= e["d"] - bottom <= T.POS_MAX - 1:
+                    return None
+                o["heads"] = [[e["d"], e["alter"]]]
+                o["tie"] = bool(e["tie"])
+                if e.get("ferm"):
+                    o["ferm"] = True
+            out.append(o)
+            on += du
+        return out
+
+    def bar():
+        i = state["i"]
+        if i >= len(parts[pi]) or i >= len(parts[pj]) or \
+                parts[pi][i] is None or parts[pj][i] is None:
+            return None
+        state["i"] += 1
+        e1, e2 = voice(parts[pi][i], 1), voice(parts[pj][i], 2)
+        if e1 is None or e2 is None:
+            return None
+        if e1 == "full" and e2 == "full":
+            return [{"kind": "rest", "value": 1, "full": True, "voice": 0,
+                     "on": Fraction(0), "dur": bar_q}]
+        if e1 == "full" or e2 == "full":
+            if whole is None or whole[2]:
+                return None
+            v = 1 if e1 == "full" else 2
+            r = [{"kind": "rest", "value": whole[0], "dots": whole[1],
+                  "tup": 0, "voice": v, "on": Fraction(0), "dur": bar_q}]
+            e1, e2 = (r, e2) if v == 1 else (e1, r)
+        sig = lambda ev: [(e["kind"], e["value"], e["dots"],
+                           bool(e.get("tie"))) for e in ev]
+        if shared and sig(e1) == sig(e2):
+            for a, b in zip(e1, e2):
+                a["voice"] = 0
+                if a["kind"] == "note":
+                    hs = {h[0]: h for h in b["heads"] + a["heads"]}
+                    a["heads"] = [hs[d] for d in sorted(hs)]
+                    if b.get("ferm"):
+                        a["ferm"] = True
+            return e1
+        by = {(e["on"], e["value"], e["dots"]): e for e in e2
+              if e["kind"] == "rest"}
+        ev = []
+        for e in e1:
+            o = by.get((e["on"], e["value"], e["dots"]))
+            if e["kind"] == "rest" and o is not None and \
+                    rng.random() < merge_rest:
+                e["voice"] = 0
+                o["drop"] = True
+            ev.append(e)
+        ev += [e for e in e2 if not e.get("drop")]
+        ev.sort(key=lambda e: (e["on"], e["voice"]))
+        return ev
+    return bar
+
+
+def corpus_two(rng):
+    """Two neighbouring parts of a corpus piece for one staff:
+    (clef, key, minor, time, bar_q, bar, src) or None."""
+    idx = corpus_index()
+    if not idx:
+        return None
+    piece = corpus_pick(rng)
+    name, key, time, bar_q, parts = piece
+    pi = rng.randrange(len(parts) - 1)
+    good = [i for i in range(min(len(parts[pi]), len(parts[pi + 1])))
+            if parts[pi][i] is not None and parts[pi + 1][i] is not None]
+    if not good:
+        return None
+    start = rng.choice(good)
+    ms = sorted(e[1] for q in (pi, pi + 1) for m in parts[q][start:start + 6]
+                if m for e in m if e[1] is not None)
+    clef = "treble" if not ms or ms[len(ms) // 2] >= 60 else "bass"
+    return (clef, key, False, time, bar_q,
+            corpus_pair(rng, piece, pi, pi + 1, clef, start,
+                        rng.random() < 0.25), "corpus:" + name)
+
+
+def truth2(ev, clef):
+    """Reader-neutral truth of a staff with two voices or chords, per bar:
+    {"notes": [{on, v, value, dots, tie, cont, ferm, stem, heads: [{pos,
+    midi, acc}]}], "rests": [{on, v, value, dots, full}]}.  on = onset in
+    the bar in quarters ("a/b"); v = 0 (both voices: one stem, a shared
+    rest), 1 upper, 2 lower; stem "up" / "down" for v 1 / 2, "auto" for 0;
+    acc = the printed accidental (-2..2) or None; cont = the note ends a
+    tie.  Call after set_accidentals2."""
+    bars, cur = [], {"notes": [], "rests": []}
+    on0 = Fraction(0)
+    for e in ev:
+        if e["kind"] == "bar":
+            bars.append(cur)
+            cur = {"notes": [], "rests": []}
+            continue
+        on = str(Fraction(e.get("on", on0)))
+        if e["kind"] == "rest":
+            cur["rests"].append({"on": on, "v": e.get("voice", 0),
+                                 "value": e["value"],
+                                 "dots": e.get("dots", 0),
+                                 "full": bool(e.get("full"))})
+            continue
+        heads = []
+        for (d, alter), (pos, acc) in zip(e["pitch"], e["heads"]):
+            midi = 12 * (d // 7 + 1) + T.SEMI[d % 7] + alter
+            heads.append({"pos": pos, "midi": midi, "acc": acc})
+        cur["notes"].append({
+            "on": on, "v": e["voice"], "value": e["value"],
+            "dots": e.get("dots", 0), "tie": bool(e.get("tie")),
+            "cont": bool(e.get("cont")), "ferm": bool(e.get("ferm")),
+            "stem": {0: "auto", 1: "up", 2: "down"}[e["voice"]],
+            "heads": heads})
+    return bars
+
+
+def build_system(rng, k, size):
+    """One system of a closed score, two staffs (treble, bass) with two
+    voices each: (ly score text, [label, label]) or None."""
+    music, fa = "random", None
+    if CORPUS and rng.random() < CORPUS_SHARE and corpus_index():
+        piece = corpus_pick(rng)
+        name, key, time, bar_q, parts = piece
+        w = rng.randrange(len(parts) - 3)
+        good = [i for i in range(min(len(x) for x in parts[w:w + 4]))
+                if all(parts[w + q][i] is not None for q in range(4))]
+        if good:
+            start = rng.choice(good)
+            shared = rng.random() < 0.25
+            fa = corpus_pair(rng, piece, w, w + 1, "treble", start, shared)
+            fb = corpus_pair(rng, piece, w + 2, w + 3, "bass", start, shared)
+            minor, music = False, "corpus:" + name
+    if fa is None:
+        _c, key, minor, time, bar_q, fa = two_voice_staff(
+            rng, {"clef": "treble"})
+        fb = two_voice_staff(rng, {"clef": "bass", "key": key, "minor": minor,
+                                   "time": time, "bar_q": bar_q})[5]
+    clefs = ("treble", "bass")
+    verses = rng.choices([0, 1, 2, 3], [4, 4, 2, 1])[0]
+    target = rng.uniform(80, 200)
+    stretch = rng.uniform(0.9, 1.6)
+    show_time = rng.random() < 0.35
+    courtesy = rng.random() < 0.15
+
+    def est(ev):
+        trial = [dict(e) for e in ev]
+        for e in trial:
+            if e["kind"] == "note":
+                e["heads"] = [(0, None)] * len(e["heads"])
+        return est_width2(trial, verses)
+
+    evs = [[], []]
+    nb = 0
+    while nb < 10:
+        b = (fa(), fb())
+        if b[0] is None or b[1] is None:
+            break
+        cand = [evs[q] + b[q] + [{"kind": "bar"}] for q in (0, 1)]
+        if nb >= 1 and (12 + max(est(c) for c in cand)) * stretch > target:
+            break
+        evs = cand
+        nb += 1
+    if nb == 0:
+        return None
+    opts = {"artic": rng.choice([0, 0, 0.05, 0.15]),
+            "dyn": rng.choice([0, 0.03]),
+            "ferm": rng.choice([0, 0.02, 0.04]) if music == "random" else 0}
+    beams = rng.choices(["auto", "off"], [6, 4])[0]
+    off = "\\autoBeamOff " if beams == "off" else ""
+    staffs = []
+    for q in (0, 1):
+        ev = evs[q]
+        fix_ties2(ev)
+        set_accidentals2(ev, key, clefs[q], courtesy, rng)
+        for e in ev:
+            if e["kind"] == "note" and opts["ferm"] and \
+                    rng.random() < opts["ferm"]:
+                e["ferm"] = True
+        head = ['\\clef "%s"' % clefs[q],
+                "\\key %s \\%s" % ((MINOR if minor else MAJOR)[key],
+                                   "minor" if minor else "major"),
+                "\\time %s" % time]
+        m1, m2 = ly_music2(ev, bar_q, rng, opts)
+        staffs.append('\\new Staff << \\new Voice = "v%d" { %s %s\\voiceOne %s } '
+                      '\\new Voice { %s\\voiceTwo %s } >>'
+                      % (k + q, " ".join(head), off, m1, off, m2))
+    lyr = ""
+    n = sum(1 for e in evs[0] if e["kind"] == "note" and e["voice"] != 2
+            and not e.get("cont"))
+    for _ in range(verses):
+        syl = []
+        for _i in range(n):
+            syl.append(rng.choice(SYLL))
+            if rng.random() < 0.3:
+                syl.append("--")
+        if not syl:
+            syl = ["la"]
+        if syl[-1] == "--":
+            syl.pop()
+        lyr += ' \\new Lyrics \\lyricsto "v%d" { %s }' % (k, " ".join(syl))
+    width = max(40.0, min(230.0, (12 + abs(key) + max(est_width2(e, verses)
+                                                      for e in evs))
+                          * stretch))
+    group = rng.choices(GROUPS, GROUP_W)[0]
+    staff_ov, voice_ov = style_overrides(rng, show_time)
+    dist = rng.uniform(9, 13)
+    text = ('\\score {\n  \\new %s << %s%s %s >>\n'
+            '  \\layout { line-width = %.1f\\pt ragged-right = ##f '
+            'indent = 0\n'
+            '    \\context { \\Score \\remove "Bar_number_engraver" '
+            '\\override NonMusicalPaperColumn.line-break-permission = ##f '
+            '\\override StaffGrouper.staff-staff-spacing.basic-distance = '
+            '#%.1f }\n'
+            '    \\context { \\Staff %s }\n    \\context { \\Voice %s }\n'
+            '  }\n}\n' % (group, staffs[0], lyr, staffs[1],
+                         width * size / 4, dist, staff_ov, voice_ov))
+    labels = []
+    for q in (0, 1):
+        labels.append({
+            "clef": clefs[q], "key": key, "time": time,
+            "time_shown": show_time, "bars": nb, "src": "two",
+            "width_sp": round(width, 1), "beams": beams,
+            "hist": bool(voice_ov), "lyrics": bool(verses),
+            "sys": {"staff": q, "group": group, "music": music,
+                    "verses": verses},
+            "truth2": truth2(evs[q], clefs[q]),
+            "tokens": T.staff_tokens(
+                clefs[q], key, time if show_time else None, evs[q],
+                ctx=time)})
+    return text, labels
 
 
 def fix_ties2(ev):
@@ -1277,7 +1589,13 @@ def est_width2(ev, lyrics):
 
 def build_staff2(rng, k, size):
     """One staff with two voices / chords: (ly score text, label dict)."""
-    clef, key, minor, time, bar_q, bar = two_voice_staff(rng)
+    music = None
+    if CORPUS and rng.random() < CORPUS_SHARE:
+        cs = corpus_two(rng)
+        if cs:
+            clef, key, minor, time, bar_q, bar, music = cs
+    if music is None:
+        clef, key, minor, time, bar_q, bar = two_voice_staff(rng)
     lyrics = rng.random() < 0.5
     target = rng.uniform(70, 200)
     stretch = rng.uniform(0.9, 1.45)
@@ -1290,6 +1608,8 @@ def build_staff2(rng, k, size):
     nb = 0
     while nb < 10:
         b = bar()
+        if b is None:
+            break
         cand = ev + b + [{"kind": "bar"}]
         trial = [dict(e) for e in cand]
         for e in trial:
@@ -1299,6 +1619,8 @@ def build_staff2(rng, k, size):
             break
         ev = cand
         nb += 1
+    if nb == 0:
+        return None
     fix_ties2(ev)
     set_accidentals2(ev, key, clef, courtesy, rng)
     opts = {"artic": rng.choice([0, 0, 0.05, 0.15]),
@@ -1343,6 +1665,10 @@ def build_staff2(rng, k, size):
              "hist": bool(voice_ov), "lyrics": lyrics,
              "tokens": T.staff_tokens(
                  clef, key, time if show_time else None, ev, ctx=time)}
+    if CORPUS or UNISON or SYSTEM_SHARE:
+        label["truth2"] = truth2(ev, clef)
+        if music:
+            label["music"] = music
     return score_text(voice, width, size, staff_ov, voice_ov), label
 
 
@@ -1464,6 +1790,29 @@ CLONE_DIR = None
 BTR_SHARE = 0.0
 FERM_PLACE = False
 WORDS_SHARE = 0.0
+# round 4 (23 Dec 2026, work/round4/rdata): closed-score pages, real four-part
+# music, unisons, the photo look with page curl.  All 0 / None: no extra
+# random draw, pages and labels as before.
+# --systems S: this share of the pages is a closed score: systems of two
+#   staffs (treble + bass) with two voices each, one metre and key, the
+#   barlines through the system or not, verses between the staffs on some.
+# --corpus FILE --corpus-share S: four-part pieces (work/round4/rdata/
+#   corpus_export.py: Bach chorales without BWV 248 and without the tunes of
+#   the held-out movements, Palestrina, Monteverdi).  This share of the
+#   systems takes consecutive bars of one piece, its upper two parts on the
+#   treble staff and the lower two on the bass staff; the same share of the
+#   two-voice staves of other pages takes two neighbouring parts.
+# --unison S: in random two-voice bars this share of the lower voice's notes
+#   that start with an upper note stand on the upper note's position (one
+#   head with two stems where the heads are alike, else two heads side by
+#   side), and half as many notes of either voice get a second head.
+# --two-share S: the share of two-voice staves on the other pages.
+SYSTEM_SHARE = 0.0
+CORPUS = None
+CORPUS_SHARE = 0.0
+UNISON = 0.0
+GROUPS = ["GrandStaff", "ChoirStaff", "StaffGroup", "PianoStaff"]
+GROUP_W = [3, 3, 2, 2]
 WORDS = ["simile", "dolce", "sempre", "tutti", "solo", "unis.", "cresc.",
          "espress.", "ten.", "legato", "pizz.", "arco", "staccato"]
 FLAG_KINDS = ["clef", "key", "mr", "rep", "tup"]
@@ -1615,7 +1964,18 @@ def build_page(seed, idx, staves=8):
     size = rng.choice([26, 27, 28, 29, 30])
     scores, labels = [], []
     tries = 0
-    while len(scores) < staves and tries < 40:
+    systems = bool(SYSTEM_SHARE) and rng.random() < SYSTEM_SHARE
+    if systems:
+        want = 2 * rng.choice([2, 3, 3, 4])
+        while len(labels) < want and tries < 40:
+            tries += 1
+            s = build_system(rng, len(labels), size)
+            if s:
+                scores.append(s[0])
+                labels += s[1]
+        systems = bool(labels)
+    limit = tries + 40
+    while not systems and len(scores) < staves and tries < limit:
         tries += 1
         s = build_staff(rng, len(scores), size)
         if s:
@@ -1631,7 +1991,10 @@ def build_page(seed, idx, staves=8):
           '  score-system-spacing.minimum-distance = #%d\n'
           '  print-page-number = ##f }\n%s'
           % (size, wmax + 2.5, rng.randint(14, 20), 13, "\n".join(scores)))
-    return ly, {"page": idx, "staff_size": size, "staves": labels}
+    page = {"page": idx, "staff_size": size, "staves": labels}
+    if systems:
+        page["systems"] = True
+    return ly, page
 
 
 def pinned_fonts():
@@ -2154,6 +2517,79 @@ VARIANTS = ["clean", "scan", "photo", "1bit", "1bitworn", "1bitphoto"]
 VAR_W = [0.15, 0.2, 0.2, 0.2, 0.15, 0.1]
 
 
+def photo_filter():
+    """The round-4 photo filter module (homr `ours`, training/ft/
+    photo_filter.py; numpy + OpenCV only).  INKMAP_PHOTO_FILTER names its
+    directory; else the homr-ours checkout next to this repository."""
+    import importlib
+    d = paths.env("PHOTO_FILTER") or os.path.normpath(os.path.join(
+        paths.REPO, "..", "homr-ours", "training", "ft"))
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    return importlib.import_module("photo_filter")
+
+
+CURL_TOL = 2.0             # sp: a photo staff may start / end this much short
+# the photo's parameters a maps log line keeps ("gut": the page curls into
+# a binding at all; the other gut_* numbers are drawn either way)
+CURL_KEYS = ("scale", "gut", "gut_side", "gut_slope", "gut_len",
+             "gut_squeeze", "gut_shade", "gut_x", "gut_fan")
+
+
+def curl_strips(model, gray, seed, device="cpu", amp=False, batch=6,
+                slot=None, ends=None):
+    """A page as a phone photo (photo_filter), its staffs matched to the
+    clean page's: -> (sp of the photo, parameters, [per clean staff:
+    {"ok", "why", "start", "end", "m", "g"}]) or None when the clean page's
+    staffs cannot serve.  The clean page's staffs (detector + finder on the
+    page as rendered) go through the photo's geometry; a photo staff is
+    that staff when its centre line passes within 1.5 staff spaces of the
+    mapped centre.  ok: found, starting and ending at most CURL_TOL staff
+    spaces short of the mapped ends, and the strip passes strip_check.
+    why: "missing" / "start" / "end" / "start+end" / "check" (start, end in
+    staff spaces: how far short).  Staffs that fail get no strip.
+    ends: the clean page's staffs when the caller knows them (real pages:
+    the strips' pages-*.jsonl), [(x0, y0, xm, ym, x1, y1)] in page pixels;
+    then the detector does not read the clean page."""
+    F = photo_filter()
+    if ends is None:
+        _sp0, _c, st0 = page_strips(model, gray, device, amp, batch, slot)
+        ends = []
+        for (x0, x1, xs, ys, _y), _m, _g in st0:
+            xm = 0.5 * (x0 + x1)
+            ends.append((x0, float(np.interp(x0, xs, ys)), xm,
+                         float(np.interp(xm, xs, ys)), x1,
+                         float(np.interp(x1, xs, ys))))
+    photo, p = F.photo(gray, seed)
+    g = photo if photo.ndim == 2 else cv2.cvtColor(photo, cv2.COLOR_BGR2GRAY)
+    geo = F.Geometry(p)
+    sp1, _c, st1 = page_strips(model, g, device, amp, batch, slot)
+    out = []
+    for e in ends:
+        a = geo.forward([[e[0], e[1]], [e[2], e[3]], [e[4], e[5]]])
+        best = None
+        for (q0, q1, qx, qy, _qy), m, gs in st1:
+            xm = min(max(a[1][0], q0), q1)
+            d = abs(float(np.interp(xm, qx, qy)) - a[1][1]) / sp1
+            if d <= 1.5 and (best is None or d < best[0]):
+                best = (d, q0, q1, m, gs)
+        if best is None:
+            out.append({"ok": False, "why": "missing"})
+            continue
+        _d, q0, q1, m, gs = best
+        lo, hi = sorted((a[0][0], a[2][0]))
+        r = {"start": round(float(q0 - lo) / sp1, 2),
+             "end": round(float(hi - q1) / sp1, 2)}
+        why = "+".join(k for k in ("start", "end") if r[k] > CURL_TOL)
+        if not why and not strip_check(m)[0]:
+            why = "check"
+        r.update({"ok": not why, "why": why})
+        if not why:
+            r.update({"m": m, "g": gs})
+        out.append(r)
+    return sp1, {k: p[k] for k in CURL_KEYS if k in p}, out, len(ends)
+
+
 def degrade_page(gray, var, rng):
     from .detector_train import apply_1bit, apply_worn
     degrade = paths.degrade()
@@ -2186,6 +2622,11 @@ def cmd_gen(a):
     global WIDE_SHARE, BREVE_SHARE, OLD19_SHARE, MARKS, MARKS_RUNS, ORN_STYLE
     global MARKS_DYN, FLAGS_SHARE, REP_SHARE, LEDGER_SHARE
     global CLONE_SHARE, CLONE_DIR, BTR_SHARE, FERM_PLACE, WORDS_SHARE
+    global SYSTEM_SHARE, CORPUS, CORPUS_SHARE, UNISON, TWO_VOICE_SHARE
+    SYSTEM_SHARE, CORPUS, CORPUS_SHARE = a.systems, a.corpus, a.corpus_share
+    UNISON = a.unison
+    if a.two_share is not None:
+        TWO_VOICE_SHARE = a.two_share
     CLONE_SHARE, CLONE_DIR = a.clone_share, a.clone
     BTR_SHARE, FERM_PLACE, WORDS_SHARE = a.baroque_trills, a.ferm_place, a.words
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
@@ -2272,6 +2713,39 @@ def cmd_maps(a):
             continue
         rng = random.Random(zlib.crc32(f"maps/{a.seed}/{idx}".encode()))
         vs = rng.choices(VARIANTS, VAR_W, k=a.variants)
+        if a.force_var == "curl":
+            out = os.path.join(sdir, f"p{idx:05d}-0.npz")
+            if os.path.exists(out):
+                continue
+            want = len(labels[idx]["staves"])
+            sp, par, sts, n0 = curl_strips(
+                models[0], gray, zlib.crc32(f"curl/{a.seed}/{idx}".encode()),
+                a.device, a.amp, a.tiles, slot)
+            rec = {"page": idx, "v": 0, "var": "curl", "want": want,
+                   "found": n0, "sp": round(sp, 2), "photo": par}
+            if n0 != want:             # the clean page itself is not read
+                miss += 1
+                log.write(json.dumps(rec) + "\n")
+                log.flush()
+                continue
+            arrs = {}
+            K = models[0].out.out_channels
+            for j, r in enumerate(sts):
+                # a staff that failed keeps its place as an empty strip:
+                # strip_check fails on it, so every loader leaves it out
+                arrs[f"m{j}"] = r["m"] if r["ok"] else \
+                    np.zeros((K, STRIP_H, 8), np.uint8)
+                arrs[f"g{j}"] = r["g"] if r["ok"] else \
+                    np.full((STRIP_H, 8), 255, np.uint8)
+            np.savez_compressed(out, **arrs)
+            rec["staffs"] = [{k: v for k, v in r.items() if k not in "mg"}
+                             for r in sts]
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+            done += 1
+            continue
+        if a.force_var:
+            vs = [a.force_var]
         for vi, var in enumerate(vs):
             out = os.path.join(sdir, f"p{idx:05d}-{vi}.npz")
             vrng = random.Random(zlib.crc32(f"{a.seed}/{idx}/{vi}".encode()))
@@ -2361,6 +2835,24 @@ def main():
     ap.add_argument("--old19", type=float, default=0.0,
                     help="gen: share of one-voice staves with 19th-c. rhythm "
                     "notation (stem tremolo, old quarter rest, straight flags)")
+    ap.add_argument("--systems", type=float, default=0.0,
+                    help="gen: share of pages set as a closed score (systems "
+                    "of two staffs with two voices each; round 4)")
+    ap.add_argument("--corpus", default=None,
+                    help="gen: four-part pieces (corpus_export.py JSON)")
+    ap.add_argument("--corpus-share", type=float, default=0.0,
+                    help="gen: share of systems / two-voice staves from it")
+    ap.add_argument("--unison", type=float, default=0.0,
+                    help="gen: share of unisons between the voices of random "
+                    "two-voice bars (half as many second heads on a stem)")
+    ap.add_argument("--two-share", type=float, default=None,
+                    help="gen: share of two-voice staves on pages that are "
+                    "not systems (default 0.28)")
+    ap.add_argument("--force-var", default=None,
+                    help="maps: every page gets this one variant (p<idx>-0); "
+                    "'curl' = the round-4 photo filter (photo_filter.py: page "
+                    "curl into the binding, perspective, light, blur, JPEG), "
+                    "staffs matched to the clean page through its geometry")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--variants", type=int, default=2)
     ap.add_argument("--threads", type=int, default=4)
