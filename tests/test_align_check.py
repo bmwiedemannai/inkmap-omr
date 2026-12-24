@@ -92,6 +92,20 @@ def _maps(width, lines):
     return m
 
 
+def test_rule():
+    f = dict(amb=False, ambw=False, slid=False, run=False, run_n=False)
+    for mode in ("on", "narrow"):
+        assert not J.unplaced_word(f, None, mode) and not J.unplaced_word(f, "off", mode)
+        assert J.unplaced_word(dict(f, slid=True), "ok", mode)
+    assert J.unplaced_word(dict(f, run=True, run_n=True), "ok", "on")
+    assert not J.unplaced_word(dict(f, run=True), None, "on")            # a row of rests
+    assert J.unplaced_word(dict(f, amb=True, ambw=True), None, "on")
+    assert J.unplaced_word(dict(f, amb=True, ambw=True), "off", "on")
+    assert not J.unplaced_word(dict(f, amb=True, ambw=True), "ok", "on")
+    assert not J.unplaced_word(dict(f, amb=True), None, "on")            # the same word either way
+    assert not J.unplaced_word(dict(f, amb=True, ambw=True, run=True, run_n=True), None, "narrow")
+
+
 def test_bar_spans():
     m = _maps(400, [100, 200, 300])
     # four bars, no final barline; and three bars closed by the last line
@@ -128,7 +142,8 @@ def test_the_check_only_withdraws_words():
     def bar(agrees, **kw):
         return {"agrees": agrees, "reading": "0:68/4", "conf": 0.9, "fill_ok": True, "ctx": "treble/2",
                 "reading_t": "0:68/4", "homr_t": agrees, **kw}
-    unpl = {"align": {"place": "off", "amb": False, "ambw": False, "slid": False, "unplaced": True,
+    unpl = {"align": {"place": "off", "amb": False, "ambw": False, "slid": True, "run": False,
+                      "run_n": False, "unplaced": True,
                       "was": {"agrees": True, "open": None}}, "open": "unplaced"}
     outs = {"m9": {"bars": {"b": bar(False, fill_ok=False, why="unplaced", **unpl)}},
             "v4": {"bars": {"b": bar(True)}}, "graph": {"bars": {"b": bar(True)}}}
