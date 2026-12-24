@@ -112,6 +112,69 @@ def ece(conf, ok, bins=10):
     return round(float(e), 4), tab
 
 
+def staff_sets(tokens, head=None):
+    """a staff's tokens -> per bar (sorted [(onset, midi, length)] of its notes, the same with the
+    tie flag, voice class): the reading the vote compares (reader_tokens.to_voices; unmarked
+    events move both voices).  head: the clef / key tokens to read the positions with (the
+    label's, for both sides).  Voice class of a bar: "one" (no voice marks), "same" (two voices
+    with the same onsets and lengths, rests included), "own" (two voices, different rhythms)."""
+    toks = list(tokens)
+    if toks and toks[-1] != "<eos>":
+        toks.append("<eos>")
+    clef, key, _time, bars = T.parse(toks)
+    if head is not None:
+        clef, key = T.parse(list(head) + ["<eos>"])[:2]
+    vv, _tied = T.to_voices(bars, clef, key)
+    out = []
+    for mm in vv:
+        notes = sorted((str(m[0]), m[1], str(m[2])) for m in mm if m[1] is not None)
+        ties = sorted((str(m[0]), m[1], str(m[2]), bool(m[3])) for m in mm if m[1] is not None)
+        r = {v: sorted({(str(m[0]), str(m[2]), m[1] is None) for m in mm if m[6] in (v, 0)}) for v in (1, 2)}
+        kind = "one" if not any(m[6] for m in mm) else "same" if r[1] == r[2] else "own"
+        out.append((notes, ties, kind))
+    return out
+
+
+def syn_summary_sets(path):
+    """round 5: the generated test staves scored as sets of (onset, pitch, length) per bar, by the
+    label bar's voice class (staff_sets) -> {class: {bars, answered, right (set), right_tie (set +
+    tie flags), exact (tokens, as before), open reasons}}."""
+    c = {}
+    for line in open(path):
+        x = json.loads(line)
+        head = x.get("lab_head") or ["<bos>", "ctx:?", "clef:treble", "key:0"]
+        lab = staff_sets(head + [t for b in x["lab"] for t in b], head)
+        cmp_ = x["n_rd"] == x["n_lab"]
+        rd = staff_sets(x["rd"], head) if cmp_ else None
+        rdb = split_bars(x["rd"]) if cmp_ else None
+        if len(lab) != len(x["lab"]) or (cmp_ and len(rd) != len(lab)):
+            c.setdefault("staves_not_parsed", Counter())["bars"] += len(x["lab"])
+            continue
+        for b, lb in enumerate(x["lab"]):
+            if any(t.startswith("?") or t == "sm" for t in lb):
+                continue
+            d = c.setdefault(lab[b][2], Counter())
+            d["bars"] += 1
+            if not cmp_:
+                d["open_bar_count"] += 1
+                continue
+            g = x["bars"][b]
+            if g["open"] is not None:
+                d[f"open_{g['open']}"] += 1
+                continue
+            d["answered"] += 1
+            d["right"] += lab[b][0] == rd[b][0]
+            d["right_tie"] += lab[b][1] == rd[b][1]
+            d["exact"] += bar_eq(lb, rdb[b])
+    res = {}
+    for k, d in sorted(c.items()):
+        n, a = d["bars"], d["answered"]
+        res[k] = dict(sorted(d.items()), answered_pct=round(100 * a / n, 2) if n else None,
+                      right_pct_of_answered=round(100 * d["right"] / a, 2) if a else None,
+                      wrong=a - d["right"])
+    return res
+
+
 def syn_summary(path, out):
     c = Counter()
     conf, ok = [], []
@@ -141,8 +204,9 @@ def syn_summary(path, out):
         n, a, r = c[f"{k}_bars"], c[f"{k}_answered"], c[f"{k}_all_right"]
         res[k] = {"bars": n, "answered": a, "answered_pct": round(100 * a / n, 2) if n else None,
                   "all_right_pct_of_answered": round(100 * r / a, 2) if a else None}
+    res["sets"] = syn_summary_sets(path)
     json.dump(res, open(out, "w"), indent=1, sort_keys=True)
-    print(json.dumps({k: res[k] for k in ("two_voice", "one_voice")}))
+    print(json.dumps({k: res[k] for k in ("two_voice", "one_voice", "sets")}))
 
 
 def load_overrides(path):

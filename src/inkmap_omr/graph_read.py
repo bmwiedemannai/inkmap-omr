@@ -21,14 +21,23 @@ head node, with a confidence per note and per bar and a reason where a bar is le
   triplet     the event's heads' mean head_t3 > 0.5; fermata: script_ferm > 0.5, nearest event
   rests       rest_val argmax (0 = not a rest: dropped), dots as above
   bars        graph_nodes.bars; events in x order
-  two voices  (round 2) events of one bar overlap in x: every note's voice from its stem (up = v1,
-              down = v2; a stemless note from the voice it lies above / below), a rest's from
-              its height (above the middle line v1, below v2, on it both: a shared rest); a
-              head with a second, otherwise headless stem of the other direction (a unison)
-              is written in both voices; onsets per voice (a shared rest moves both); written
-              as the tokens' v1 / v2 marks in onset order (v1 before v2) when both voices fill
-              the metre (or, without one, have one length) and the onsets fit the x order;
-              else the bar is open ("voices")
+  two voices  (round 2; the sweep is round 5) events of one bar overlap in x: the events are
+              taken column by column (a column = events overlapping in x = one onset); a
+              column sounds where the earlier voice stands.  Both voices free: a single event
+              is shared (both parts on one stem, a shared rest: no voice mark, it moves both
+              voices), two events go one to each voice by their stems (up = v1, down = v2; a
+              rest by its height; an event without a sign takes the other voice; two without
+              a sign: the upper is v1).  One voice free: the column's one event is its next.
+              A head with a second, otherwise headless stem of the other direction (a unison)
+              is written in both voices.  Written with the tokens' v1 / v2 marks in onset
+              order when both voices end together and fill the metre; the bar's reading is
+              then the set of (onset, pitch, length) reader_tokens.to_voices gives; else the
+              bar is open ("voices_col", "voices_dir", "voices_fill").  Before the sweep two
+              events of one column with stems of one direction in one line, a head's height
+              apart (a chord's stem cut at its inner head by the detector), are joined to one
+              chord when their values agree, else the bar is open ("voices_stem").  When the
+              sweep fails it is tried once more with notes of two voices a second or a unison
+              apart (printed side by side, centres within 1.75 spaces) as one column
 Open (the bar keeps its tokens, but has no answer): two voices that do not decode (above),
 a stemless filled head, a hollow head with beams, the bar's length differs from the metre the
 caller gives (bar_q), a clef / key / repeat inside the staff (written as ?clef ?key ?rep),
@@ -40,6 +49,7 @@ Usage:
         [--strips DIR] [--movements M.json] [--bar-q label|movement|staff|none]
         [--split all|hparts-test|hparts-fresh] [--shard K/N] [--threads 1]
   graph_read.py evalsyn --syn DIR --model graph.pt --out OUT.jsonl --skip N --n M [--shard K/N]
+        [--test-mod N]
         synthetic staves not trained on (the set's staves after the first N, from the next page
         on): per bar the exact label and the reading; a summary per kind (two-voice bars, the
         rest) is printed by graph_eval --syn
@@ -56,6 +66,9 @@ from . import graph_nodes as G
 from . import reader_tokens as T
 
 OPEN_CONF = 0.5
+# round 5: the two-voice rule ("r5" = the column sweep, "r2" = round 2's, to compare on one code state)
+VOICES = os.environ.get("INKMAP_GRAPH_VOICES", "r5")
+DEBUG = bool(os.environ.get("INKMAP_GRAPH_DEBUG"))
 # round 1 left the bars at a repeat barline open; round 2 answers them: on the Haydn train pages
 # (% 4 in {0, 2}, g3) the 33 bars it left open for a repeat were all right (the labels hold no
 # "?rep" tokens), and a repeat sign changes no pitch.  Clef / key changes stay open (7 + 7 bars
@@ -143,8 +156,9 @@ def stem_dir(e, by):
     return 0
 
 
-def voices(evs, by, bar_q, extra):
-    """two voices on one staff (see the module text): evs = the bar's events (x order), extra =
+def voices_r2(evs, by, bar_q, extra):
+    """round 2's rule (INKMAP_GRAPH_VOICES=r2; kept to compare): every note's voice from its stem, the
+    onsets per voice, then checked against the x order.  two voices on one staff: evs = the bar's events (x order), extra =
     unison duplicates [(event, voice)] -> (events with "voice" and "on", sorted in token order)
     or (None, reason)."""
     S = G.PX_SP
@@ -192,6 +206,154 @@ def voices(evs, by, bar_q, extra):
                 return None, "voices_order"
             if a["on"] == b["on"] and abs(a["x"] - b["x"]) > 1.5 * S:
                 return None, "voices_order"
+    out.sort(key=lambda x: (x["on"], x["voice"]))
+    return out, None
+
+
+def _same_col(a, b):
+    """two events of one bar share a column (one onset): their heads' boxes overlap in x."""
+    return b["x0"] <= a["x1"] - 0.3 * G.PX_SP or abs(b["x"] - a["x"]) < 0.6 * G.PX_SP
+
+
+def _height(e):
+    return e["cy"] if e["kind"] == "rest" else float(np.mean([h["cy"] for h in e["_heads"]]))
+
+
+def _join_split_stems(items, by):
+    """a chord whose stem the detector cut at an inner head (the stem pixels under a head are not
+    stem: two stem nodes in one line, a head's height apart) decodes as two events of one column
+    with stems of one direction.  They are one chord when their values agree -> (items, None);
+    values that differ (one piece counts beams / flags the other does not): (None, "voices_stem")."""
+    S = G.PX_SP
+    items = list(items)
+    again = True
+    while again:
+        again = False
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                (a, va), (b, vb) = items[i], items[j]
+                if a["kind"] != "note" or b["kind"] != "note" or not va or va != vb or \
+                        a.get("stem") is None or b.get("stem") is None or a["stem"] == b["stem"] or \
+                        abs(a["x"] - b["x"]) >= 0.6 * S:
+                    continue
+                sa, sb = by[a["stem"]], by[b["stem"]]
+                if abs(sa["cx"] - sb["cx"]) > 0.3 * S or max(sa["y0"], sb["y0"]) - min(sa["y1"], sb["y1"]) > 1.25 * S:
+                    continue
+                if (a["value"], a["dots"], a["tup"]) != (b["value"], b["dots"], b["tup"]):
+                    return None, "voices_stem"
+                hs = sorted(a["_heads"] + b["_heads"], key=lambda d: (d["pos"], d["cx"]))
+                ht = sorted(a["heads"] + b["heads"], key=lambda t: t[0])
+                m = dict(a, heads=ht, pos=ht[0][0], acc=ht[0][1], _heads=hs, x=float(np.mean([h["cx"] for h in hs])),
+                         x0=min(a["x0"], b["x0"]), x1=max(a["x1"], b["x1"]), conf=a["conf"] * b["conf"],
+                         tie=a["tie"] or b["tie"], ferm=a["ferm"] or b["ferm"])
+                items[i] = (m, va)
+                del items[j]
+                again = True
+                break
+            if again:
+                break
+    return items, None
+
+
+def voices(evs, by, bar_q, extra):
+    """two voices on one staff (see the module text; round 5): evs = the bar's events (x order),
+    extra = unison duplicates [(event, voice)] -> (events with "voice" and "on", in token order)
+    or (None, reason).  The events are swept column by column (a column = events whose heads
+    overlap in x = one onset).  Each voice stands at the end of its last event; a column sounds
+    where the earlier voice stands.  Both voices free there: one event is shared (a chord or
+    rest on one stem: voice 0, moves both), two events go one to each voice: by the stems (up =
+    v1, down = v2), a rest by its height, an event without either sign takes the other voice,
+    two events without a sign the upper = v1.  One voice free (the other still sounds): one
+    event, which must not carry the other voice's sign.  Reasons: "voices_col" (3+ events in a
+    column), "voices_dir" (stems / heights contradict the sweep), "voices_fill" (two events
+    where one voice still sounds; the voices do not end together or miss the metre),
+    "voices_stem" (_join_split_stems)."""
+    S = G.PX_SP
+    items = []
+    for e in evs:
+        if e["kind"] == "rest":
+            v = 1 if e.get("cy", G.CENTRE) < G.CENTRE - 0.75 * S else \
+                2 if e.get("cy", G.CENTRE) > G.CENTRE + 0.75 * S else 0
+        else:
+            v = stem_dir(e, by)
+        items.append((e, v))
+    items, why = _join_split_stems(items, by)
+    if items is None:
+        return None, why
+    items += list(extra)
+    items.sort(key=lambda t: (t[0]["x"], t[1]))
+    # columns by overlap first; when that sweep fails, with the heads of two voices a second (or a
+    # unison) apart, which are printed side by side, taken as one column too
+    c1, c2 = _columns(items, False), _columns(items, True)
+    if bar_q is None and [len(c) for c in c1] != [len(c) for c in c2]:
+        return None, "voices_fill"            # no metre to tell the two column readings apart
+    first = None
+    for cols in (c1, c2):
+        out, why = _sweep(cols, bar_q)
+        if out is not None:
+            return out, None
+        first = first or why
+    return None, first
+
+
+def _second_shift(a, va, b, vb):
+    """two notes of two voices printed side by side: a second or a unison apart, stems not of one
+    direction, centres within 1.75 spaces."""
+    if a["kind"] != "note" or b["kind"] != "note" or (va and va == vb):
+        return False
+    return abs(a["x"] - b["x"]) <= 1.75 * G.PX_SP and \
+        min(abs(p[0] - q[0]) for p in a["heads"] for q in b["heads"]) <= 1
+
+
+def _columns(items, second):
+    cols = []
+    for e, v in items:
+        if cols and any(_same_col(f, e) or (second and _second_shift(f, vf, e, v)) for f, vf in cols[-1]):
+            cols[-1].append((e, v))
+        else:
+            cols.append([(e, v)])
+    return cols
+
+
+def _sweep(cols, bar_q):
+    S = G.PX_SP
+    end = {1: Fraction(0), 2: Fraction(0)}
+    out = []
+    for col in cols:
+        t = min(end[1], end[2])
+        free = [v for v in (1, 2) if end[v] == t]
+        if len(col) > 2:
+            return None, "voices_col"
+        if len(col) == 1:
+            e, v = col[0]
+            d = T.quarters(e["value"], e["dots"], e["tup"])
+            if len(free) == 2:
+                out.append(dict(e, voice=0, on=t))
+                end[1] = end[2] = t + d
+            else:
+                if v and v != free[0]:
+                    return None, "voices_dir"
+                out.append(dict(e, voice=free[0], on=t))
+                end[free[0]] = t + d
+            continue
+        if len(free) < 2:
+            return None, "voices_fill"
+        (ea, va), (eb, vb) = col
+        if va and vb:
+            if va == vb:
+                return None, "voices_dir"
+        elif va or vb:
+            va, vb = (va, 3 - va) if va else (3 - vb, vb)
+        else:
+            ya, yb = _height(ea), _height(eb)
+            if abs(ya - yb) < 0.25 * S:
+                return None, "voices_dir"
+            va, vb = (1, 2) if ya < yb else (2, 1)
+        for e, v in ((ea, va), (eb, vb)):
+            out.append(dict(e, voice=v, on=t))
+            end[v] = t + T.quarters(e["value"], e["dots"], e["tup"])
+    if end[1] != end[2] or (bar_q is not None and end[1] != bar_q):
+        return None, "voices_fill"
     out.sort(key=lambda x: (x["on"], x["voice"]))
     return out, None
 
@@ -442,11 +604,10 @@ def decode(nds, segs, cands, P, bar_q=None):
             why = why or "clef_change"
         if any(lo <= d["cx"] <= hi for d in mid_keys):
             why = why or "key_change"
-        two = any(b_["x0"] <= a_["x1"] - 0.3 * G.PX_SP or abs(b_["x"] - a_["x"]) < 0.6 * G.PX_SP
-                  for a_, b_ in zip(evs, evs[1:]))
+        two = any(_same_col(a_, b_) for a_, b_ in zip(evs, evs[1:]))
         vev = None
         if two:
-            vev, vwhy = voices(evs, by, bar_q, unison_extra(evs, by, cb, P, stem))
+            vev, vwhy = (voices_r2 if VOICES == "r2" else voices)(evs, by, bar_q, unison_extra(evs, by, cb, P, stem))
             if vev is None:
                 why = why or vwhy
         for e in (vev or evs):
@@ -471,6 +632,15 @@ def decode(nds, segs, cands, P, bar_q=None):
         tok_p += [conf] * len(bt)
         bars_out.append({"conf": round(conf, 4), "open": why, "total": str(total), "x": [int(lo), int(hi)],
                          "notes": [round(e["conf"], 4) for e in evs]})
+        if two:
+            bars_out[-1]["two"] = True
+            if DEBUG:
+                bars_out[-1]["ev"] = [[int(e["x"]), int(e["x0"]), int(e["x1"]), e["kind"], e.get("pos"), e["value"], e["dots"],
+                                       stem_dir(e, by) if e["kind"] == "note" else int(e.get("cy", 0)),
+                                       len(e.get("heads") or []), round(e["conf"], 2),
+                                       [e["stem"], float(by[e["stem"]]["cx"]), int(by[e["stem"]]["y0"]), int(by[e["stem"]]["y1"])]
+                                       if e.get("stem") is not None else None,
+                                       [int(h["cy"]) for h in e.get("_heads") or []]] for e in evs]
     toks.append("<eos>")
     tok_p.append(1.0)
     return {"tokens": toks, "ids": [T.TOK[t] for t in toks], "p": tok_p, "bars": bars_out,
@@ -560,7 +730,7 @@ def cmd_evalsyn(a):
     cv2.setNumThreads(1)
     torch.set_num_threads(a.threads)
     rd = GraphReader(a.model)
-    items = syn_staves(a.syn)
+    items = syn_staves(a.syn, pages=("test", a.test_mod) if a.test_mod else None)
     # from the page after the training's last staff on
     first = a.skip
     if 0 < first < len(items):
@@ -591,7 +761,7 @@ def cmd_evalsyn(a):
             bq = Fraction(4 * num, den)
         res = rd.read(z[f"m{j}"], z[f"g{j}"], bar_q=bq)
         out.write(json.dumps({"key": key, "n_lab": len(bars), "n_rd": sum(1 for t in res["tokens"] if t == "|"),
-                              "lab": bars, "rd": res["tokens"], "bars": res["bars"],
+                              "lab": bars, "rd": res["tokens"], "bars": res["bars"], "lab_head": toks[:4],
                               "bar_q": str(bq) if bq is not None else None}, sort_keys=True) + "\n")
     out.close()
 
@@ -603,6 +773,8 @@ def main():
     y.add_argument("--syn", required=True)
     y.add_argument("--model", required=True)
     y.add_argument("--out", required=True)
+    y.add_argument("--test-mod", type=int, default=0,
+                   help="round 5: only the set's test slice, pages with (page // 2) %% N == 0 (use --skip 0)")
     y.add_argument("--skip", type=int, default=7000)
     y.add_argument("--n", type=int, default=1000)
     y.add_argument("--shard", default="0/1")

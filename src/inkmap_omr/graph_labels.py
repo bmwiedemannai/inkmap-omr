@@ -58,7 +58,7 @@ import numpy as np
 from . import reader_tokens as T
 from . import graph_nodes as G
 
-HELDOUT = {1, 5, 12, 23}
+HELDOUT = {1, 5, 12, 23, 14, 21, 28, 46}    # round 4 (23 Dec 2026): + the bench movements 14 / 21 / 28 / 46
 TUNE_SHARED = {9, 17, 64}
 COL = 0.6 * G.PX_SP
 ACC_SUB = {1: "#", -1: "b", 0: "n", 2: "x"}
@@ -195,6 +195,32 @@ def _touch(a, b, tol=1):
 TIE_RELS = ("head_tie", "tie_end")
 
 
+def _stem_beam_samples(s, n, by_i, cb, st, out):
+    """the samples of one stem with n beam lines / flags (bar_samples), appended to out."""
+    out.append(("stem_nbeam", s, -1, n))
+    sb = [by_i[b] for b in cb.get("stem_beam", {}).get(s, [])]
+    sf = [by_i[b] for b in cb.get("stem_flag", {}).get(s, [])]
+    if n == 0:
+        out += [("stem_beam", s, b["i"], 0) for b in sb]
+        out += [("stem_flag", s, f["i"], 0) for f in sf]
+        return
+    tb = [b for b in sb if _touch(by_i[s], b)]
+    tf = [f for f in sf if _touch(by_i[s], f)]
+    nl = {b["i"]: G.beam_lines(by_i[s], b) for b in tb}
+    if len(tb) == 1:
+        out += [("stem_beam", s, b["i"], n if b is tb[0] else 0) for b in sb]
+        out += [("stem_flag", s, f["i"], 0) for f in sf if f not in tf]
+    elif len(tb) > 1 and (len(tb) == n or sum(nl.values()) == n):
+        per = {b["i"]: 1 for b in tb} if len(tb) == n else nl
+        out += [("stem_beam", s, b["i"], per.get(b["i"], 0)) for b in sb]
+        out += [("stem_flag", s, f["i"], 0) for f in sf if f not in tf]
+    elif not tb and len(tf) == 1:
+        out += [("stem_flag", s, f["i"], n if f is tf[0] else 0) for f in sf]
+        out += [("stem_beam", s, b["i"], 0) for b in sb]
+    else:
+        st["pairs_left_stem_beam"] += 1
+
+
 def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None, cv=None):
     """labelled samples [(rel, a, b, target)] of one matched bar, or None (bar left out; the
     reason is counted in st).  tie_skip: event indices whose tie pairs are left out; tie_text:
@@ -259,29 +285,7 @@ def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None, cv
         if len(vals) != 1:
             st["pairs_left_stem_values"] += 1
             continue
-        n = BEAMS.get(next(iter(vals)), 0)
-        out.append(("stem_nbeam", s, -1, n))
-        sb = [by_i[b] for b in cb.get("stem_beam", {}).get(s, [])]
-        sf = [by_i[b] for b in cb.get("stem_flag", {}).get(s, [])]
-        if n == 0:
-            out += [("stem_beam", s, b["i"], 0) for b in sb]
-            out += [("stem_flag", s, f["i"], 0) for f in sf]
-            continue
-        tb = [b for b in sb if _touch(by_i[s], b)]
-        tf = [f for f in sf if _touch(by_i[s], f)]
-        nl = {b["i"]: G.beam_lines(by_i[s], b) for b in tb}
-        if len(tb) == 1:
-            out += [("stem_beam", s, b["i"], n if b is tb[0] else 0) for b in sb]
-            out += [("stem_flag", s, f["i"], 0) for f in sf if f not in tf]
-        elif len(tb) > 1 and (len(tb) == n or sum(nl.values()) == n):
-            per = {b["i"]: 1 for b in tb} if len(tb) == n else nl
-            out += [("stem_beam", s, b["i"], per.get(b["i"], 0)) for b in sb]
-            out += [("stem_flag", s, f["i"], 0) for f in sf if f not in tf]
-        elif not tb and len(tf) == 1:
-            out += [("stem_flag", s, f["i"], n if f is tf[0] else 0) for f in sf]
-            out += [("stem_beam", s, b["i"], 0) for b in sb]
-        else:
-            st["pairs_left_stem_beam"] += 1
+        _stem_beam_samples(s, BEAMS.get(next(iter(vals)), 0), by_i, cb, st, out)
     # spurious stems inside the bar that no matched head took: no beams / flags of a note
     taken = set(stem_of.values())
     for s in [d for d in bar_nodes if d["kind"] == "stem" and d["i"] not in taken]:
@@ -412,6 +416,315 @@ def bar_samples(events, nds, lo, hi, cands, st, tie_skip=None, tie_text=None, cv
         out += [("script_ferm", s["i"], -1, int(s["i"] in fpos)) for s in scripts]
     return out
 
+# ---- round 5: two-voice bars from the generator's truth (reader_data.truth2) ----
+
+def _fr(x):
+    from fractions import Fraction
+    return Fraction(x)
+
+
+def tokens_truth2(events):
+    """the truth2 form of a parsed two-voice bar of a generated staff whose label has none (the
+    generator's usual two-voice staves: v1 = stems up, v2 = stems down, an event without a voice
+    mark = both voices on one stem / a shared rest); onsets as reader_tokens.to_voices.  None for
+    a bar with grace notes."""
+    from fractions import Fraction
+    on = {1: Fraction(0), 2: Fraction(0)}
+    tb = {"notes": [], "rests": []}
+    for e in events:
+        if e.get("graces"):
+            return None
+        v = e.get("voice", 0)
+        vs = (v,) if v else (1, 2)
+        o = max(on[x] for x in vs)
+        if e["kind"] == "rest":
+            tb["rests"].append({"on": str(o), "v": v, "value": e["value"], "dots": e.get("dots", 0),
+                                "full": e["value"] == 1 and not e.get("dots")})
+        else:
+            tb["notes"].append({"on": str(o), "v": v, "value": e["value"], "dots": e.get("dots", 0),
+                                "tie": bool(e.get("tie")), "ferm": bool(e.get("ferm")), "tup": e.get("tup", 0),
+                                "stem": {0: "auto", 1: "up", 2: "down"}[v],
+                                "heads": [{"pos": p_, "acc": a_} for p_, a_ in e.get("heads") or [(e["pos"], e["acc"])]]})
+        for x in vs:
+            on[x] = o + T.quarters(e["value"], e.get("dots", 0), e.get("tup", 0))
+    return tb
+
+
+def match_bar_two(tb, nds_bar):
+    """a two-voice bar of a generated staff against its truth (reader_data.truth2: notes {on, v,
+    value, dots, tie, stem, heads [{pos, acc}]}, rests {on, v, value, dots, full}): the detected
+    heads in x order, taken onset by onset, must be the onset's staff positions (span <= CV_SPAN,
+    none left over, none missing).  Two notes of one onset on one staff position (a unison) are
+    one head (merged) or two heads side by side: both forms are tried, the bar matches when
+    exactly one assignment of the whole bar fits.  Rests: as many rest nodes as rests, in x order
+    (two of one onset: the upper = the upper voice's).
+    -> (heads [(node, [(note index, head index)])], rests [(node, rest index)], None) or
+    (None, None, reason)."""
+    notes, rests = tb["notes"], tb["rests"]
+    heads = sorted([d for d in nds_bar if d["kind"] == "head" and G._in_staff(d)],
+                   key=lambda d: (d["cx"], -d["cy"], d["i"]))
+    ons = sorted({_fr(n["on"]) for n in notes})
+    want = [sorted((h["pos"], ni, hi) for ni, n in enumerate(notes) if _fr(n["on"]) == o
+                   for hi, h in enumerate(n["heads"])) for o in ons]
+    sols = []
+
+    def take(got, w, merged):
+        """the heads `got` (one onset) -> [(node, owners)] or None."""
+        got = sorted(got, key=lambda d: (d["pos"], d["cx"], d["i"]))
+        if merged:
+            byp = {}
+            for pos, ni, hi in w:
+                byp.setdefault(pos, []).append((ni, hi))
+            if [d["pos"] for d in got] != sorted(byp):
+                return None
+            return [(d, byp[d["pos"]]) for d in got]
+        if [d["pos"] for d in got] != [x[0] for x in w]:
+            return None
+        return [(d, [(ni, hi)]) for d, (_p, ni, hi) in zip(got, w)]
+
+    def rec(oi, k, acc):
+        if len(sols) > 1:
+            return
+        if oi == len(want):
+            if k == len(heads):
+                sols.append(acc)
+            return
+        w = want[oi]
+        n_m = len({x[0] for x in w})
+        for n, merged in ((len(w), False),) + (((n_m, True),) if n_m != len(w) else ()):
+            got = heads[k:k + n]
+            if len(got) != n or max(d["cx"] for d in got) - min(d["cx"] for d in got) > CV_SPAN:
+                continue
+            t = take(got, w, merged)
+            if t is not None:
+                rec(oi + 1, k + n, acc + t)
+    rec(0, 0, [])
+    if len(sols) != 1:
+        return None, None, "heads" if not sols else "heads_ambiguous"
+    rl = sorted(range(len(rests)), key=lambda i: (_fr(rests[i]["on"]), rests[i]["v"]))
+    rd = sorted([d for d in nds_bar if d["kind"] == "rest" and G._in_staff(d)], key=lambda d: (d["cx"], d["i"]))
+    if len(rl) != len(rd):
+        return None, None, "rests"
+    # two rests of one onset: the upper node is the upper voice's
+    k = 0
+    while k + 1 < len(rl):
+        if _fr(rests[rl[k]]["on"]) == _fr(rests[rl[k + 1]]["on"]):
+            a, b = sorted(rd[k:k + 2], key=lambda d: (d["cy"], d["i"]))
+            rd[k], rd[k + 1] = a, b
+            k += 2
+        else:
+            k += 1
+    # order: a later onset does not stand left of an earlier one (full-bar rests are centred: not checked)
+    xs = [(_fr(notes[own[0][0]]["on"]), d["cx"]) for d, own in sols[0]] + \
+         [(_fr(rests[i]["on"]), d["cx"]) for i, d in zip(rl, rd) if not rests[i].get("full")]
+    xs.sort()
+    far, cur_o, cur_x = None, None, None            # the rightmost x of the earlier onsets
+    for o, x in xs:
+        if o != cur_o:
+            if cur_x is not None:
+                far = cur_x if far is None else max(far, cur_x)
+            cur_o, cur_x = o, x
+        cur_x = max(cur_x, x)
+        if far is not None and x < far - CV_SPAN:
+            return None, None, "order"
+    return sols[0], list(zip(rd, rl)), None
+
+
+def _stem_way(s, cy):
+    """the stem's direction seen from a row: "up", "down" or None."""
+    up, down = cy - s["y0"], s["y1"] - cy
+    if up > down + 0.5 * G.PX_SP:
+        return "up"
+    if down > up + 0.5 * G.PX_SP:
+        return "down"
+    return None
+
+
+def bar_samples_two(tb, nds, lo, hi, cands, st):
+    """labelled samples of a two-voice bar from its truth (match_bar_two), or None.  As
+    bar_samples, with the truth's voices: a head's stem is the candidate stem that leaves its
+    note's heads in the note's direction (v 0: the nearest, as in one voice); a merged unison
+    head has two stems, one per voice, each with its own voice's beams / flags; heads of two
+    notes of one onset are no chord; left out (counted): the dot pairs of a head with another
+    dotted head of its onset within two positions, the accidental pairs of a head with another
+    head of its onset carrying the same kind within two positions, the tie pairs of chords, of
+    merged unisons with a tie and of a head with another tied head of its onset within two
+    positions."""
+    bar_nodes = [d for d in nds if lo <= d["cx"] <= hi]
+    hm, rm, why = match_bar_two(tb, bar_nodes)
+    if hm is None:
+        st[f"bars_left_two_{why}"] += 1
+        return None
+    notes, rests = tb["notes"], tb["rests"]
+    by_i = {d["i"]: d for d in nds}
+    in_bar = {d["i"] for d in bar_nodes}
+    cb = {}
+    for rel, a, b in cands:
+        if a in in_bar:
+            cb.setdefault(rel, {}).setdefault(a, []).append(b)
+    out = []
+    own = {d["i"]: o for d, o in hm}                  # head node -> [(note, head)]
+    note_cy = {}
+    for d, o in hm:
+        for ni, _hi in o:
+            note_cy.setdefault(ni, []).append(d["cy"])
+    note_cy = {ni: float(np.mean(v)) for ni, v in note_cy.items()}
+    col = {i: _fr(notes[o[0][0]]["on"]) for i, o in own.items()}
+    # a unison printed as two heads side by side: which head is whose is told by the stems (the
+    # stem of an up note stands at its head's right edge, of a down note at its left edge)
+    for i in sorted(own):
+        for j in sorted(own):
+            if i < j and col[i] == col[j] and by_i[i]["pos"] == by_i[j]["pos"]:
+                L, R = sorted((by_i[i], by_i[j]), key=lambda d: (d["cx"], d["i"]))
+                votes = set()
+                for ni in (own[i][0][0], own[j][0][0]):
+                    way = notes[ni]["stem"]
+                    if notes[ni]["value"] in (0, 1) or way == "auto":
+                        continue
+                    ss = [by_i[x] for x in set(cb.get("head_stem", {}).get(i, []) + cb.get("head_stem", {}).get(j, []))
+                          if _stem_way(by_i[x], L["cy"]) == way]
+                    if len(ss) != 1:
+                        continue
+                    e = "x1" if way == "up" else "x0"
+                    dl, dr = abs(ss[0]["cx"] - L[e]), abs(ss[0]["cx"] - R[e])
+                    if abs(dl - dr) >= 1.5:
+                        votes.add((L["i"] if dl < dr else R["i"], ni))
+                heads_of = {h for h, _n in votes}
+                if not votes or len(heads_of) != len(votes) or len({n_ for _h, n_ in votes}) != len(votes):
+                    st["bars_left_two_unison_side"] += 1
+                    return None
+                both = {own[i][0][0]: own[i][0], own[j][0][0]: own[j][0]}
+                for h_, ni in votes:
+                    other = j if h_ == i else i
+                    on_ = next(n_ for n_ in both if n_ != ni)
+                    own[h_], own[other] = [both[ni]], [both[on_]]
+    # stems
+    stem_val, taken = {}, set()
+    for i, o in own.items():
+        h = by_i[i]
+        cs = [by_i[s] for s in cb.get("head_stem", {}).get(i, [])]
+        need = [ni for ni, _hi in o if notes[ni]["value"] not in (0, 1)]
+        if not need:
+            out += [("head_stem", i, s["i"], 0) for s in cs]
+            continue
+        pos_s, ok = {}, True
+        for ni in need:
+            way = notes[ni]["stem"]
+            c = [s for s in cs if way == "auto" or _stem_way(s, note_cy[ni]) == way]
+            c.sort(key=lambda s: (_near_side(h, s), s["i"]))
+            if not c:
+                st["pairs_left_head_stem_none"] += 1
+                ok = False
+            elif len(c) > 1 and _near_side(h, c[1]) - _near_side(h, c[0]) < 1.5:
+                st["pairs_left_head_stem_tie"] += 1
+                ok = False
+            else:
+                pos_s[c[0]["i"]] = ni
+        if not ok or len(pos_s) != len(need):
+            continue
+        out += [("head_stem", i, s["i"], int(s["i"] in pos_s)) for s in cs]
+        for s, ni in pos_s.items():
+            stem_val.setdefault(s, set()).add(notes[ni]["value"])
+            taken.add(s)
+    for s, vals in stem_val.items():
+        if len(vals) != 1:
+            st["pairs_left_stem_values"] += 1
+            continue
+        _stem_beam_samples(s, BEAMS.get(next(iter(vals)), 0), by_i, cb, st, out)
+    for s in [d for d in bar_nodes if d["kind"] == "stem" and d["i"] not in taken]:
+        if not any(s["i"] in cb.get("head_stem", {}).get(i, []) for i in own):
+            out += [("stem_beam", s["i"], b, 0) for b in cb.get("stem_beam", {}).get(s["i"], [])]
+            out += [("stem_flag", s["i"], b, 0) for b in cb.get("stem_flag", {}).get(s["i"], [])]
+    # accidentals, dots, ties
+    def near(i, f):
+        """another head of i's onset within two positions for which f(owners) holds."""
+        return any(j != i and col[j] == col[i] and abs(by_i[j]["pos"] - by_i[i]["pos"]) <= 2 and f(own[j])
+                   for j in own)
+    for i, o in own.items():
+        h = by_i[i]
+        accs = [notes[ni]["heads"][hi]["acc"] for ni, hi in o if notes[ni]["heads"][hi]["acc"] is not None]
+        ca = [by_i[x] for x in cb.get("head_acc", {}).get(i, [])]
+        if not accs:
+            out += [("head_acc", i, x["i"], 0) for x in ca]
+        elif near(i, lambda oo: any(notes[ni]["heads"][hi]["acc"] == accs[0] for ni, hi in oo)):
+            st["pairs_left_head_acc_two"] += 1
+        else:
+            want = ACC_SUB.get(accs[0])
+            ok = sorted([x for x in ca if G.acc_kind(x) == want],
+                        key=lambda x: (abs(x["cy"] - h["cy"]) + 0.5 * max(0, h["x0"] - x["x1"]), x["i"]))
+            if not ok:
+                st["pairs_left_head_acc_none"] += 1
+            else:
+                out += [("head_acc", i, x["i"], int(x is ok[0])) for x in ca]
+        cd = [by_i[x] for x in cb.get("head_dot", {}).get(i, [])]
+        dots = max(notes[ni].get("dots", 0) for ni, _hi in o)
+        if not dots:
+            out += [("head_dot", i, x["i"], 0) for x in cd]
+        elif near(i, lambda oo: any(notes[ni].get("dots", 0) for ni, _hi in oo)):
+            st["pairs_left_head_dot_two"] += 1
+        else:
+            ok = sorted([x for x in cd if abs(x["cy"] - h["cy"]) <= 0.8 * G.PX_SP], key=lambda x: (x["cx"], x["i"]))
+            if not ok:
+                st["pairs_left_head_dot_none"] += 1
+            else:
+                pos_ = set(x["i"] for x in ok[:dots])
+                out += [("head_dot", i, x["i"], int(x["i"] in pos_)) for x in cd]
+        ct = [by_i[x] for x in cb.get("head_tie", {}).get(i, [])]
+        tied = [bool(notes[ni]["tie"]) for ni, _hi in o]
+        if not any(tied):
+            out += [(rel, i, x["i"], 0) for x in ct for rel in TIE_RELS]
+        elif len(o) > 1 or len(notes[o[0][0]]["heads"]) > 1:
+            st["pairs_left_head_tie_chord"] += 1
+        elif near(i, lambda oo: any(notes[ni]["tie"] for ni, _hi in oo)):
+            st["pairs_left_head_tie_two"] += 1
+        else:
+            ok = sorted([x for x in ct if abs(x["ly"] - h["cy"]) <= 1.3 * G.PX_SP
+                         and x["lx"] - h["x1"] <= 1.5 * G.PX_SP],
+                        key=lambda x: (abs(x["lx"] - h["x1"]) + abs(x["ly"] - h["cy"]), x["i"]))
+            if not ok:
+                st["pairs_left_head_tie_none"] += 1
+            else:
+                out += [(rel, i, x["i"], int(x is ok[0])) for x in ct for rel in TIE_RELS]
+    # chords: heads of one note
+    for i in own:
+        for j in cb.get("head_head", {}).get(i, []):
+            if j in own:
+                out.append(("head_head", i, j, int(bool({ni for ni, _h in own[i]} & {ni for ni, _h in own[j]}))))
+    # rests
+    for r, ri in rm:
+        e = rests[ri]
+        out.append(("rest_val", r["i"], -1, G.REST_VALUES.index(e["value"])))
+        cd = [by_i[x] for x in cb.get("rest_dot", {}).get(r["i"], [])]
+        if not e.get("dots"):
+            out += [("rest_dot", r["i"], x["i"], 0) for x in cd]
+        else:
+            ok = sorted(cd, key=lambda x: (abs(x["cy"] - r["cy"]) + abs(x["x0"] - r["x1"]), x["i"]))
+            if ok:
+                out += [("rest_dot", r["i"], x["i"], int(x is ok[0])) for x in cd]
+            else:
+                st["pairs_left_rest_dot_none"] += 1
+    for i, o in own.items():
+        out.append(("head_kind", i, -1, 0))
+        out.append(("head_t3", i, -1, int(any(notes[ni].get("tup") for ni, _hi in o))))
+    # fermatas: the largest script over a fermata note, as in one voice
+    scripts = [d for d in bar_nodes if d["kind"] == "script"]
+    ferm = [ni for ni, n in enumerate(notes) if n.get("ferm")]
+    fpos = set()
+    for ni in ferm:
+        hx = [by_i[i] for i, o in own.items() if any(n_ == ni for n_, _h in o)]
+        x0 = min(d["x0"] for d in hx) - G.PX_SP
+        x1 = max(d["x1"] for d in hx) + G.PX_SP
+        c = sorted([s for s in scripts if s["x1"] >= x0 and s["x0"] <= x1], key=lambda s: (-s["area"], s["i"]))
+        if c:
+            fpos.add(c[0]["i"])
+        else:
+            st["pairs_left_fermata_none"] += 1
+    if ferm:
+        out += [("script_ferm", s, -1, 1) for s in sorted(fpos)]     # two voices: one sign each, not told apart
+    else:
+        out += [("script_ferm", s["i"], -1, 0) for s in scripts]
+    return out
+
 
 COMMON = {("head_stem", 1), ("stem_beam", 1), ("stem_flag", 1)}
 
@@ -447,7 +760,7 @@ def bar_ok(toks, cv=False):
 
 
 def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.0, keep_common=1.0,
-                  tie_skip=None, tie_text=None, cols=None):
+                  tie_skip=None, tie_text=None, cols=None, truth2=None):
     """one staff -> list of samples (img, geo, rel id, target).  tie_skip: per bar a set of
     event indices whose tie pairs are left out (or None).  cols: a cv row (reader_cv), per bar
     the events of each onset."""
@@ -473,7 +786,10 @@ def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.
                  else "cv_plain"]
         for c in cats:
             st[f"cat_{c}_all"] += 1
-        why = bar_ok(toks, cv=cols is not None)
+        # round 5: a two-voice bar of a generated staff with its truth (reader_data.truth2)
+        two = truth2 is not None and ("v1" in toks or "v2" in toks) and \
+            not any(t == "sm" or t.startswith("?") for t in toks)
+        why = None if two else bar_ok(toks, cv=cols is not None)
         if why:
             st[f"bars_left_{why}"] += 1
             continue
@@ -481,13 +797,23 @@ def staff_samples(maps, grey, bar_toks, use, st, key, keep_neg=1.0, keep_node=1.
         if not events:
             st["bars_left_empty"] += 1
             continue
-        smp = bar_samples(events, nds, lo, hi, cands, st,
-                          tie_skip=tie_skip[b] if tie_skip is not None else None,
-                          tie_text=tie_text[b] if tie_text is not None else None,
-                          cv=cols[b] if cols is not None else None)
+        if two:
+            st["bars_two"] += 1
+            tb = truth2[b] if truth2 and b < len(truth2) else tokens_truth2(events)
+            if tb is None:
+                st["bars_left_two_form"] += 1
+                continue
+            smp = bar_samples_two(tb, nds, lo, hi, cands, st)
+        else:
+            smp = bar_samples(events, nds, lo, hi, cands, st,
+                              tie_skip=tie_skip[b] if tie_skip is not None else None,
+                              tie_text=tie_text[b] if tie_text is not None else None,
+                              cv=cols[b] if cols is not None else None)
         if smp is None:
             continue
         st["bars_matched"] += 1
+        if two:
+            st["bars_two_matched"] += 1
         for c in cats:
             st[f"cat_{c}_matched"] += 1
         for kind in ("rest", "note"):
@@ -729,8 +1055,16 @@ def real_staff(r, strips_dir=None):
     return z[f"m{r['j']}"], z[f"g{r['j']}"], bars, use
 
 
-def syn_staves(d):
-    """synthetic set -> [(strip file, j, bar tokens, key)] for pages whose staves were all found."""
+def syn_test_page(page, mod):
+    """round 5: the pages of a generated set kept out of training as its test slice: (page // 2) % mod == 0
+    (the two-voice sets hold the odd or the even pages of one render)."""
+    return bool(mod) and (int(page) // 2) % mod == 0
+
+
+def syn_staves(d, with_truth=False, pages=None):
+    """synthetic set -> [(strip file, j, bar tokens, key)] for pages whose staves were all found;
+    with_truth: + the staff's truth2 (or None).  pages: ("train" | "test", mod): only the pages
+    outside / inside the test slice (syn_test_page)."""
     found = {}
     for f in sorted(glob.glob(os.path.join(d, "maps-*of*.jsonl"))):
         for line in open(f):
@@ -746,8 +1080,11 @@ def syn_staves(d):
                 sf = os.path.join(d, "strips", f"p{p['page']}-{v}.npz")
                 if not os.path.exists(sf):
                     continue
+                if pages and syn_test_page(p["page"], pages[1]) != (pages[0] == "test"):
+                    continue
                 for j, s in enumerate(p["staves"]):
-                    out.append((sf, j, split_bar_tokens(s["tokens"]), f"{p['page']}-{v}-{j}"))
+                    it = (sf, j, split_bar_tokens(s["tokens"]), f"{p['page']}-{v}-{j}")
+                    out.append(it + (s.get("truth2"),) if with_truth else it)
     out.sort(key=lambda t: t[3])
     return out
 
@@ -767,7 +1104,7 @@ def cmd_build(a):
             rows = rows[:a.max_staves]
         jobs += [(src, "real", (r, strips)) for r in rows]
     for d in a.syn or []:
-        items = syn_staves(d)
+        items = syn_staves(d, with_truth=True, pages=("train", a.syn_test) if a.syn_test else None)
         if a.max_staves:
             items = items[:a.max_staves]
         src = os.path.basename(d.rstrip("/"))
@@ -787,7 +1124,7 @@ def cmd_build(a):
                 maps, grey, bars, use = real_staff(r, strips)
                 key = f"{src}/{r.get('src')}/{r['id']}/{r['j']}"
             else:
-                sf, j, bars, key = item
+                sf, j, bars, key, _t2 = item
                 z = np.load(sf)
                 if f"m{j}" not in z.files:
                     st["staves_missing"] += 1
@@ -805,7 +1142,8 @@ def cmd_build(a):
         smp = staff_samples(maps, grey, bars, use, st, key, keep_neg=a.keep_neg, keep_node=a.keep_node,
                             keep_common=a.keep_common, tie_skip=skip, tie_text=ttx,
                             cols=[b.get("cols") or [] for b in item[0]["bars"]]
-                            if kind == "real" and item[0].get("cv") else None)
+                            if kind == "real" and item[0].get("cv") else None,
+                            truth2=(item[4] or []) if kind == "syn" and not a.no_truth2 else None)
         for img, g, rel, tgt in smp:
             imgs.append(img)
             geos.append(g)
@@ -848,6 +1186,10 @@ def main():
     b.add_argument("--keep-common", type=float, default=1.0,
                    help="share kept of the most frequent positives (head_stem 1, stem_beam 1, stem_flag 1)")
     b.add_argument("--max-staves", type=int, default=0)
+    b.add_argument("--syn-test", type=int, default=0,
+                   help="round 5: leave the --syn pages with (page // 2) %% N == 0 out (the test slice)")
+    b.add_argument("--no-truth2", action="store_true",
+                   help="two-voice bars of generated staves are left out as before round 5")
     b.add_argument("--hay-text", default=None,
                    help="Peters text on the parts line (<part>.jsonl): Haydn bar-final ties it forbids are left out")
     b.add_argument("--bwv-text", default=None,

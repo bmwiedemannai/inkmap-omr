@@ -854,6 +854,10 @@ def main():
                     result[mine[n]["id"]]["conf"] = gb["conf"]
                     if gb["open"]:
                         result[mine[n]["id"]]["open"] = gb["open"]
+                    if gb.get("two"):                 # round 5: the bar went through the two-voice rule
+                        result[mine[n]["id"]]["two"] = True
+                    if gb.get("ev"):                  # INKMAP_GRAPH_DEBUG: the bar's events
+                        result[mine[n]["id"]]["gev"] = gb["ev"]
                 if st.get("ink") is not None:
                     result[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:

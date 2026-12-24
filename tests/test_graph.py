@@ -106,13 +106,18 @@ def test_decode_beamed_16ths_and_rest():
     assert out["bars"][0]["open"] is None and 0.8 < out["bars"][0]["conf"] < 1
 
 
-def test_decode_two_voices_open():
+def test_decode_two_voices_whole_notes():
+    """round 5: two stemless hollow heads of one column that are no chord are two whole notes, the
+    upper in v1, the lower in v2 (the same reading as a chord); the metre decides."""
     nds = [_n(0, "head", 15, 76, 25, 84, "hollow", pos=0),
            _n(1, "head", 16, 52, 26, 60, "hollow", pos=6)]
     P = {("head_kind", 0, -1): np.array([1.0, 0, 0]), ("head_kind", 1, -1): np.array([1.0, 0, 0]),
          ("head_head", 0, 1): np.array([0.9, 0.1])}
-    out = R.decode(nds, [(0, 60, None)], sorted(P), P)
-    assert out["bars"][0]["open"] == "voices"
+    out = R.decode(nds, [(0, 60, None)], sorted(P), P, bar_q=Fraction(4))
+    assert out["bars"][0]["open"] is None and out["bars"][0]["two"]
+    assert out["tokens"][4:-1] == ["v1", "p6", "d1", "v2", "p0", "d1", "|"]
+    out = R.decode(nds, [(0, 60, None)], sorted(P), P, bar_q=Fraction(3))
+    assert out["bars"][0]["open"] == "voices_fill"
 
 
 def test_bars_keep_empty_stretch():
@@ -206,3 +211,175 @@ if __name__ == "__main__":
         if k.startswith("test_"):
             f()
     print("ok")
+
+
+def _two_voice_nodes():
+    """2/2 bar: beat 1 a half note up (pos 6) over two quarters down (pos 0, pos 1); beat 2 both
+    parts on one stem (a chord pos 2 + pos 5, half)."""
+    nds = [_n(0, "head", 15, 52, 25, 60, "hollow", pos=6), _n(1, "stem", 25, 28, 25, 56),
+           _n(2, "head", 16, 76, 26, 84, "filled", pos=0), _n(3, "stem", 16, 80, 16, 108),
+           _n(4, "head", 50, 72, 60, 80, "filled", pos=1), _n(5, "stem", 50, 76, 50, 104),
+           _n(6, "head", 90, 68, 100, 76, "hollow", pos=2), _n(7, "head", 90, 56, 100, 64, "hollow", pos=5),
+           _n(8, "stem", 100, 30, 100, 72)]
+    P = {("head_stem", 0, 1): np.array([0.01, 0.99]), ("head_stem", 2, 3): np.array([0.01, 0.99]),
+         ("head_stem", 4, 5): np.array([0.01, 0.99]), ("head_stem", 6, 8): np.array([0.01, 0.99]),
+         ("head_stem", 7, 8): np.array([0.01, 0.99]), ("head_head", 0, 2): np.array([0.9, 0.1])}
+    for h in (0, 2, 4, 6, 7):
+        P[("head_kind", h, -1)] = np.array([1.0, 0, 0])
+    for s in (1, 3, 5, 8):
+        P[("stem_nbeam", s, -1)] = np.array([1.0, 0, 0, 0, 0])
+    return nds, P
+
+
+def test_decode_two_voices_sweep_shared_stem():
+    """round 5: a voice holds while the other moves, then both parts share a stem: the chord is
+    written without a voice mark and moves both voices; each voice fills the metre."""
+    nds, P = _two_voice_nodes()
+    out = R.decode(nds, [(0, 120, None)], sorted(P), P, bar_q=Fraction(4))
+    assert out["bars"][0]["open"] is None, out["bars"]
+    bar = out["tokens"][4:-1]
+    assert bar == ["v1", "p6", "d2", "v2", "p0", "d4", "v2", "p1", "d4", "p2", "+", "p5", "d2", "|"], bar
+    ev = T.parse(out["tokens"])[3]
+    notes = sorted((m[0], m[1], m[2]) for m in T.to_voices(ev, "treble", 0)[0][0])
+    assert [n[0] for n in notes] == ["0", "0", "1", "2", "2"] and [n[2] for n in notes] == ["1", "2", "1", "2", "2"]
+    assert R.decode(nds, [(0, 120, None)], sorted(P), P, bar_q=Fraction(3))["bars"][0]["open"] == "voices_fill"
+
+
+def test_decode_two_voices_stem_against_the_sweep():
+    """the second quarter under the held half note has its stem up: the stems contradict the
+    voices' onsets, the bar is open with the reason."""
+    nds, P = _two_voice_nodes()
+    nds[5] = _n(5, "stem", 60, 48, 60, 76)
+    out = R.decode(nds, [(0, 120, None)], sorted(P), P, bar_q=Fraction(4))
+    assert out["bars"][0]["open"] == "voices_dir"
+
+
+def test_decode_one_voice_bar_has_no_two_flag():
+    nds = [_n(0, "head", 15, 76, 25, 84, "filled", pos=0), _n(1, "stem", 25, 50, 25, 80),
+           _n(2, "head", 55, 68, 65, 76, "filled", pos=2), _n(3, "stem", 65, 44, 65, 72)]
+    P = {("head_kind", 0, -1): np.array([1.0, 0, 0]), ("head_kind", 2, -1): np.array([1.0, 0, 0]),
+         ("head_stem", 0, 1): np.array([0.02, 0.98]), ("head_stem", 2, 3): np.array([0.02, 0.98]),
+         ("stem_nbeam", 1, -1): np.array([1.0, 0, 0, 0, 0]), ("stem_nbeam", 3, -1): np.array([1.0, 0, 0, 0, 0])}
+    out = R.decode(nds, [(0, 80, None)], sorted(P), P, bar_q=Fraction(2))
+    assert out["tokens"][4:-1] == ["p0", "d4", "p2", "d4", "|"] and "two" not in out["bars"][0]
+    assert out["bars"][0]["open"] is None
+
+
+def _truth_note(on, v, value, pos, **kw):
+    d = {"on": on, "v": v, "value": value, "dots": 0, "tie": False, "cont": False, "ferm": False,
+         "stem": {0: "auto", 1: "up", 2: "down"}[v], "heads": [{"pos": p, "midi": 60 + p, "acc": None} for p in pos]}
+    d.update(kw)
+    return d
+
+
+def test_match_bar_two_merged_and_side_by_side_unison():
+    """round 5: the two-voice truth against detected heads: a unison is one head (both voices own
+    it) or two heads side by side; a wrong head count does not match."""
+    tb = {"notes": [_truth_note("0", 1, 4, [4]), _truth_note("0", 2, 4, [4]),
+                    _truth_note("1", 1, 4, [6]), _truth_note("1", 2, 4, [1])],
+          "rests": []}
+    h = lambda i, x, pos: _n(i, "head", x - 5, 80 - 4 * pos - 4, x + 5, 80 - 4 * pos + 4, "filled", pos=pos)  # noqa: E731
+    merged = [h(0, 20, 4), h(1, 60, 1), h(2, 61, 6)]
+    hm, rm, why = L.match_bar_two(tb, merged)
+    assert why is None and rm == []
+    assert {d["i"]: own for d, own in hm} == {0: [(0, 0), (1, 0)], 1: [(3, 0)], 2: [(2, 0)]}
+    side = [h(0, 20, 4), h(3, 31, 4), h(1, 60, 1), h(2, 61, 6)]
+    hm, rm, why = L.match_bar_two(tb, side)
+    assert why is None and sorted(len(own) for _d, own in hm) == [1, 1, 1, 1]
+    assert L.match_bar_two(tb, merged[:2])[2] == "heads"
+
+
+def test_bar_samples_two_shared_head_has_two_stems():
+    """a merged unison (quarter up + eighth down on one head): both stems are the head's, each
+    carries its own voice's number of flags; the heads of two voices are no chord."""
+    from collections import Counter
+    tb = {"notes": [_truth_note("0", 1, 4, [4]), _truth_note("0", 2, 8, [4]),
+                    _truth_note("1/2", 2, 8, [1])],
+          "rests": [{"on": "1", "v": 0, "value": 4, "dots": 0, "full": False}]}
+    nds = [_n(0, "head", 15, 60, 25, 68, "filled", pos=4), _n(1, "stem", 25, 36, 25, 64),
+           _n(2, "stem", 15, 64, 15, 92), _n(3, "flag", 15, 84, 20, 92),
+           _n(4, "head", 45, 72, 55, 80, "filled", pos=1), _n(5, "stem", 45, 76, 45, 104),
+           _n(6, "flag", 45, 96, 50, 104), _n(7, "rest", 80, 56, 86, 72)]
+    cands = G.candidates(nds)
+    st = Counter()
+    smp = L.bar_samples_two(tb, nds, 0, 120, cands, st)
+    assert smp is not None, st
+    got = {(rel, a, b): t for rel, a, b, t in smp}
+    assert got[("head_stem", 0, 1)] == 1 and got[("head_stem", 0, 2)] == 1 and got[("head_stem", 4, 5)] == 1
+    assert got[("stem_nbeam", 1, -1)] == 0 and got[("stem_nbeam", 2, -1)] == 1 and got[("stem_nbeam", 5, -1)] == 1
+    assert got[("stem_flag", 2, 3)] == 1 and got[("rest_val", 7, -1)] == G.REST_VALUES.index(4)
+    assert all(t == 0 for (rel, _a, _b), t in got.items() if rel == "head_head")
+
+
+def test_staff_sets_voice_marks_or_shared_events_same_reading():
+    """the reading is the set of (onset, pitch, length): two voices written apart and the same
+    notes written as a chord of both voices are one reading; the class is by the voices' rhythms."""
+    from inkmap_omr import graph_eval as E
+    head = ["<bos>", "ctx:?", "clef:treble", "key:0"]
+    a = E.staff_sets(head + ["v1", "p6", "d2", "v2", "p0", "d2", "|", "v1", "p6", "d2", "v2", "p0", "d4", "v2", "p1", "d4", "|"])
+    b = E.staff_sets(head + ["p0", "+", "p6", "d2", "|", "p4", "d2", "|"])
+    assert a[0][0] == b[0][0] and a[0][2] == "same" and b[0][2] == "one"
+    assert a[1][2] == "own" and len(a[1][0]) == 3 and a[1][0] != b[1][0]
+
+
+def test_tokens_truth2_onsets_per_voice():
+    """a generated two-voice bar without truth2: the tokens give the same form (onsets per voice,
+    an unmarked event on both voices' time, stems by voice)."""
+    ev = T.parse(["<bos>", "ctx:?", "clef:treble", "key:0", "v1", "p6", "d2", "v2", "p0", "d4", "v2", "acc:#", "p1", "d4",
+                  "p2", "+", "p5", "d2", "r", "d1", "|", "<eos>"])[3][0]
+    tb = L.tokens_truth2(ev)
+    assert [(n["on"], n["v"], n["stem"], [h["pos"] for h in n["heads"]]) for n in tb["notes"]] == \
+        [("0", 1, "up", [6]), ("0", 2, "down", [0]), ("1", 2, "down", [1]), ("2", 0, "auto", [2, 5])]
+    assert tb["notes"][2]["heads"][0]["acc"] == 1 and tb["rests"] == [{"on": "4", "v": 0, "value": 1, "dots": 0, "full": True}]
+
+
+def test_decode_chord_on_a_split_stem():
+    """round 5: the detector cuts a chord's stem at the inner head: two stems in one line, each head
+    takes the piece next to it.  Equal values: one chord (no voice marks); values that differ: open."""
+    def nodes():
+        return [_n(0, "head", 15, 76, 25, 84, "filled", pos=0), _n(1, "stem", 25, 62, 25, 78),
+                _n(2, "head", 15, 52, 25, 60, "filled", pos=6), _n(3, "stem", 25, 28, 25, 54),
+                _n(4, "head", 55, 68, 65, 76, "filled", pos=2), _n(5, "stem", 65, 44, 65, 72)]
+    P = {("head_stem", 0, 1): np.array([0.02, 0.98]), ("head_stem", 2, 3): np.array([0.02, 0.98]),
+         ("head_stem", 4, 5): np.array([0.02, 0.98]), ("head_head", 0, 2): np.array([0.9, 0.1])}
+    for h in (0, 2, 4):
+        P[("head_kind", h, -1)] = np.array([1.0, 0, 0])
+    for s_ in (1, 3, 5):
+        P[("stem_nbeam", s_, -1)] = np.array([1.0, 0, 0, 0, 0])
+    out = R.decode(nodes(), [(0, 80, None)], sorted(P), P, bar_q=Fraction(2))
+    assert out["bars"][0]["open"] is None, out["bars"]
+    assert out["tokens"][4:-1] == ["p0", "+", "p6", "d4", "p2", "d4", "|"]
+    P[("stem_nbeam", 3, -1)] = np.array([0.0, 1.0, 0, 0, 0])      # the outer piece counts a flag, the inner none
+    out = R.decode(nodes(), [(0, 80, None)], sorted(P), P, bar_q=Fraction(2))
+    assert out["bars"][0]["open"] == "voices_stem"
+    import os
+    old = R.VOICES
+    R.VOICES = "r2"
+    try:
+        P[("stem_nbeam", 3, -1)] = np.array([1.0, 0, 0, 0, 0])
+        assert R.decode(nodes(), [(0, 80, None)], sorted(P), P, bar_q=Fraction(2))["bars"][0]["open"] == "voices"
+    finally:
+        R.VOICES = old
+
+
+def test_decode_two_voices_a_second_apart_side_by_side():
+    """round 5: two voices a second apart are printed side by side (no overlap in x): the sweep by
+    overlap misses the metre, the second pass takes them as one column."""
+    nds = [_n(0, "head", 15, 64, 25, 72, "filled", pos=3), _n(1, "stem", 25, 40, 25, 68),
+           _n(2, "head", 26, 68, 36, 76, "filled", pos=2), _n(3, "stem", 26, 72, 26, 100),
+           _n(4, "head", 60, 56, 70, 64, "filled", pos=5), _n(5, "stem", 70, 32, 70, 60),
+           _n(6, "head", 61, 76, 71, 84, "filled", pos=0), _n(7, "stem", 61, 80, 61, 108)]
+    P = {("head_stem", 0, 1): np.array([0.01, 0.99]), ("head_stem", 2, 3): np.array([0.01, 0.99]),
+         ("head_stem", 4, 5): np.array([0.01, 0.99]), ("head_stem", 6, 7): np.array([0.01, 0.99])}
+    for h in (0, 2, 4, 6):
+        P[("head_kind", h, -1)] = np.array([1.0, 0, 0])
+    for s_ in (1, 3, 5, 7):
+        P[("stem_nbeam", s_, -1)] = np.array([1.0, 0, 0, 0, 0])
+    out = R.decode(nds, [(0, 90, None)], sorted(P), P, bar_q=Fraction(2))
+    assert out["bars"][0]["open"] is None, out["bars"]
+    assert out["tokens"][4:-1] == ["v1", "p3", "d4", "v2", "p2", "d4", "v1", "p5", "d4", "v2", "p0", "d4", "|"]
+    # the metre decides between the two column readings: in a 3-beat bar the same heads are two
+    # notes after each other (both parts on each) and one column; without a metre the bar is open
+    out = R.decode(nds, [(0, 90, None)], sorted(P), P, bar_q=Fraction(3))
+    assert out["tokens"][4:-1] == ["p3", "d4", "p2", "d4", "v1", "p5", "d4", "v2", "p0", "d4", "|"]
+    assert R.decode(nds, [(0, 90, None)], sorted(P), P)["bars"][0]["open"] == "voices_fill"
