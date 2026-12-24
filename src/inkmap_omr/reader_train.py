@@ -53,6 +53,15 @@ def _file_meta(args):
         return os.path.basename(path), None
 
 
+def strip_page(name):
+    """page number of a strip file pNNNNN-V.npz.  The number has as many digits
+    as it needs: pages from 100000 on (msyn5 and later sets) have six, and a
+    fixed slice of five digits found none of their pages among the labels, so
+    such a set gave the index no strip at all (M8 to M13 were trained without
+    their --synth2 sets that way)."""
+    return int(name[1:name.index("-")])
+
+
 def load_index(data, max_tok, workers=6):
     """[(npz, j, page, src, token ids, width)] of all usable strips: not too
     wide or long, and with the staff where it belongs (reader_data.strip_check
@@ -70,8 +79,8 @@ def load_index(data, max_tok, workers=6):
         meta = json.load(open(mf))
     sdir = os.path.join(data, "strips")
     files = [f for f in sorted(os.listdir(sdir))
-             if f.endswith(".npz") and int(f[1:6]) in labels]
-    todo = [(os.path.join(sdir, f), len(labels[int(f[1:6])]["staves"]))
+             if f.endswith(".npz") and strip_page(f) in labels]
+    todo = [(os.path.join(sdir, f), len(labels[strip_page(f)]["staves"]))
             for f in files if f not in meta]
     if todo:
         import multiprocessing as mp
@@ -83,7 +92,7 @@ def load_index(data, max_tok, workers=6):
     stat = {"files": 0, "unreadable": 0, "strips": 0, "staff_off": 0,
             "too_long": 0}
     for f in files:
-        page = int(f[1:6])
+        page = strip_page(f)
         if meta.get(f) is None:
             stat["unreadable"] += 1
             continue
