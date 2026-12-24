@@ -104,6 +104,9 @@ def test_rule():
     assert not J.unplaced_word(dict(f, amb=True, ambw=True), "ok", "on")
     assert not J.unplaced_word(dict(f, amb=True), None, "on")            # the same word either way
     assert not J.unplaced_word(dict(f, amb=True, ambw=True, run=True, run_n=True), None, "narrow")
+    assert J.unplaced_word(f, "off", "place") and not J.unplaced_word(f, "ok", "place")
+    assert J.unplaced_word(dict(f, amb=True), None, "place")
+    assert not J.unplaced_word(dict(f, amb=True), "ok", "place") and not J.unplaced_word(f, None, "place")
 
 
 def test_bar_spans():
