@@ -48,7 +48,7 @@ WIN = 48 * H.SP
 HEAD_SIZES = {"kind": len(H.KINDS), "dpos": 2 * H.DPOS + 1, "acc": len(H.ACC_LIST),
               "val": len(H.VAL_LIST), "dots": 3, "tup": 2, "tie": 2, "ferm": 2}
 LOSS_W = {"kind": 1.0, "dpos": 1.0, "acc": 1.0, "val": 1.0, "dots": 0.5, "tup": 0.5, "tie": 0.5,
-          "ferm": 0.3, "pair": 1.0, "tiep": 1.0}
+          "ferm": 0.3, "pair": 1.0, "tiep": 1.0, "vce": 1.0}
 MID_DY = (-24, -16, -8, 0, 8, 16, 24)   # px: the tie partner head samples the feature map at the
                                         # midpoint of the two heads, at these heights (the arc)
 
@@ -76,13 +76,17 @@ def xcode(x, d):
 
 
 class HeadReader(nn.Module):
-    def __init__(self, cin=33, c=96, d=256, layers=4, heads=8, kinds=5, tiep=False):
+    def __init__(self, cin=33, c=96, d=256, layers=4, heads=8, kinds=5, tiep=False, voices=False):
         super().__init__()
         # kinds 6 = round 2 (barline candidates classified, headread.K_BAR); tiep = the tie
         # partner head (round 2); round-1 checkpoints have neither in their cfg
         self.cfg = dict(cin=cin, c=c, d=d, layers=layers, heads=heads)
         if kinds != 5 or tiep:
             self.cfg.update(kinds=kinds, tiep=bool(tiep))
+        if voices:
+            # round 4: the voice class per candidate (headread.VCE_SHARED); older checkpoints
+            # have no such output and no "voices" in their cfg
+            self.cfg.update(voices=True)
         # no dilated convolutions (a first version with them took 5 s per batch of 16 on the
         # RX 9060, GPU-bound); the context comes from a 1/8 branch instead
         self.cnn = nn.Sequential(
@@ -102,6 +106,8 @@ class HeadReader(nn.Module):
         self.enc = nn.TransformerEncoder(lay, max(1, layers)) if layers else None
         self.normf = nn.LayerNorm(d)
         sizes = dict(HEAD_SIZES, kind=kinds)
+        if voices:
+            sizes["vce"] = 4
         self.out = nn.ModuleDict({k: nn.Linear(d, n) for k, n in sizes.items()})
         if tiep:
             # tie partner: per head candidate a distribution over (no tie, the staff's end, the
@@ -289,6 +295,10 @@ def make_item(rec, root, rng, train=True):
         if (x0 > 0 and x < x0 + EDGE) or (x1 < W and x >= x1 - EDGE):
             continue
         t = list(t) + [-1] * (len(H.TG_FIELDS) - len(t))      # round-1 records: no tiej
+        if rec.get("tgv", 1) < 2 and (t[0] == 3 or t[0] in (1, 2) and t[6] >= 0):
+            # records from before round 4 hold no bar with voice marks: a rest and a note with a
+            # tie target (not a head of a cv row) are of class 0
+            t[11] = 0
         if dy and t[1] >= 0:
             absp = int(round(H.pos_of_y(objs[i]["y"]))) + t[1] - H.DPOS
             nd = absp - int(round(H.pos_of_y(objs[i]["y"] + dy))) + H.DPOS
@@ -333,7 +343,9 @@ def collate(items):
 def losses(out, tg, ox, om):
     L = {}
     for k, fi in (("kind", 0), ("dpos", 1), ("acc", 2), ("val", 3), ("dots", 4), ("tup", 5),
-                  ("tie", 6), ("ferm", 7)):
+                  ("tie", 6), ("ferm", 7), ("vce", 11)):
+        if k not in out:
+            continue
         t = tg[..., fi]
         if (t >= 0).any():
             L[k] = F.cross_entropy(out[k][t >= 0], t[t >= 0])
@@ -348,7 +360,13 @@ def losses(out, tg, ox, om):
     N = ox.shape[1]
     valid = valid & ~torch.eye(N, dtype=torch.bool, device=ox.device)[None]
     if valid.any():
-        same = (ev[:, :, None] == ev[:, None, :]).float()
+        # a shared head of two voices (ev2 >= 0) is on the stem of either of its two events
+        ev2 = tg[..., 12]
+        has2 = ev2 >= 0
+        same = ev[:, :, None] == ev[:, None, :]
+        same = same | ((ev2[:, :, None] == ev[:, None, :]) & has2[:, :, None])
+        same = same | ((ev[:, :, None] == ev2[:, None, :]) & has2[:, None, :])
+        same = same.float()
         L["pair"] = F.binary_cross_entropy_with_logits(out["pair"][valid], same[valid])
     return L
 
@@ -389,11 +407,13 @@ def cmd_train(a):
     wsum = sum(s[2] for s in tr_sets)
     _W.update(a=a, sets=tr_sets)
     dev = torch.device(a.device)
-    model = HeadReader(layers=a.layers, kinds=a.kinds, tiep=a.tiep).to(dev)
+    model = HeadReader(layers=a.layers, kinds=a.kinds, tiep=a.tiep, voices=a.voices).to(dev)
     if a.init:
         # fine-tuning: the weights of a trained model, a fresh optimizer and schedule
         ck0 = torch.load(a.init, map_location="cpu", weights_only=False, pickle_module=_PickleModule)
-        model.load_state_dict(ck0["model"])
+        # a model from before round 4 has no voice output: with --voices that head starts fresh
+        miss = model.load_state_dict(ck0["model"], strict=False)
+        assert not miss.unexpected_keys and all(k.startswith("out.vce.") for k in miss.missing_keys), miss
         say(f"init from {a.init} (sha256 {sha256(a.init)[:16]}, step {ck0.get('step')})")
     say(f"params {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M")
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01)
@@ -570,7 +590,8 @@ def probs_of(model, maps, grey, objs, cuts, device="cpu"):
 def variant_opts(letters):
     return dict(tie_rule="t" in letters, rest_rule="f" in letters,
                 ties="flag" if "F" in letters else ("flagpair" if "P" in letters else "auto"),
-                bars="all" if "A" in letters else "auto")
+                bars="all" if "A" in letters else "auto",
+                voices="off" if "S" in letters else "auto")   # S: never two voices (round 3's assembly)
 
 
 def finish(bars):
@@ -706,6 +727,7 @@ def main():
     b.add_argument("--kinds", type=int, default=5,
                    help="6: the barline candidates are classified too (round 2, headread.K_BAR)")
     b.add_argument("--tiep", action="store_true", help="the tie partner head (round 2)")
+    b.add_argument("--voices", action="store_true", help="the voice class per candidate (round 4)")
     b.add_argument("--val-max", type=int, default=0, help="validate on at most N staves (smoke tests)")
     b.add_argument("--init", default="", help="start from this model's weights (fine-tuning)")
     b.add_argument("--min-group", default="",

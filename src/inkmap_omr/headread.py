@@ -53,6 +53,7 @@ Usage:
   headread.py build --rows SET=DIR[:GOLD][,...] --out ANN.jsonl [--shard K/N] [--exclude-mvts 1,5,12,23]
                     [--pages-mod 4:1,3]   (leave out the rows whose page index % 4 is 1 or 3)
   headread.py build-synth --synth DIR --out ANN.jsonl [--shard K/N] [--max-pages N]
+                    [--page-out 2:5:0]   (leave out the pages with (page // 2) % 5 == 0)
   headread.py stats ANN.jsonl ...
 """
 import argparse
@@ -61,6 +62,7 @@ import json
 import os
 import sys
 from collections import Counter
+from fractions import Fraction
 
 import numpy as np
 
@@ -100,6 +102,16 @@ NXT_WIN = 96.0               # sp: ... within this distance (a tie over a wide o
                              # spans up to ~70 spaces: 18 % of the NBA ties are over 24) ...
 NXT_MIN = 0.5                # sp: ... and more than this far right (not a head of the same chord)
 NOALIGN = 50.0               # barline selection: cost of a label bar its segment cannot align
+VCE_SHARED = 3               # voice classes (round 4, "vce"): 0 = no voice mark (a one-voice bar, or
+                             # an event of both voices: a chord on one stem, a shared rest), 1 = the
+                             # upper voice, 2 = the lower voice, 3 = one head of both voices (a unison)
+XSPAN_COL = 4.0              # sp: the heads and rests of one onset of two voices lie within this width
+ORDER_TOL = 0.5              # sp: a later onset of the other voice lies at most this far to the left
+HOLLOW_VALS = (1, 2, 0)      # note values with a hollow head
+HOL_MARGIN = 0.25            # two heads of a unison side by side: the hollow one's hollow share is
+                             # this much above the filled one's, or which is which stays unknown
+REST_OFF_V = 14.0            # steps: the rest of one of two voices lies this far from the middle line
+VOICES = os.environ.get("HEADREAD_VOICES", "1") == "1"   # 0: bars with voice marks are left out (ann7)
 CLUSTER_FIRST = os.environ.get("HEADREAD_CLUSTER_FIRST", "0") == "1"   # the r2s0/r2s1 labels (ann3)
 
 
@@ -290,14 +302,17 @@ def cv_units(events, cols):
             key = (e["value"], e["dots"], e["tup"])
             ev = -1 if key in seen else ei
             seen.setdefault(key, ei)
+            # voice class: the event's mark; without one, 0 when the onset has one event (with
+            # more the text does not say whether they share a stem: no target)
+            vc = e.get("voice") or (0 if len(col) == 1 else -1)
             for p, _a in e.get("heads") or [(e["pos"], None)]:
-                hs.append((p, ev, e))
+                hs.append((p, ev, e, vc))
         hs.sort(key=lambda h: h[0])
-        if len({p for p, _ev, _e in hs}) != len(hs):
+        if len({h[0] for h in hs}) != len(hs):
             return None, "cv_unison"
         units.append({"kind": "note", "pos": [h[0] for h in hs], "acc": [None] * len(hs),
                       "evs": [h[1] for h in hs], "es": [h[2] for h in hs], "ev": col[0],
-                      "e": events[col[0]], "cv": True})
+                      "vces": [h[3] for h in hs], "e": events[col[0]], "cv": True})
     if not units:
         return None, "empty"
     return units, None
@@ -306,6 +321,8 @@ def cv_units(events, cols):
 def bar_units(events):
     """parsed events of one label bar -> alignment units, or (None, reason)."""
     units = []
+    if VOICES and any(e.get("voice") for e in events):
+        return voice_units(events)
     for ei, e in enumerate(events):
         if e.get("voice"):
             return None, "voices"
@@ -321,6 +338,140 @@ def bar_units(events):
             units.append({"kind": "note", "pos": [p for p, _a in hs], "acc": [a for _p, a in hs],
                           "ev": ei, "e": e})
     return units, None
+
+
+def voice_cols(events):
+    """the onsets of a parsed bar with two voices (reader_tokens' rule: onsets run per voice, an
+    event without a voice mark starts where the later voice stands and moves both)
+    -> [(onset, [event indices])] in the order of the onsets."""
+    on = {1: Fraction(0), 2: Fraction(0)}
+    cols = {}
+    for ei, e in enumerate(events):
+        du = T.quarters(e["value"], e["dots"], e["tup"])
+        v = e.get("voice", 0)
+        vs = (v,) if v else (1, 2)
+        o = max(on[x] for x in vs)
+        cols.setdefault(o, []).append(ei)
+        for x in vs:
+            on[x] = o + du
+    return sorted(cols.items())
+
+
+def chain_next(events):
+    """per event of a bar the events that follow it in its voice (an event without a voice mark
+    is in both voices), and the first event of each voice.
+    -> ([[event indices]], {voice: event index}); a one-voice bar: [[1], [2], ..., []], {1: 0, 2: 0}."""
+    last = {}
+    nxt = [[] for _ in events]
+    first = {}
+    for ei, e in enumerate(events):
+        v = e.get("voice", 0)
+        for x in ((v,) if v else (1, 2)):
+            if x not in last:
+                first[x] = ei
+            elif ei not in nxt[last[x]]:
+                nxt[last[x]].append(ei)
+            last[x] = ei
+    return nxt, first
+
+
+def voice_units(events):
+    """alignment units of a bar with voice marks (round 4): one unit per onset, holding the heads
+    of all its notes from the bottom up and its rests.  Per head (pos, acc, event, second event
+    or -1, voice class).  A unison (the two voices on one staff position): two heads side by
+    side ("alts"[0]; which head is which voice's: _match_col); when the two notes have the same
+    value the print may also show one head with two stems: one candidate of class VCE_SHARED
+    that belongs to both events ("alts"[1])."""
+    units = []
+    for _o, col in voice_cols(events):
+        rests, hs = [], []
+        for ei in col:
+            e = events[ei]
+            if e.get("graces"):
+                return None, "voice_grace"
+            if e["kind"] == "rest":
+                rests.append(ei)
+            else:
+                for p, a in e.get("heads") or [(e["pos"], e.get("acc"))]:
+                    hs.append((p, e.get("voice", 0), a, ei))
+        if len(rests) > 2 or len(col) > 2 and any(not events[ei].get("voice") for ei in col):
+            return None, "voice_form"
+        hs.sort(key=lambda h: (h[0], h[1]))
+        sep = [(p, a, ei, -1, v) for p, v, a, ei in hs]
+        alts = [sep]
+        dup = [k for k in range(len(hs) - 1) if hs[k][0] == hs[k + 1][0]]
+        if dup:
+            if len(dup) != len({hs[k][0] for k in dup}) or any(hs[k][3] == hs[k + 1][3] for k in dup):
+                return None, "voice_unison3"          # three heads on a position, or one event twice
+            if all(_same_value(events[hs[k][3]], events[hs[k + 1][3]]) for k in dup):
+                sh = []
+                for k, (p, v, a, ei) in enumerate(hs):
+                    if k in dup:
+                        a2, e2 = hs[k + 1][2], hs[k + 1][3]
+                        sh.append((p, a if a is not None else a2, ei, e2, VCE_SHARED))
+                    elif k - 1 not in dup:
+                        sh.append((p, a, ei, -1, v))
+                alts.append(sh)
+        rests.sort(key=lambda ei: events[ei].get("voice", 0))
+        units.append({"kind": "col", "alts": alts, "rests": rests, "ev": col[0],
+                      "e": events[col[0]], "events": events})
+    if not units:
+        return None, "empty"
+    return units, None
+
+
+def _same_value(a, b):
+    return (a["value"], a["dots"], a["tup"]) == (b["value"], b["dots"], b["tup"])
+
+
+def _match_col(dets, u, i, heads):
+    """cost and per-candidate label of onset unit u (voice_units) with the head list `heads` on
+    candidates i..i+g-1 (g = heads + rests), or None.  Heads: from the bottom up; rests: from
+    the top down (the upper voice's rest is the upper).  Two heads on one staff position (a
+    unison printed side by side; LilyPond puts either voice on the left): which head is which
+    voice's is known only when one is hollow and the other filled (the candidates' hollow share
+    decides, HOL_MARGIN); else the two heads are "amb": no voice, value and stem targets."""
+    ev = u["events"]
+    g = len(heads) + len(u["rests"])
+    ds = dets[i:i + g]
+    hk = [k for k in range(g) if ds[k]["typ"] == TYP_HEAD]
+    rk = [k for k in range(g) if ds[k]["typ"] == TYP_REST]
+    if len(hk) != len(heads) or len(rk) != len(u["rests"]):
+        return None
+    if max(d["x"] for d in ds) - min(d["x"] for d in ds) > XSPAN_COL * SP:
+        return None
+    cost, lab = 0.0, [None] * g
+    hk.sort(key=lambda k: (int(round(ds[k]["pd"])), ds[k]["x"]))
+    amb = {}
+    for n_ in range(len(heads) - 1):
+        if heads[n_][0] != heads[n_ + 1][0]:
+            continue
+        ka, kb = hk[n_], hk[n_ + 1]
+        ea, eb = ev[heads[n_][2]], ev[heads[n_ + 1][2]]
+        ha, hb = ea["value"] in HOLLOW_VALS, eb["value"] in HOLLOW_VALS
+        dh = ds[ka]["hol"] - ds[kb]["hol"]
+        if ha != hb and abs(dh) >= HOL_MARGIN:
+            if (dh > 0) != ha:
+                hk[n_], hk[n_ + 1] = kb, ka
+        else:
+            amb[n_], amb[n_ + 1] = eb, ea
+    for n_, (k, (p, a, e1, e2, v)) in enumerate(zip(hk, heads)):
+        dd = abs(ds[k]["pd"] - p)
+        if dd > TOL:
+            return None
+        cost += dd
+        lab[k] = {"kind": "note", "pos": int(p), "acc": a, "ev": e1, "ev2": e2, "vce": v,
+                  "e": ev[e1], "e2": ev[e2] if e2 >= 0 else None}
+        if n_ in amb:
+            lab[k].update(amb=True, e_alt=amb[n_])
+    rk.sort(key=lambda k: ds[k]["y"])
+    for k, ei in zip(rk, u["rests"]):
+        off = abs(ds[k]["pd"] - 4)
+        if off > REST_OFF_V:
+            return None
+        cost += C_REST * max(0.0, off - 6)
+        lab[k] = {"kind": "rest", "ev": ei, "ev2": -1, "vce": ev[ei].get("voice", 0), "e": ev[ei]}
+    return cost, lab
 
 
 def _match_note(dets, u, i, g):
@@ -387,7 +538,15 @@ def align_bar(dets, units):
                     push(i + 1, j, c + C_FALSE, (i, j, r, "false", None))
                 if j < m and i < n:
                     u = units[j]
-                    if u["kind"] == "rest":
+                    if u["kind"] == "col":
+                        for hs in u["alts"]:
+                            g = len(hs) + len(u["rests"])
+                            if i + g > n:
+                                continue
+                            mt = _match_col(dets, u, i, hs)
+                            if mt is not None:
+                                push(i + g, j + 1, c + mt[0], (i, j, r, "col", mt[1]))
+                    elif u["kind"] == "rest":
                         off = abs(dets[i]["pd"] - 4)
                         if dets[i]["typ"] == TYP_REST and off <= REST_OFF:
                             push(i + 1, j + 1, c + C_REST * max(0.0, off - 2),
@@ -419,6 +578,9 @@ def align_bar(dets, units):
             labs[pi] = {"kind": what}
         elif what == "rest":
             labs[pi] = {"kind": "rest", "unit": pj}
+        elif what == "col":
+            for k, lb in enumerate(lab):
+                labs[pi + k] = dict(lb, unit=pj)
         else:
             for k, (kind, p, a) in enumerate(lab):
                 labs[pi + k] = {"kind": kind, "pos": p, "acc": a, "unit": pj}
@@ -436,11 +598,40 @@ def obj_labels(dets, labs, units):
             out.append(None)
             continue
         t = {"kind": KINDS.index(lb["kind"]), "dpos": -1, "acc": -1, "val": -1, "dots": -1,
-             "tup": -1, "tie": -1, "ferm": -1, "ev": -1, "tiej": -1}
+             "tup": -1, "tie": -1, "ferm": -1, "ev": -1, "tiej": -1, "vce": -1, "ev2": -1}
+        if "vce" in lb:
+            # a head or rest of a bar with voice marks (voice_units): its own event's value; a
+            # shared head (two events of the same value) is tied / under a fermata when either is
+            e, e2 = lb["e"], lb.get("e2")
+            if lb.get("amb"):
+                # one of two heads of a unison side by side, not known which: the position, and
+                # the value when both notes have the same
+                dp = int(lb["pos"]) - int(round(d["pd"]))
+                t["dpos"] = dp + DPOS if abs(dp) <= DPOS else -1
+                if _same_value(e, lb["e_alt"]):
+                    t["val"] = VAL_LIST.index(e["value"]) if e.get("value") in VAL_LIST else -1
+                    t["dots"] = int(e.get("dots") or 0)
+                    t["tup"] = int(bool(e.get("tup")))
+                out.append(t)
+                continue
+            t["ev"], t["ev2"], t["vce"] = lb["ev"], lb["ev2"], lb["vce"]
+            t["val"] = VAL_LIST.index(e["value"]) if e.get("value") in VAL_LIST else -1
+            t["dots"] = int(e.get("dots") or 0)
+            t["tup"] = int(bool(e.get("tup")))
+            if lb["kind"] == "note":
+                t["tie"] = int(bool(e.get("tie") or (e2 and e2.get("tie"))))
+                t["ferm"] = int(bool(e.get("ferm") or (e2 and e2.get("ferm"))))
+                dp = int(lb["pos"]) - int(round(d["pd"]))
+                t["dpos"] = dp + DPOS if abs(dp) <= DPOS else -1
+                t["acc"] = ACC_LIST.index(lb["acc"]) if lb["acc"] in ACC_LIST else -1
+            out.append(t)
+            continue
         if lb["kind"] != "false":
             u = units[lb["unit"]]
             e = u["e"]
             t["ev"] = u["ev"] if lb["kind"] != "grace" else -1
+            if lb["kind"] != "grace" and not u.get("cv"):
+                t["vce"] = 0                       # a bar without voice marks
             if u.get("cv"):
                 if lb["kind"] != "note":           # a merged second: which events is not known
                     out.append(None)
@@ -448,6 +639,7 @@ def obj_labels(dets, labs, units):
                 k = u["pos"].index(lb["pos"])
                 e = u["es"][k]
                 t["ev"] = u["evs"][k]
+                t["vce"] = u["vces"][k]
                 t["val"] = VAL_LIST.index(e["value"]) if e.get("value") in VAL_LIST else -1
                 t["dots"] = int(e.get("dots") or 0)
                 t["tup"] = int(bool(e.get("tup")))
@@ -702,6 +894,10 @@ def label_staff(maps, bar_toks, use, cols=None):
         st["bars_aligned"] += 1
         st["bars_with_false"] += any(lb["kind"] == "false" for lb in labs)
         st["bars_with_merge"] += any(lb["kind"] == "note2" for lb in labs)
+        if any("vce" in lb for lb in labs):
+            st["voice_bars_aligned"] += 1
+            st["voice_shared_heads"] += sum(1 for lb in labs if lb.get("vce") == VCE_SHARED)
+            st["voice_unison_heads_unknown"] += sum(1 for lb in labs if lb.get("amb"))
         if cols is not None:
             st["cv_bars_aligned"] += 1
             st["cv_bars_voices"] += any(e.get("voice") for e in ev)
@@ -714,40 +910,60 @@ def label_staff(maps, bar_toks, use, cols=None):
             tg[i] = t
     # tie partners: per aligned bar and event the heads (candidate, staff positions)
     heads = {}
+
+    def evs_of(b, lb):
+        # the events a head belongs to (two for a shared head of two voices)
+        if "vce" in lb:
+            return [lb["ev"]] + ([lb["ev2"]] if lb["ev2"] >= 0 else [])
+        return [parsed[b][0][lb["unit"]]["ev"]]
     for b in range(nb):
         if al[b] is None:
             continue
         idx, labs = al[b]
         for i, lb in zip(idx, labs):
-            if lb["kind"] in ("note", "note2"):
+            if lb["kind"] in ("note", "note2") and not lb.get("amb"):
                 ps = {lb["pos"]} if lb["kind"] == "note" else {lb["pos"], lb["pos"] + 1}
-                heads.setdefault((b, parsed[b][0][lb["unit"]]["ev"]), []).append((i, ps))
+                for e_i in evs_of(b, lb):
+                    heads.setdefault((b, e_i), []).append((i, ps))
+    chains = {}
+
+    def chain(b):
+        # (next events per event, first event per voice) of label bar b, None when not parsed
+        if b not in chains:
+            evs = parsed[b][1] if parsed[b][0] is not None else None
+            chains[b] = chain_next(evs) if isinstance(evs, list) else None
+        return chains[b]
     for b in range(nb):
         if al[b] is None or not use[b] or cols is not None:
             continue                   # a cv row does not know its ties: no partner targets
         idx, labs = al[b]
         evs = parsed[b][1]
         for i, lb in zip(idx, labs):
-            if lb["kind"] not in ("note", "note2"):
+            if lb["kind"] not in ("note", "note2") or lb.get("amb"):
                 continue
-            e_i = parsed[b][0][lb["unit"]]["ev"]
-            if not evs[e_i].get("tie"):
+            tied = [e_i for e_i in evs_of(b, lb) if evs[e_i].get("tie")]
+            if not tied:
                 tg[i]["tiej"] = TIE_NONE
                 continue
             st["tie_heads"] += 1
-            if e_i + 1 < len(evs):
-                nxt = (b, e_i + 1)
-            elif b + 1 < nb:
-                nxt = (b + 1, 0)
-            else:
+            # the next event of the tied event's voice: in this bar, else the voice's first event
+            # of the next bar (a one-voice bar: the next event, the next bar's first)
+            e_i = tied[0]
+            nxt = [(b, k) for k in chain(b)[0][e_i]]
+            if not nxt and b + 1 < nb:
+                v = evs[e_i].get("voice", 0)
+                ch = chain(b + 1)
+                first = ch[1] if ch is not None else {}
+                nxt = [(b + 1, k) for k in sorted({first.get(x, 0) for x in ((v,) if v else (1, 2))})]
+            elif not nxt:
                 tg[i]["tiej"] = TIE_END
                 st["tie_end"] += 1
                 continue
             ps = {lb["pos"]} if lb["kind"] == "note" else {lb["pos"], lb["pos"] + 1}
-            m = [j for j, qs in heads.get(nxt, []) if qs & ps]
+            m = [j for nx in nxt for j, qs in heads.get(nx, []) if qs & ps]
             if m:
                 tg[i]["tiej"] = m[0]
-                st["tie_partner" + ("_nextbar" if nxt[0] != b else "")] += 1
+                st["tie_partner" + ("_nextbar" if nxt[0][0] != b else "")] += 1
             else:
                 st["tie_unknown"] += 1
     # barline targets: a chosen boundary next to an aligned bar is a bar boundary; a candidate
@@ -813,15 +1029,18 @@ def staff_record(key, objs, cuts, tg, width, extra=None):
            "obj": [[round(o["x"], 2), round(o["y"], 2), o["typ"], round(o["w"], 3), round(o["h"], 3),
                     round(o["a"], 3), round(o["hol"], 3), o["k"]] for o in objs],
            "tg": [None if t is None else [t["kind"], t["dpos"], t["acc"], t["val"], t["dots"], t["tup"],
-                                          t["tie"], t["ferm"], t["ev"], t["bar"], t.get("tiej", -1)]
-                  for t in tg]}
+                                          t["tie"], t["ferm"], t["ev"], t["bar"], t.get("tiej", -1),
+                                          t.get("vce", -1), t.get("ev2", -1)]
+                  for t in tg],
+           "tgv": 2}
     if extra:
         rec.update(extra)
     return rec
 
 
 OBJ_FIELDS = ["x", "y", "typ", "w", "h", "a", "hol", "k"]
-TG_FIELDS = ["kind", "dpos", "acc", "val", "dots", "tup", "tie", "ferm", "ev", "bar", "tiej"]
+TG_FIELDS = ["kind", "dpos", "acc", "val", "dots", "tup", "tie", "ferm", "ev", "bar", "tiej",
+             "vce", "ev2"]         # vce, ev2: round 4 (records with "tgv": 2)
 
 
 def objs_of_record(rec):
@@ -913,6 +1132,12 @@ def cmd_build_synth(a):
     files = [f for f in files if int(f[1:].split("-")[0].split(".")[0]) in labels]
     # the synthetic evaluation pages (index % 20 == 0) stay out, as in reader_finetune
     files = [f for f in files if int(f[1:].split("-")[0].split(".")[0]) % 20 != 0]
+    if a.page_out:
+        # a test slice of the set: the pages with (page // DIV) % MOD in R stay out
+        dv, md, rs = a.page_out.split(":")
+        rs = {int(x) for x in rs.split(",")}
+        files = [f for f in files
+                 if (int(f[1:].split("-")[0].split(".")[0]) // int(dv)) % int(md) not in rs]
     if a.max_pages:
         files = files[:a.max_pages]
     st = Counter()
@@ -995,8 +1220,84 @@ def bar_decisions(objs, pr, bars="auto"):
     return out
 
 
+def _voice_groups(objs, pr, mem, vce, pc):
+    """the events of a bar with two voices.  mem: its kept candidates [(i, kind, conf)]; vce: the
+    voice class per candidate.  Per voice class 0 (both voices: a chord on one stem), 1, 2 the
+    chords among its heads (pairs linked with p > 0.5, as in a one-voice bar); a shared head
+    (VCE_SHARED) is a head of the upper and of the lower voice; a rest is an event of its voice.
+    -> [(x, members, voice)]; pc collects the pair confidences per candidate."""
+    evs = []
+    for v in (0, 1, 2):
+        hs = [(i, k, c) for i, k, c in mem
+              if k != "rest" and (int(vce[i]) == v or (v and int(vce[i]) == VCE_SHARED))]
+        par = {i: i for i, _k, _c in hs}
+
+        def find(x):
+            while par[x] != x:
+                par[x] = par[par[x]]
+                x = par[x]
+            return x
+        for a_ in range(len(hs)):
+            for b_ in range(a_ + 1, len(hs)):
+                i, j = hs[a_][0], hs[b_][0]
+                if abs(objs[i]["x"] - objs[j]["x"]) > XSPAN * SP:
+                    continue
+                p = float(pr["pair"][i, j])
+                if p > 0.5:
+                    ri, rj = find(i), find(j)
+                    if ri != rj:
+                        par[max(ri, rj)] = min(ri, rj)
+                for x in (i, j):
+                    pc[x] = pc.get(x, 1.0) * max(p, 1 - p)
+        groups = {}
+        for i, k, c in hs:
+            groups.setdefault(find(i), []).append((i, k, c))
+        for g in groups.values():
+            evs.append((float(np.mean([objs[i]["x"] for i, _k, _c in g])), g, v))
+    for i, k, c in mem:
+        if k == "rest":
+            v = int(vce[i])
+            evs.append((float(objs[i]["x"]), [(i, k, c)], v if v in (1, 2) else 0))
+    return evs
+
+
+def voice_order(bev, xs):
+    """the events of a two-voice bar in x order (dicts with value, dots, tup, voice 0 / 1 / 2) and
+    their x -> (the order the token format writes them in: by onset, the upper voice first;
+    reasons why the bar cannot be written).  Onsets run per voice; an event of both voices
+    (voice 0) must find the two voices at one onset ("voice_sync").  The onsets must agree with
+    the print: a later onset is not left of an earlier one, one onset of the two voices stands
+    in one column ("voice_order")."""
+    on = {1: Fraction(0), 2: Fraction(0)}
+    ons, why = [], []
+    for e in bev:
+        du = T.quarters(e["value"], e["dots"], e["tup"])
+        v = e.get("voice", 0)
+        if v:
+            o = on[v]
+            on[v] = o + du
+        else:
+            if on[1] != on[2] and "voice_sync" not in why:
+                why.append("voice_sync")
+            o = max(on[1], on[2])
+            on[1] = on[2] = o + du
+        ons.append(o)
+    n = len(bev)
+    order = sorted(range(n), key=lambda k: (ons[k], bev[k].get("voice", 0), xs[k]))
+    bad = False
+    for a in range(n):
+        for b in range(n):
+            if ons[a] < ons[b] and xs[a] > xs[b] + ORDER_TOL * SP:
+                bad = True
+            if a < b and ons[a] == ons[b] and abs(xs[a] - xs[b]) > XSPAN_COL * SP:
+                bad = True
+    if bad:
+        why.append("voice_order")
+    return order, why
+
+
 def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=True, ties="auto",
-             bars="auto"):
+             bars="auto", voices="auto"):
     """per-candidate probabilities (dict of numpy arrays [N, classes] + pair [N, N]; round 2 also
     tiep [N, 2 + NXT_M] over (no tie, staff end, the next heads nxt [N, NXT_M])) -> per bar
     {"toks": [...], "conf": float, "open": reason or None, "notes": [(x, conf)]}.
@@ -1012,7 +1313,16 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
     next event (after the staff's last event: of the staff's end), off = 1 - p(no tie);
     flag: round 1's rule (a tie whose next event is a rest or a note without the tied position
     is dropped, the staff's last note keeps its tie).  rest_rule: a bar of one whole rest is the
-    full-bar rest r d1.  Bars: len(accepted cuts) + 1."""
+    full-bar rest r d1.  Bars: len(accepted cuts) + 1.
+
+    Round 4, voices ("auto" = when the model has the voice class, "off" = never): a bar in which
+    a kept candidate has a voice class other than 0 is a bar of two voices: chords per voice
+    (_voice_groups), each event carries its voice mark, the tokens run in the order of the onsets
+    (voice_order), a tie goes to the next event of the same voice.  Such a bar is open when the
+    two voices do not have the same length ("voice_fill"), when an event of both voices does not
+    find them at one onset ("voice_sync"), when the onsets contradict the x order
+    ("voice_order"), or on the one-voice reasons.  A bar without such a candidate is built as
+    before, by the same code."""
     tie_pair = "tiep" in pr and ties != "flag"
     tie_fp = tie_pair and ties == "flagpair"
     bdec = bar_decisions(objs, pr, bars)
@@ -1042,6 +1352,9 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
             out[b]["conf"] *= c
             continue
         notes.append((i, b, k, c))
+    use_v = "vce" in pr and voices != "off"
+    vce = pr["vce"].argmax(1) if use_v else None
+    vbars = {b for i, b, _k, _c in notes if int(vce[i]) != 0} if use_v else set()
     # chords: pairs of note candidates of one bar linked with p > 0.5 (union-find)
     par = {i: i for i, _b, k, _c in notes if k != "rest"}
 
@@ -1051,7 +1364,7 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
             x = par[x]
         return x
     pc = {}
-    nn = [(i, b) for i, b, k, _c in notes if k != "rest"]
+    nn = [(i, b) for i, b, k, _c in notes if k != "rest" and b not in vbars]
     for a_ in range(len(nn)):
         for b_ in range(a_ + 1, len(nn)):
             i, bi = nn[a_]
@@ -1067,11 +1380,16 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
                 pc[x] = pc.get(x, 1.0) * max(p, 1 - p)
     groups = {}
     for i, b, k, c in notes:
+        if b in vbars:
+            continue
         g = find(i) if k != "rest" else ("r", i)
         groups.setdefault((b, g), []).append((i, k, c))
     for (b, _g), mem in groups.items():
         xs = [objs[i]["x"] for i, _k, _c in mem]
-        out[b]["ev"].append((float(np.mean(xs)), mem))
+        out[b]["ev"].append((float(np.mean(xs)), mem, 0))
+    for b in sorted(vbars):
+        out[b]["ev"] += _voice_groups(objs, pr, [(i, k, c) for i, bb, k, c in notes if bb == b],
+                                      vce, pc)
 
     def norm_p(lv, k):
         return float(np.exp(lv[k] - np.logaddexp.reduce(lv)))
@@ -1080,15 +1398,19 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
         evs = sorted(out[b]["ev"], key=lambda t: t[0])
         bev, nconf = [], []
         conf = out[b]["conf"]
-        for x, mem in evs:
+        for x, mem, voice in evs:
             ii = [i for i, _k, _c in mem]
             c = float(np.prod([cc for _i, _k, cc in mem]))
+            if b in vbars:
+                c *= float(np.prod([pr["vce"][i].max() for i in ii]))
             lv = np.log(pr["val"][ii] + 1e-9).sum(0)
             ld = np.log(pr["dots"][ii] + 1e-9).sum(0)
             lt = np.log(pr["tup"][ii] + 1e-9).sum(0)
             v, dt, tu = int(lv.argmax()), int(ld.argmax()), int(lt.argmax())
             c *= norm_p(lv, v) * norm_p(ld, dt) * norm_p(lt, tu)
             e = {"value": VAL_LIST[v], "dots": dt, "tup": tu}
+            if voice:
+                e["voice"] = voice
             if mem[0][1] == "rest":
                 e["kind"] = "rest"
             else:
@@ -1096,6 +1418,11 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
                 for i, k, _c in mem:
                     p0 = int(round(pos_of_y(objs[i]["y"]))) + int(pr["dpos"][i].argmax()) - DPOS
                     acc = ACC_LIST[int(pr["acc"][i].argmax())]
+                    if b in vbars and voice == 2 and int(vce[i]) == VCE_SHARED:
+                        # a shared head's accidental is written once, with the upper voice's event
+                        # (the labels' convention: it holds for the position in both voices, and a
+                        # lower voice tied into this head keeps its pitch)
+                        acc = None
                     c *= float(pr["dpos"][i].max()) * float(pr["acc"][i].max()) * pc.get(i, 1.0)
                     heads.append((p0, acc))
                     cand.append((i, {p0, p0 + 1} if k == "note2" else {p0}))
@@ -1116,14 +1443,38 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
             bev.append(e)
             nconf.append([round(x, 1), c])
             conf *= c
+        if b in vbars:
+            order, vwhy = voice_order(bev, [xc[0] for xc in nconf])
+            bev, nconf = [bev[k] for k in order], [nconf[k] for k in order]
+            out[b]["why"] += vwhy
         built.append([bev, nconf, conf])
     flat = [(b, k) for b in range(nb) for k in range(len(built[b][0]))]
+    chains = {b: chain_next(built[b][0]) for b in vbars}
+
+    def tie_next(n_):
+        """the events a tie of flat event n_ can go to: the next event of its voice, in its bar
+        or else the voice's first in the next bar that has events; None = the staff ends.  A bar
+        of one voice: the next event, as before round 4."""
+        b, k = flat[n_]
+        if b in vbars and chains[b][0][k]:
+            return [built[b][0][k2] for k2 in chains[b][0][k]]
+        if b not in vbars and k + 1 < len(built[b][0]):
+            return [built[b][0][k + 1]]
+        b2 = next((bb for bb, _k in flat[n_ + 1:] if bb > b), None)
+        if b2 is None:
+            return None
+        if b2 not in vbars:
+            return [built[b2][0][0]]
+        v = built[b][0][k].get("voice", 0)
+        first = chains[b2][1]
+        return [built[b2][0][k2] for k2 in sorted({first[x] for x in ((v,) if v else (1, 2))
+                                                   if x in first})]
     if tie_pair:
         for n_, (b, k) in enumerate(flat):
             e = built[b][0][k]
             if e["kind"] != "note":
                 continue
-            nx = built[flat[n_ + 1][0]][0][flat[n_ + 1][1]] if n_ + 1 < len(flat) else None
+            nxl = tie_next(n_)
             pt = 0.0
             for i, ps in e["_c"]:
                 P, J = pr["tiep"][i], pr["nxt"][i]
@@ -1131,12 +1482,12 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
                     q = float(pr["tie"][i][1]) if tie_fp else 1.0 - float(P[0])
                     pt = max(pt, q)
                     continue
-                if nx is None:
+                if nxl is None:
                     q = float(P[1])
-                elif nx["kind"] != "note":
+                elif not any(nx["kind"] == "note" for nx in nxl):
                     q = 0.0
                 else:
-                    tgt = {j for j, qs in nx["_c"] if qs & ps}
+                    tgt = {j for nx in nxl if nx["kind"] == "note" for j, qs in nx["_c"] if qs & ps}
                     q = float(sum(P[2 + s] for s, j in enumerate(J) if j >= 0 and int(j) in tgt))
                 if tie_fp:
                     # flagpair: whether a tie starts here from the tie flag, where it goes from the
@@ -1175,6 +1526,8 @@ def assemble(objs, cuts, pr, bar_q=None, conf_min=0.0, tie_rule=True, rest_rule=
         why = list(out[b]["why"])
         if not bar:
             why.append("empty")
+        elif b in vbars and T.bar_fill(bar) is not None and T.bar_fill(bar) < 0:
+            why.append("voice_fill")
         elif bar_q is not None:
             fill = T.bar_fill(bar)
             if fill is not None and fill != bar_q:
@@ -1270,6 +1623,8 @@ def main():
     b.add_argument("--out", required=True)
     b.add_argument("--shard", default="0/1")
     b.add_argument("--max-pages", type=int, default=0)
+    b.add_argument("--page-out", default="",
+                   help="DIV:MOD:R[,R]: leave out the pages with (page // DIV) %% MOD in R (a test slice)")
     b.set_defaults(fn=cmd_build_synth)
     b = sub.add_parser("stats")
     b.add_argument("files", nargs="+")
