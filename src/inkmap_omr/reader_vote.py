@@ -321,6 +321,16 @@ def vote_job(outs, rule, ledger=None, homr=True):
         if homr:
             bops["homr"] = {}
         d = decide(rule, bops, checks.get(k))
+        if d["accepted"] and any((op.get("align") or {}).get("was") for op in bops.values()):
+            # reader_job --align-check withdrew a word (open "unplaced"): that must not open the
+            # way for a bar the words as aligned left open (an unplaced M9 bar takes its fill and
+            # head vetoes with it, an unplaced reader its tie veto): both decisions must accept
+            was = {name: (dict(op, open=op["align"]["was"]["open"], homr=op["align"]["was"]["agrees"])
+                          if (op.get("align") or {}).get("was") else op)
+                   for name, op in bops.items()}
+            d0 = decide(rule, was, checks.get(k))
+            if not d0["accepted"]:
+                d = dict(d, accepted=False, reason=d0["reason"])
         nb = {key: v for key, v in b.items() if key not in ("why", "agrees")}
         nb["agrees"] = d["accepted"]
         if not d["accepted"]:
