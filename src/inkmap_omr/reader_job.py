@@ -303,6 +303,7 @@ def align(reading, template, gap=0.7):
 
 ALIGN_TOL = 0.5            # --align-check: the centre of the reading's bar may lie this many
 #                            staff spaces outside the reader's bar and still be at its place
+#                            ("place": recorded, and it keeps an ambw word; it is no veto)
 
 
 def align_notes(reading, template, idx, gap=0.7):
@@ -391,6 +392,16 @@ def align_notes(reading, template, idx, gap=0.7):
         out.append({"amb": amb, "ambw": ambw, "slid": slid, "run": run,
                     "run_n": run and reading[i0] != ("R",)})
     return out
+
+
+def unplaced_word(fl, place, mode):
+    """--align-check: is a reader's word for a bar not known to come from the reader's bar at
+    that place?  fl: the bar's flags of align_notes; place: "ok" / "off" / None.  narrow: a slid
+    pair; else also a row of equal bars with notes next to a dropped bar, and a word that an
+    equal-cost alternative changes unless its place is ok.  The place alone withdraws nothing."""
+    if mode == "narrow":
+        return bool(fl["slid"])
+    return bool(fl["slid"] or fl["run_n"] or (fl["ambw"] and place != "ok"))
 
 
 def bar_spans(maps, n_all, gbars=None):
@@ -615,14 +626,19 @@ def main():
     ap.add_argument("--align-check", choices=("off", "report", "on", "narrow"),
                     default=os.environ.get("INKMAP_ALIGN_CHECK", "off"),
                     help="a reader's word for a bar must come from the reader's bar at that place "
-                    "(default: $INKMAP_ALIGN_CHECK, else off = the content alignment alone).  Place: "
-                    "the centre of the reading's bar lies in the reader's bar (the detector's "
-                    "barlines; the graph reader's segments).  on: a word from another place, or "
-                    "without a place from a pairing the alignment leaves undecided (amb or slid, "
-                    "align_notes), is open with the reason 'unplaced'; narrow: without a place "
-                    "only where an alternative gives another word (ambw or slid); report: the "
-                    "bar's 'align' entry only, no decision changes.  The check only withdraws "
-                    "words: in the vote a bar that is open with the words as aligned stays open")
+                    "(default: $INKMAP_ALIGN_CHECK, else off = the content alignment alone).  Every "
+                    "word gets an 'align' entry: what the alignment leaves undecided (align_notes: "
+                    "amb, ambw, slid, run, run_n) and 'place' (ok / off: the centre of the reading's "
+                    "bar lies in the reader's bar along the strip, by the detector's barlines or the "
+                    "graph reader's segments; null: no place).  narrow: a word of a slid pair is "
+                    "open with the reason 'unplaced'; on: also a word in a row of equal bars with "
+                    "notes next to a dropped bar (run_n), and a word that an equal-cost alternative "
+                    "changes (ambw) unless its place is ok; report: the entry only.  The place is "
+                    "no veto: homr's note positions are too coarse for it (BWV 248 m. 1 BGA tenor: "
+                    "a bar's notes up to a bar's width off; as a veto it opened 6 + 24 + 22 right "
+                    "accepted bars on BWV held-out, Ricordi and the Taizé photos and no wrong one "
+                    "more, work/round4/align).  The check only withdraws words: in the vote a bar "
+                    "that is open with the words as aligned stays open")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -991,7 +1007,6 @@ def main():
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
                 if notes_al is not None:
                     fl = notes_al[numbers.index(n)]
-                    amb, ambw, slid = fl["amb"], fl["ambw"], fl["slid"]
                     xs_ = [nt["x"] for nt in mine[n]["notes"]
                            if not nt.get("rest") and nt.get("x") is not None] or \
                           [nt["x"] for nt in mine[n]["notes"] if nt.get("x") is not None]
@@ -1001,8 +1016,7 @@ def main():
                         lo, hi = st["spans"][st["place"][i]]
                         tol = ALIGN_TOL * D.PX_SP
                         pl = "ok" if lo - tol <= cx <= hi + tol else "off"
-                    loose = (ambw if a.align_check == "narrow" else amb) or slid
-                    unplaced = pl == "off" or (pl is None and loose)
+                    unplaced = unplaced_word(fl, pl, a.align_check)
                     e_ = result[mine[n]["id"]]
                     e_["align"] = {"place": pl, **fl, "unplaced": unplaced}
                     if unplaced and a.align_check in ("on", "narrow"):
