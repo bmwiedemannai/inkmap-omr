@@ -398,10 +398,14 @@ def unplaced_word(fl, place, mode):
     """--align-check: is a reader's word for a bar not known to come from the reader's bar at
     that place?  fl: the bar's flags of align_notes; place: "ok" / "off" / None.  narrow: a slid
     pair; else also a row of equal bars with notes next to a dropped bar, and a word that an
-    equal-cost alternative changes unless its place is ok.  The place alone withdraws nothing."""
+    equal-cost alternative changes unless its place is ok: there the place alone withdraws
+    nothing.  place: also a word whose place is off, and without a place any undecided pair."""
     if mode == "narrow":
         return bool(fl["slid"])
-    return bool(fl["slid"] or fl["run_n"] or (fl["ambw"] and place != "ok"))
+    loose = bool(fl["slid"] or fl["run_n"] or (fl["ambw"] and place != "ok"))
+    if mode == "place":     # the place as a veto too, and any undecided pairing without a place
+        return loose or place == "off" or (place is None and bool(fl["amb"]))
+    return loose
 
 
 def bar_spans(maps, n_all, gbars=None):
@@ -623,7 +627,7 @@ def main():
                     help="--vote: head reader model (headread_model; assembly by --headread-rules / "
                     "-ties / -bars)")
     ap.add_argument("--vote-graph", default=None, help="--vote: graph reader model (graph_read)")
-    ap.add_argument("--align-check", choices=("off", "report", "on", "narrow"),
+    ap.add_argument("--align-check", choices=("off", "report", "on", "narrow", "place"),
                     default=os.environ.get("INKMAP_ALIGN_CHECK", "off"),
                     help="a reader's word for a bar must come from the reader's bar at that place "
                     "(default: $INKMAP_ALIGN_CHECK, else off = the content alignment alone).  Every "
@@ -633,12 +637,12 @@ def main():
                     "graph reader's segments; null: no place).  narrow: a word of a slid pair is "
                     "open with the reason 'unplaced'; on: also a word in a row of equal bars with "
                     "notes next to a dropped bar (run_n), and a word that an equal-cost alternative "
-                    "changes (ambw) unless its place is ok; report: the entry only.  The place is "
-                    "no veto: homr's note positions are too coarse for it (BWV 248 m. 1 BGA tenor: "
-                    "a bar's notes up to a bar's width off; as a veto it opened 6 + 24 + 22 right "
-                    "accepted bars on BWV held-out, Ricordi and the Taizé photos and no wrong one "
-                    "more, work/round4/align).  The check only withdraws words: in the vote a bar "
-                    "that is open with the words as aligned stays open")
+                    "changes (ambw) unless its place is ok; place: also a word whose place is off, "
+                    "and without a place any undecided pair (amb); report: the entry only.  In "
+                    "'on' the place is no veto: homr's note positions are too coarse for it (BWV "
+                    "248 m. 1 BGA tenor: a bar's notes a bar's width off, the word right; "
+                    "work/round4/align).  The check only withdraws words: in the vote a bar that "
+                    "is open with the words as aligned stays open")
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
@@ -1023,7 +1027,7 @@ def main():
                     unplaced = unplaced_word(fl, pl, a.align_check)
                     e_ = result[mine[n]["id"]]
                     e_["align"] = {"place": pl, **fl, "unplaced": unplaced}
-                    if unplaced and a.align_check in ("on", "narrow"):
+                    if unplaced and a.align_check != "report":
                         # not the reader's bar at this place: no word (the vote: open).  "was":
                         # the word before, so that the vote only withdraws support (a bar that
                         # was open with this word stays open: reader_vote.vote_job)
