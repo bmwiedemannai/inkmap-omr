@@ -29,19 +29,19 @@ def test_slide_along_a_row_of_whole_notes():
     idx = J.align(reading, template)
     assert idx == [2, 3, None, None], idx
     notes = J.align_notes(reading, template, idx)
-    assert [s for _a, _w, s in notes] == [True, True, False, False], notes
+    assert [f["slid"] for f in notes] == [True, True, False, False], notes
 
 
 def test_plain_staff_is_decided():
     reading = [A, C, B, E, G]
     idx = J.align(reading, reading)
     assert idx == [0, 1, 2, 3, 4]
-    assert J.align_notes(reading, reading, idx) == [(False, False, False)] * 5
+    assert not any(v for f in J.align_notes(reading, reading, idx) for v in f.values())
     # one bar the reader reads differently: still one alignment, nothing slid
     other = [A, C, E, E, G]
     idx = J.align(other, reading)
     assert idx == [0, 1, 2, 3, 4]
-    assert J.align_notes(other, reading, idx) == [(False, False, False)] * 5
+    assert not any(v for f in J.align_notes(other, reading, idx) for v in f.values())
 
 
 def test_extra_bar_in_a_row_of_equal_bars_is_ambiguous():
@@ -50,17 +50,37 @@ def test_extra_bar_in_a_row_of_equal_bars_is_ambiguous():
     notes = J.align_notes(reading, template, idx)
     # which A is the extra one is not known: the A bars are ambiguous (same word either way),
     # the bar after the row is not
-    assert [a for a, _w, _s in notes] == [True, True, False], notes
-    assert [w for _a, w, _s in notes] == [False, False, False], notes
+    assert [f["amb"] for f in notes] == [True, True, False], notes
+    assert [f["ambw"] for f in notes] == [False, False, False], notes
+    assert [f["run"] for f in notes] == [True, True, False], notes
     # the reader skips a bar next to a differing one: the alternative gives another word
     reading, template = [A, C], [A, B, C]
     idx = J.align(reading, template)
     assert idx == [0, None, 1]
-    assert J.align_notes(reading, template, idx) == [(False, False, False)] * 3
-    reading, template = [A, B, A], [A, A]
+    assert not any(v for f in J.align_notes(reading, template, idx) for v in f.values())
+
+
+def test_row_of_equal_bars_next_to_a_dropped_bar():
+    """The reader reads X G G G, the reading G G G (its first G wrong, its last bar missing): one
+    alignment, no slide by the pattern, but the row may stand one place off."""
+    reading, template = [A, G, G, G, C], [G, G, G, C]
     idx = J.align(reading, template)
+    assert idx == [1, 2, 3, 4]
     notes = J.align_notes(reading, template, idx)
-    assert notes[0] == (False, False, False) and notes[1][0] is False, notes
+    assert [f["run"] for f in notes] == [True, True, True, False], notes
+    assert not any(f["amb"] or f["slid"] for f in notes), notes
+    # a pair that differs between the dropped bar and the row holds nothing; an equal pair does
+    reading, template = [A, B, G, G], [E, G, G]
+    notes = J.align_notes(reading, template, J.align(reading, template))
+    assert [f["run"] for f in notes][1:] == [True, True], notes
+    reading, template = [A, C, G, G], [C, G, G]
+    notes = J.align_notes(reading, template, J.align(reading, template))
+    assert [f["run"] for f in notes] == [False, False, False], notes
+    # rows of rests: run, not run_n
+    R = ("R",)
+    reading, template = [A, R, R], [R, R]
+    notes = J.align_notes(reading, template, J.align(reading, template))
+    assert [(f["run"], f["run_n"]) for f in notes] == [(True, False)] * 2, notes
 
 
 def _maps(width, lines):

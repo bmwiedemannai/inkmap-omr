@@ -307,14 +307,19 @@ ALIGN_TOL = 0.5            # --align-check: the centre of the reading's bar may 
 
 def align_notes(reading, template, idx, gap=0.7):
     """--align-check: what the content alignment (align) leaves undecided.  Per template bar j
-    (amb, ambw, slid):
+    a dict of flags:
     amb: another alignment of the same cost pairs bar j with another reader bar or with none
       (a row of equal bars where one side has a bar more: which one is extra is not known);
     ambw: such an alternative gives bar j another word (another reading, or none);
     slid: bar j is paired, and the alignment drops a reader bar before it and a template bar
       after it or the other way round: every pair in between lies one place off on one side
       (two differing bars cost more than two gaps, so a row of equal bars slides onto the
-      neighbours' places: Ricordi m. 1 S 43, 24 Dec 2026)."""
+      neighbours' places: Ricordi m. 1 S 43, 24 Dec 2026);
+    run: bar j is paired with a reader bar that stands in a row of two or more equal reader
+      bars, and a dropped bar (of either side) lies inside the row or next to it, pairs that
+      differ counted as no hold: the row may stand one place off and still agree (the reader
+      reads X G G G, the reading G G G and misses the last bar: its wrong first G meets the
+      reader's second bar); run_n: the same for a row of bars with notes (not of rests)."""
     def dist(x, y):
         if x == y:
             return 0.0
@@ -344,6 +349,18 @@ def align_notes(reading, template, idx, gap=0.7):
     total, eps = fw[n][m], 1e-9
     lone_r = sorted(set(range(n)) - {i for i in idx if i is not None})
     lone_t = [j for j in range(m) if idx[j] is None]
+    # the alignment as a row of steps in order: a pair (hold: its bars are equal) or a dropped bar
+    steps, at, i = [], {}, 0
+    for j in range(m):
+        if idx[j] is None:
+            steps.append("gap")
+            continue
+        steps += ["gap"] * (idx[j] - i)
+        at[j] = len(steps)
+        steps.append("hold" if reading[idx[j]] == template[j] else "pair")
+        i = idx[j] + 1
+    steps += ["gap"] * (n - i)
+    by_i = {i0: j for j, i0 in enumerate(idx) if i0 is not None}
     out = []
     for j in range(m):
         opts = {i for i in range(n)
@@ -356,7 +373,23 @@ def align_notes(reading, template, idx, gap=0.7):
         slid = i0 is not None and (
             (any(i < i0 for i in lone_r) and any(t > j for t in lone_t)) or
             (any(t < j for t in lone_t) and any(i > i0 for i in lone_r)))
-        out.append((amb, ambw, slid))
+        run = False
+        if i0 is not None:
+            r0 = r1 = i0
+            while r0 > 0 and reading[r0 - 1] == reading[i0]:
+                r0 -= 1
+            while r1 + 1 < n and reading[r1 + 1] == reading[i0]:
+                r1 += 1
+            if r1 > r0:
+                ps = [at[by_i[k]] for k in range(r0, r1 + 1) if k in by_i]
+                p0, p1 = min(ps), max(ps)
+                run = "gap" in steps[p0:p1 + 1] or any(k in lone_r for k in range(r0, r1 + 1))
+                for q, step in ((p0 - 1, -1), (p1 + 1, 1)):
+                    while 0 <= q < len(steps) and steps[q] == "pair":
+                        q += step
+                    run = run or (0 <= q < len(steps) and steps[q] == "gap")
+        out.append({"amb": amb, "ambw": ambw, "slid": slid, "run": run,
+                    "run_n": run and reading[i0] != ("R",)})
     return out
 
 
@@ -961,7 +994,8 @@ def main():
                     result[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
                 if notes_al is not None:
-                    amb, ambw, slid = notes_al[numbers.index(n)]
+                    fl = notes_al[numbers.index(n)]
+                    amb, ambw, slid = fl["amb"], fl["ambw"], fl["slid"]
                     xs_ = [nt["x"] for nt in mine[n]["notes"]
                            if not nt.get("rest") and nt.get("x") is not None] or \
                           [nt["x"] for nt in mine[n]["notes"] if nt.get("x") is not None]
@@ -974,8 +1008,7 @@ def main():
                     loose = (ambw if a.align_check == "narrow" else amb) or slid
                     unplaced = pl == "off" or (pl is None and loose)
                     e_ = result[mine[n]["id"]]
-                    e_["align"] = {"place": pl, "amb": amb, "ambw": ambw, "slid": slid,
-                                   "unplaced": unplaced}
+                    e_["align"] = {"place": pl, **fl, "unplaced": unplaced}
                     if unplaced and a.align_check in ("on", "narrow"):
                         # not the reader's bar at this place: no word (the vote: open).  "was":
                         # the word before, so that the vote only withdraws support (a bar that
