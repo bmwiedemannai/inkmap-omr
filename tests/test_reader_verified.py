@@ -37,7 +37,13 @@ def test_joined_and_one_voice():
 
 def test_notes_target():
     assert V.notes_target([], F(4)) == ("R",)
-    assert V.notes_target([(F(0), 60, F(2)), (F(3), 62, F(1))], F(4)) == ((F(0), 60, F(2)), (F(3), 62, F(1)))
+    # the rests between and after the notes are part of the target (the automaton writes no other rest)
+    assert V.notes_target([(F(0), 60, F(2)), (F(3), 62, F(1))], F(4)) == \
+        ((F(0), 60, F(2)), (F(2), None, F(1)), (F(3), 62, F(1)))
+    assert V.notes_target([(F(1), 60, F(1))], F(4)) == ((F(0), None, F(1)), (F(1), 60, F(1)), (F(2), None, F(2)))
+    from inkmap_omr import reader_n9
+    for ns in ([(F(0), 60, F(2))], [(F(1, 2), 60, F(1, 2)), (F(3), 62, F(1))], []):
+        assert V.notes_target(ns, F(4)) == reader_n9.notes_target(ns, F(4))
     assert V.notes_target([(F(0), 60, F(5))], F(4)) is None                 # longer than the bar
 
 
@@ -48,6 +54,16 @@ def test_read_back_matches_word():
     back, _ = T.to_measures(bars, "treble", 0, F(4), None)
     lab = sorted((F(e[0]), e[1], F(e[2]), bool(e[3])) for e in back[0] if e[1] is not None)
     assert lab == V.parse_word("0:67/1.5~ 1.5:67/0.5 2:69/2~"), lab
+
+
+def test_label_fill():
+    def bar(text):
+        return T.parse(("clef:treble key:0 " + text + " |").split())[3][0]
+    assert V.label_fill(bar("p2 d2")) == F(2)                                # no closing rest: half a 4/4 bar
+    assert V.label_fill(bar("p2 d2 r d2")) == F(4)
+    assert V.label_fill(bar("p2 d4 . p3 d8 r d4 r d4")) == F(4)
+    assert V.label_fill(bar("p2 d8 t3 p3 d8 t3 p4 d8 t3 r d4 r d2")) == F(4)
+    assert V.label_fill(bar("r d1")) is None                                 # a whole-bar rest fills any metre
 
 
 if __name__ == "__main__":

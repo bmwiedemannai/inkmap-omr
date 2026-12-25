@@ -24,6 +24,10 @@ reader_finetune.py, headread build and graph_labels take them unchanged (--real 
            (which rests are printed, accidentals, fermatas) is written by the label model
   check 2  the decoded label of a target bar, read back, must have the word's notes WITH its ties
            (pieces and tie flags); else the bar is not trained on (forced = false, reason kept)
+  check 3  the label of a trained bar must fill the staff's bar length: the target names the rests
+           between and after the notes, so every rest is written.  (The first build of 25 Dec gave
+           the automaton the notes alone: 1,347 of 10,185 note bars came out without their closing
+           rests, and a reader trained on them failed the vote's fill check; found by the vote test.)
 
 Rows of held-out numbers (`heldout`) go to --out-heldout and never into --out.
 Staves with a clef or key change inside are left out.  Deterministic; every row keeps its counts.
@@ -91,6 +95,9 @@ def one_voice(notes):
 
 
 def notes_target(notes, bar_q):
+    """sorted ((onset, midi, dur), ...) -> automaton target WITH the rests between and after the
+    notes (as reader_n9.notes_target: the automaton writes a rest only where the target has one),
+    ("R",) for an empty bar, None for overlapping notes (a chord) or notes over the bar length."""
     if not notes:
         return ("R",)
     out, on = [], Fraction(0)
@@ -101,9 +108,27 @@ def notes_target(notes, bar_q):
             out.append((on, None, o - on))
         out.append((o, p, d))
         on = o + d
-    if on > bar_q:
+    if on < bar_q:
+        out.append((on, None, bar_q - on))
+    elif on > bar_q:
         return None
-    return tuple((o, p, d) for o, p, d in notes)
+    return tuple(out)
+
+
+def label_fill(bar):
+    """Length in quarters of a parsed label bar (notes, chords and rests in order; grace notes
+    aside), None for a bar that is one whole rest (a whole-bar rest in any metre)."""
+    ev = [e for e in bar if e.get("kind") in ("note", "rest")]
+    if len(ev) == 1 and ev[0]["kind"] == "rest" and ev[0]["value"] == 1 and not ev[0].get("dots"):
+        return None
+    tot = Fraction(0)
+    for e in ev:
+        d = Fraction(4, e["value"]) if e["value"] else Fraction(8)
+        d *= 2 - Fraction(1, 2 ** (e.get("dots") or 0))
+        if e.get("tup"):
+            d *= Fraction(2, 3)
+        tot += d
+    return tot
 
 
 def cmd_labels(a):
@@ -184,7 +209,9 @@ def cmd_labels(a):
                         wy = "chord, two voices or over the bar length"
                 words.append(ev if tg is not None else None)
                 targets.append(tg)
-                template.append(tg if tg is not None else ())
+                # the bar's notes alone (the key the free reading is compared with; no rests)
+                template.append(() if tg is None else ("R",) if tg == ("R",)
+                                else tuple(x for x in tg if x[1] is not None))
                 why.append(wy)
                 stat["bars target" if tg is not None else "bars free: " + wy] += 1
             ntg = sum(1 for x in targets if x is not None)
@@ -241,6 +268,14 @@ def cmd_labels(a):
                     forced[bi] = False
                     why[bi] = "label ties or pieces differ from the word" if notes_eq else "label notes differ from the word"
                     stat["bars masked: " + why[bi]] += 1
+            # check 3: a trained bar fills the staff's bar length (its rests are all written)
+            for bi in range(len(tg)):
+                if forced[bi] and bi < len(pb):
+                    fl = label_fill(pb[bi])
+                    if fl is not None and fl != bar_q:
+                        forced[bi] = False
+                        why[bi] = "label does not fill the bar"
+                        stat["bars masked: " + why[bi]] += 1
             pack = {"ids": ids, "spans": [list(x) for x in spans], "forced": forced,
                     "minp": [round(min(ps[s_:e_ + 1]), 5) for s_, e_ in spans],
                     "free": [all(top[s_:e_ + 1]) for s_, e_ in spans]}
