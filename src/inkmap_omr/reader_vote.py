@@ -305,6 +305,18 @@ def job_checks(m9out, ledger=None):
     return ch
 
 
+NO_START = "no clef/key at system start"
+
+
+def no_start(d, bar):
+    """A bar on a line that prints no clef and got none carried (reader_job: "start" with state
+    "none") is not accepted, whatever the readers agree on: they all stand on a guessed clef and
+    key there.  The decision keeps its opinions; "reason" says why the bar is open."""
+    if (bar.get("start") or {}).get("state") == "none":
+        return dict(d, accepted=False, reason=NO_START)
+    return d
+
+
 def vote_job(outs, rule, ledger=None, homr=True):
     """outs: {reader: reader_job output} with "m9" (the bars are M9's); -> the vote output: M9's
     output with "agrees" = accepted, "why" = the reason of an open bar, per bar "vote" (agree,
@@ -331,6 +343,7 @@ def vote_job(outs, rule, ledger=None, homr=True):
             d0 = decide(rule, was, checks.get(k))
             if not d0["accepted"]:
                 d = dict(d, accepted=False, reason=d0["reason"])
+        d = no_start(d, b)
         nb = {key: v for key, v in b.items() if key not in ("why", "agrees")}
         nb["agrees"] = d["accepted"]
         if not d["accepted"]:
@@ -373,7 +386,7 @@ def rejudge(vote_out, rule):
         bops = {name: op for name, op in b["readers"].items()}
         if any(op.get("homr") is not None for op in bops.values()):
             bops["homr"] = {}
-        d = decide(rule, bops, b.get("checks"))
+        d = no_start(decide(rule, bops, b.get("checks")), b)
         nb = {key: v for key, v in b.items() if key not in ("why", "agrees", "vote")}
         nb["agrees"] = d["accepted"]
         if not d["accepted"]:

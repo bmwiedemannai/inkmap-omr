@@ -73,6 +73,18 @@ A bar without an entry has no reader opinion (no staff found near it, a
 clef the reader cannot write, or no partner in the alignment): that is not
 "agrees".
 
+Lines that print no clef (old prints leave clef and key out on later systems): omrpipe
+carry decides where their clef and key come from and the manifest's bars carry it as
+"start" (omr-service omrpipe/carry.py): {"state": "carried", "clef", "key", "conf",
+"from": {...}} — every reader turns the staff into pitches with that clef and key (a
+clef told by --part-clefs and a key given by --key N still win), so all readers and the
+reading stand on the same carried values; or {"state": "none", "why"} — nothing could
+be carried: every bar of the staff is left open, "why": "no clef/key at system start"
+(with --vote the rule's decision is overruled the same way; the readers' opinions stay
+in "readers").  What the readers agree on under a guessed clef or key is no
+confirmation (Breitkopf 1812, K. 626: 166 of 1,523 accepted bars wrong by a missing
+key, 25 Dec 2026).  Each bar of such a staff has the mark as "start" in the output.
+
 Usage: reader_job.py --manifest out/manifest.json --out out/reader.json
            [--model reader.pt] [--det detector.pt] [--threads 4] [--cache DIR] [--det-runtime onnx]
            [FILE...]
@@ -166,6 +178,31 @@ CONFIRM_MODEL = D.paths.model("synth", "e11c", "model_v4", "reader.pt")
 CLEF = {"G2": "treble", "F4": "bass", "C1": "soprano", "C3": "alto",
         "C4": "tenor", "G2-8": "treble_8"}
 STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+NO_START = "no clef/key at system start"   # why of a bar on a line without clef nothing was carried to
+
+
+def staff_start(bars):
+    """The "start" mark of a staff from its manifest bars (omrpipe carry: the line prints no
+    clef), None where no bar has one.  Bars of one printed line share their mark; where the
+    bars placed on one found staff disagree, nothing is taken as carried."""
+    marks = sorted({json.dumps(b["start"], sort_keys=True) for b in bars if b.get("start")})
+    if not marks:
+        return None
+    if len(marks) > 1:
+        return {"state": "none", "why": "bars of lines with different marks on one staff"}
+    start = json.loads(marks[0])
+    if start.get("state") == "carried" and CLEF.get(start.get("clef")) is None:
+        return {"state": "none", "why": f"the carried clef {start.get('clef')} is not one the reader writes"}
+    return start
+
+
+def no_start(out):
+    """Bars of lines without clef and without a carried one are open: not "agrees"."""
+    for b in out["bars"].values():
+        if (b.get("start") or {}).get("state") == "none" and b.get("agrees"):
+            b["agrees"] = False
+            b["why"] = NO_START
+    return out
 NEAR = 5.0                 # a bar's notes within this many staff spaces of a staff
 MATCH = 4.0                # a found staff and a homr staff: centres this close (spaces);
                            # staffs of a system lie 7 or more spaces apart, centre to centre
@@ -905,7 +942,7 @@ def main():
                     hr_open = [b["open"] for b in r["hr"] if T.parse(["<bos>"] + b["toks"])[3][0]]
                 else:
                     hr_open = None
-                staves.append({"hr_open": hr_open,
+                staves.append({"hr_open": hr_open, "start": staff_start(mine.values()),
                                "part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
@@ -942,8 +979,14 @@ def main():
                 key = keys_of[st["part"]].most_common(1)[0][0]
             else:
                 key = first["key"]
+            start = st["start"]
+            carried = start is not None and start.get("state") == "carried"
+            if carried and not a.key.lstrip("-").isdigit():
+                key = start["key"]                # the key of the system that prints it
             if st["part"] in told:
                 clef = told[st["part"]]           # the manifest's clef for the part
+            elif carried:
+                clef = CLEF[start["clef"]]        # the clef of the system that prints it
             elif a.clef == "own" and clefs_of[st["part"]]:
                 clef = clefs_of[st["part"]].most_common(1)[0][0]
             else:
@@ -987,6 +1030,8 @@ def main():
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
+                if start is not None:
+                    result[mine[n]["id"]]["start"] = start
                 if a.vote:
                     # the clef and key the staff's positions became pitches with (the head
                     # reader's are M9's): reader_vote's +ctx asks an independent reader for them
@@ -1085,6 +1130,7 @@ def main():
                 if b["agrees"] and b.get("heads_ok") is False:
                     out["bars"][k] = dict(b, agrees=False, why="heads")
             out["head_check"] = True
+        no_start(out)
     if has_onsets(man):
         # the reading's bars were rebuilt with the manifest's onsets (homr_bar)
         out["onsets"] = "manifest"
