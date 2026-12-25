@@ -10,11 +10,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from inkmap_omr import reader_vote as V  # noqa: E402
-from inkmap_omr.reader_job import NO_START, no_start, staff_start  # noqa: E402
+from inkmap_omr.reader_job import DOUBT_START, NO_START, no_start, staff_start  # noqa: E402
 
 CARRIED = {"state": "carried", "clef": "C4", "key": -2, "conf": 0.99, "systems_back": 2,
            "from": {"page": 1, "image": "page/p1.png", "system": 0, "staff": 3}}
 NONE = {"state": "none", "why": "another number of staffs on the way back"}
+DOUBT = {"state": "doubt", "why": "a clef inside the line repeats the one in effect", "clef": "F4"}
 
 
 def test_the_mark_of_a_staff():
@@ -54,6 +55,23 @@ def test_the_vote_does_not_accept_a_bar_without_start():
     again = V.rejudge(out, "r6c+tie")
     assert not again["bars"]["P1/s1/b1"]["agrees"] and again["bars"]["P1/s1/b1"]["why"] == NO_START
     assert again["bars"]["P1/s1/b2"]["agrees"]
+
+
+
+
+def test_a_line_whose_clef_is_in_doubt_is_left_open_too():
+    assert staff_start([{"start": DOUBT}, {}]) == DOUBT
+    out = no_start({"bars": {"a": {"agrees": True, "start": DOUBT}, "b": {"agrees": True}}})
+    assert out["bars"]["a"] == {"agrees": False, "why": DOUBT_START, "start": DOUBT} and out["bars"]["b"]["agrees"]
+    m9 = {"model": "m/reader.pt", "model_sha256": "0", "bars": {
+        "P1/s1/b1": bar(True, "A", start=DOUBT), "P1/s1/b2": bar(True, "A")}}
+    others = {name: {"model": name, "model_sha256": "0",
+                     "bars": {k: bar(True, "A") for k in m9["bars"]}} for name in ("v4", "head", "graph")}
+    out = V.vote_job(dict(others, m9=m9), "r6c+tie")
+    b1 = out["bars"]["P1/s1/b1"]
+    assert not b1["agrees"] and b1["why"] == DOUBT_START == V.DOUBT_START and b1["start"] == DOUBT
+    assert out["bars"]["P1/s1/b2"]["agrees"]
+    assert not V.rejudge(out, "r6c+tie")["bars"]["P1/s1/b1"]["agrees"]
 
 
 if __name__ == "__main__":

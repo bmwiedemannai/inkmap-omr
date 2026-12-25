@@ -81,7 +81,10 @@ clef told by --part-clefs and a key given by --key N still win), so all readers 
 reading stand on the same carried values; or {"state": "none", "why"} — nothing could
 be carried: every bar of the staff is left open, "why": "no clef/key at system start"
 (with --vote the rule's decision is overruled the same way; the readers' opinions stay
-in "readers").  What the readers agree on under a guessed clef or key is no
+in "readers"); or {"state": "doubt", "why", ...} — the line prints a clef but its reading
+does not stand on it (the clef model and the reading differ, or a second clef repeats
+the one in effect): read as always, every bar left open, "why": "clef at system start in
+doubt".  What the readers agree on under a guessed clef or key is no
 confirmation (Breitkopf 1812, K. 626: 166 of 1,523 accepted bars wrong by a missing
 key, 25 Dec 2026).  Each bar of such a staff has the mark as "start" in the output.
 
@@ -179,6 +182,8 @@ CLEF = {"G2": "treble", "F4": "bass", "C1": "soprano", "C3": "alto",
         "C4": "tenor", "G2-8": "treble_8"}
 STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 NO_START = "no clef/key at system start"   # why of a bar on a line without clef nothing was carried to
+DOUBT_START = "clef at system start in doubt"   # ... on a line whose reading does not stand on its printed clef
+OPEN_START = {"none": NO_START, "doubt": DOUBT_START}
 
 
 def staff_start(bars):
@@ -197,11 +202,13 @@ def staff_start(bars):
 
 
 def no_start(out):
-    """Bars of lines without clef and without a carried one are open: not "agrees"."""
+    """Bars of lines without clef and without a carried one, and of lines whose clef is in
+    doubt, are open: not "agrees"."""
     for b in out["bars"].values():
-        if (b.get("start") or {}).get("state") == "none" and b.get("agrees"):
+        why = OPEN_START.get((b.get("start") or {}).get("state"))
+        if why and b.get("agrees"):
             b["agrees"] = False
-            b["why"] = NO_START
+            b["why"] = why
     return out
 NEAR = 5.0                 # a bar's notes within this many staff spaces of a staff
 MATCH = 4.0                # a found staff and a homr staff: centres this close (spaces);

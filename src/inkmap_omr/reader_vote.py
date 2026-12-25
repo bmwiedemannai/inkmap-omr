@@ -306,14 +306,18 @@ def job_checks(m9out, ledger=None):
 
 
 NO_START = "no clef/key at system start"
+DOUBT_START = "clef at system start in doubt"
+OPEN_START = {"none": NO_START, "doubt": DOUBT_START}
 
 
 def no_start(d, bar):
     """A bar on a line that prints no clef and got none carried (reader_job: "start" with state
     "none") is not accepted, whatever the readers agree on: they all stand on a guessed clef and
-    key there.  The decision keeps its opinions; "reason" says why the bar is open."""
-    if (bar.get("start") or {}).get("state") == "none":
-        return dict(d, accepted=False, reason=NO_START)
+    key there.  The same for a line whose reading does not stand on the clef it prints (state
+    "doubt").  The decision keeps its opinions; "reason" says why the bar is open."""
+    why = OPEN_START.get((bar.get("start") or {}).get("state"))
+    if why:
+        return dict(d, accepted=False, reason=why)
     return d
 
 
