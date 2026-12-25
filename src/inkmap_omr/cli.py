@@ -34,6 +34,7 @@ COMMANDS = {
     "reader-confirm": ("reader_confirm", "a second reader confirms the agreement with homr"),
     "reader-jobreal": ("reader_jobreal", "real-scan labels from a job's readings"),
     "reader-n9": ("reader_n9", "real-scan labels from the N9 print registration"),
+    "reader-verified": ("reader_verified", "real-scan labels from verified bar readings on a checked skeleton"),
     "reader-orchlabels": ("reader_orchlabels", "labels of full-score staves, with marks"),
     "reader-lymarks": ("reader_lymarks", "marks of a checked text into real-scan labels"),
     "reader-petersmarks": ("reader_petersmarks", "marks of a marks layer into real-scan labels"),
