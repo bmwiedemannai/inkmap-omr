@@ -117,6 +117,29 @@ def test_bar_places():
     assert H.bar_places(t[:6] + ["p4", "d4"]) == ([0, 1], 2)        # no closing barline
 
 
+def test_range_count_leaves_out_the_neighbour_staff():
+    """heads_in_range (strand vetoes): a full-score strip shows the heads of the staff above; the
+    strip count takes them, the range count only the heads near the reading's own."""
+    from inkmap_omr import reader_tokens as T
+    m = strip([40 + 30 * i for i in range(4)], [500])
+    for x in (60, 120, 180):                       # heads of the staff above, 6.5 spaces up
+        m[0, 9:15, x:x + 8] = 0
+        m[2, 9:15, x:x + 8] = 255
+    assert H.head_counts(m, 2) == [7, 0]           # the production count: every head of the strip
+    rng = H.head_ranges(m, 2)
+    assert [sum(k for _y, k in b) for b in rng] == [7, 0]
+    bars = T.parse(["<bos>", "ctx:2/4", "clef:treble", "key:0"] + ["p4", "d8"] * 4 + ["|", "r", "d2", "|"])[3]
+    assert H.heads_in_range(rng[0], bars[0], m.shape[1]) == 4 == H.reading_heads(bars[0])
+    assert H.heads_in_range(rng[1], bars[1], m.shape[1]) is None        # no head in the reading
+    # a run one note short is still found: the missing head has the run's height
+    short = T.parse(["<bos>", "ctx:2/4", "clef:treble", "key:0"] + ["p4", "d8"] * 3 + ["|"])[3][0]
+    assert H.heads_in_range(rng[0], short, m.shape[1]) == 4 != H.reading_heads(short)
+    # the margin: a head two positions above the reading's highest counts, one six spaces up not
+    hi = T.parse(["<bos>", "ctx:2/4", "clef:treble", "key:0", "p6", "d4", "p4", "d4", "|"])[3][0]
+    assert H.heads_in_range([(64.0, 1), (56.0, 1), (48.0, 1), (8.0, 1)], hi, 128) == 3
+    assert H.head_ranges(strip([40], [200, 300, 400]), 2) is None       # the barlines do not fit
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

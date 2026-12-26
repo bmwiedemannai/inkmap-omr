@@ -27,6 +27,7 @@ SURE = 128
 MIN_AREA = 0.3
 SIDE = 1.3
 RUN_MIN = 3
+RANGE = 1.5     # head_ranges / heads_in_range: staff spaces beyond the reading's lowest / highest head
 
 
 def ink_heads(maps):
@@ -46,6 +47,27 @@ def ink_heads(maps):
     return out, cls, sp
 
 
+def head_blobs(maps):
+    """the head components of a strip with their heights: ([(x centre, y centre, count, y0, y1)],
+    class map, staff space, bar edges, (bottom line of the staff above, top line of the staff
+    below) as rows of the strip or None (reader_unexplained.neighbours))."""
+    import cv2
+    from .reader_unexplained import bar_edges, neighbours
+    sp = maps.shape[1] / 16
+    cls = maps.argmax(0)
+    sure = maps.max(0) >= SURE
+    mask = np.isin(cls, HEADS) & sure
+    n, _, st, cen = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    out = []
+    for i in range(1, n):
+        _x, y, w, h, a = st[i]
+        if a < MIN_AREA * sp * sp:
+            continue
+        out.append((float(cen[i][0]), float(cen[i][1]), max(1, round(w / (SIDE * sp))),
+                    int(y), int(y + h)))
+    return out, cls, sp, list(bar_edges(cls, sp)), neighbours(cls, sp)
+
+
 def head_counts(maps, n_bars):
     """detector heads per bar of a staff read with n_bars bars, or None."""
     from .reader_unexplained import bar_edges
@@ -55,6 +77,37 @@ def head_counts(maps, n_bars):
         return None
     cuts = [0] + edges + [maps.shape[2]]
     return [sum(k for x, k in blobs if cuts[b] <= x < cuts[b + 1]) for b in range(n_bars)]
+
+
+def head_ranges(maps, n_bars):
+    """the head blobs of every bar of a staff read with n_bars bars with their heights:
+    [[(y centre in strip rows, count)]] per bar, or None (as head_counts)."""
+    blobs, _cls, _sp, edges, _nb = head_blobs(maps)
+    if len(edges) not in (n_bars, n_bars - 1):
+        return None
+    cuts = [0] + edges + [maps.shape[2]]
+    return [[(y, k) for x, y, k, _y0, _y1 in blobs if cuts[b] <= x < cuts[b + 1]]
+            for b in range(n_bars)]
+
+
+def heads_in_range(bar_blobs, events, height, margin=RANGE):
+    """detector heads of one bar (head_ranges) within margin staff spaces of the lowest and the
+    highest head of the reading's bar (events: reader_tokens.parse; staff position 4 = the middle
+    line = the strip's middle row, height = the strip's rows = 16 staff spaces), or None for a bar
+    whose reading has no head.  Measured 26 Dec 2026 (work/vetoes/REPORT.md): the heads of the
+    neighbour staves of a full score and text ink stand in the strip; counted over the whole
+    strip a right count was flagged in 87 of 137 checked bars of two full-score sets, with the
+    range in 5, and M's wrong counts were found in 24 of 27 against 20; on the NBA held-out
+    staves 0 of 206 right counts flagged against 22, all 34 wrong counts found by both."""
+    ps = [h[0] for e in events if e.get("kind") == "note" and not e.get("grace")
+          for h in (e.get("heads") or [])]
+    if not ps:
+        return None
+    sp = height / 16
+    mid = height / 2
+    lo = mid - (max(ps) - 4) * sp / 2 - margin * sp
+    hi = mid - (min(ps) - 4) * sp / 2 + margin * sp
+    return sum(k for y, k in bar_blobs if lo <= y <= hi)
 
 
 def bar_places(tokens):

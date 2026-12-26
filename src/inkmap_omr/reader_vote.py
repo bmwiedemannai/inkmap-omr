@@ -94,7 +94,25 @@ PRESETS = {
     "r4t": "m9;2:v4,head@0.98,graph",
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
-FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc")
+FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit")
+# +hrange (strand vetoes, 26 Dec 2026): the head count veto counts only the detector's heads within
+# ink_heads.RANGE staff spaces of the reading's lowest and highest head (reader_job "heads_rng_ok"),
+# not every head of the strip: a reader strip is 16 staff spaces high and shows the heads of the
+# neighbour staves of a full score, and text.  checks: "heads" = the range count's verdict,
+# "heads_all" = the production count's.
+# +lfit: the ledger veto leaves out a note whose printed height does not fit its pitch in the bar's
+# clef on the staff the check took (reader_job.LEDGER_FIT staff spaces): there the check compares
+# the ledger lines of another place (the height of another head of a chord, a neighbour staff).
+# checks: "ledger" = that verdict, "ledger_all" = the production one.
+# +tieg / +tie2 (strand vetoes, 26 Dec 2026; with +tie): a tie objection of one tie reader alone is
+# overruled when the other tie reader and M9 both have homr's notes and homr's ties (three
+# readings of the ties against one).  +tieg: only the graph reader's objection can be overruled;
+# +tie2: the head reader's too.  The decision then says "overruled": "tie:READER".
+# Measured (work/vetoes/REPORT.md; gate sets, the verified pages ho and np, 14,866 bars): accepted
+# right bars +52 (+hrange), +33 (+lfit) on ho and np and +15 / +22 on the gate sets, +30 (+tieg) or
+# +50 (+tie2) and +12 / +21, no accepted wrong bar more on any set; the four wrong gate bars the
+# ledger veto catches stay open.  All off by default.
+TIE_OVER = {"tieg": ("graph",), "tie2": ("graph", "head")}
 # +fill / +fillc (round 5, 26 Dec 2026): the readers whose own fill check (reader_job "fill_ok": the
 # reader's bar has the part's usual length) is an opinion on homr's bar: the two sequence readers,
 # whose fill checks are the production ones (M9's fill_bad, v4's confirm_fill_ok).
@@ -122,6 +140,10 @@ def parse_rule(spec):
     body = strip(PRESETS.get(body, body))      # a preset name may carry flags too ("r1c+tie")
     if len({"tie", "tie1", "tiem", "tieall"} & flags) > 1:
         raise ValueError(f"vote rule {spec!r}: one tie flag at most")
+    if {"tieg", "tie2"} & flags and "tie" not in flags:
+        raise ValueError(f"vote rule {spec!r}: +tieg / +tie2 need +tie")
+    if {"tieg", "tie2"} <= flags:
+        raise ValueError(f"vote rule {spec!r}: +tieg or +tie2, not both")
     spec = body + "".join(f"+{f}" for f in sorted(flags))
     ctx = "ctx" in flags
 
@@ -150,8 +172,12 @@ def parse_rule(spec):
     if len(set(names)) != len(names):
         raise ValueError(f"vote rule {spec!r}: a reader named twice")
     tie = next((f for f in ("tie", "tie1", "tiem", "tieall") if f in flags), None)
+    over = next((TIE_OVER[f] for f in ("tieg", "tie2") if f in flags), None)
     return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie,
-            "fill": "fill" in flags, "fillc": "fillc" in flags}
+            "fill": "fill" in flags, "fillc": "fillc" in flags,
+            **({"tie_over": over} if over else {}),
+            **({"hrange": True} if "hrange" in flags else {}),
+            **({"lfit": True} if "lfit" in flags else {})}
 
 
 def own_status(op, thr):
@@ -255,6 +281,7 @@ def decide(rule, ops, checks=None):
         if ok:
             agree.append(r)
     accepted = not reasons
+    overruled = None
     names = {r for r, _ in rule["all"] + rule["any"]}
     if accepted and checks:
         # M9's checks where M9's reading is the accepted one; ledger (homr's notes) for rules
@@ -273,6 +300,15 @@ def decide(rule, ops, checks=None):
         tr = [r for r in TIE_READERS[rule["tie"]] if r in ops and not ops[r].get("open")
               and ops[r].get("homr") and ops[r].get("homr_t") is not None]
         bad = [r for r in tr if ops[r]["homr_t"] is False]
+        if len(bad) == 1 and bad[0] in (rule.get("tie_over") or ()):
+            # +tieg / +tie2: one tie reader alone against homr's ties, the other tie reader and
+            # M9 with homr's notes and ties: the objection is overruled
+            def with_homr(r):
+                return r in ops and not ops[r].get("open") and ops[r].get("homr") \
+                    and ops[r].get("homr_t") is True
+            other = [r for r in TIE_READERS["tie"] if r != bad[0]]
+            if all(with_homr(r) for r in other + ["m9"]):
+                overruled, bad = "tie:" + bad[0], []
         if bad:
             accepted, reasons = False, ["tie:" + ",".join(bad)]
         elif rule["tie"] == "tie1" and not tr:
@@ -297,7 +333,8 @@ def decide(rule, ops, checks=None):
     cs = [conf_of(r) for r in used if conf_of(r) is not None]
     return {"accepted": accepted, "agree": agree,
             "reason": "accepted" if accepted else ";".join(reasons),
-            "conf": round(min(cs), 4) if cs else None, "status": dict(sorted(st.items()))}
+            "conf": round(min(cs), 4) if cs else None, "status": dict(sorted(st.items())),
+            **({"overruled": overruled} if overruled and accepted else {})}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -332,10 +369,13 @@ def job_opinions(out, homr=True, fill=False):
     return ops
 
 
-def job_checks(m9out, ledger=None, fill=False):
+def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
     """per bar of M9's reader_job output: {"fill", "heads", "ledger"}; ledger: {bar id: bool}
     (reader_job's ledger_bad), else recovered from M9's why "ledger".  fill (+fill rules): also
-    "homr_fill", reader_job's verdict on homr's own bar length (homr_fill())."""
+    "homr_fill", reader_job's verdict on homr's own bar length (homr_fill()).  hrange (+hrange):
+    "heads" = the range count's verdict (M9's "heads_rng_ok"), "heads_all" the production one.
+    ledger_fit (+lfit; {bar id: bool}, the check without the notes whose height does not fit):
+    "ledger" = that verdict, "ledger_all" the production one."""
     ch = {}
     for k, b in m9out["bars"].items():
         lb = ledger.get(k) if ledger is not None else (b.get("why") == "ledger" or None)
@@ -343,6 +383,13 @@ def job_checks(m9out, ledger=None, fill=False):
                  "ledger": bool(lb) if lb is not None else None}
         if fill:
             ch[k]["homr_fill"] = b.get("homr_fill")
+        if hrange:
+            ch[k]["heads_all"] = ch[k]["heads"]
+            ch[k]["heads"] = b.get("heads_rng_ok")
+        if ledger_fit is not None:
+            ch[k]["ledger_all"] = ch[k]["ledger"]
+            lf = ledger_fit.get(k)
+            ch[k]["ledger"] = bool(lf) if lf is not None else None
     return ch
 
 
@@ -361,6 +408,9 @@ def decide_bar(rule, bops, checks, bar):
         d0 = decide(rule, was, checks)
         if not d0["accepted"]:
             d = dict(d, accepted=False, reason=d0["reason"])
+            d.pop("overruled", None)
+        elif d0.get("overruled") and not d.get("overruled"):
+            d = dict(d, overruled=d0["overruled"])    # the objection overruled was the withdrawn word's
     return no_start(d, bar)
 
 
@@ -376,11 +426,12 @@ def no_start(d, bar):
     "doubt").  The decision keeps its opinions; "reason" says why the bar is open."""
     why = OPEN_START.get((bar.get("start") or {}).get("state"))
     if why:
-        return dict(d, accepted=False, reason=why)
+        d = dict(d, accepted=False, reason=why)
+        d.pop("overruled", None)
     return d
 
 
-def vote_job(outs, rule, ledger=None, homr=True):
+def vote_job(outs, rule, ledger=None, homr=True, ledger_fit=None):
     """outs: {reader: reader_job output} with "m9" (the bars are M9's); -> the vote output: M9's
     output with "agrees" = accepted, "why" = the reason of an open bar, per bar "vote" (agree,
     reason, conf, status) and "readers" (each reader's opinion), "confirm" = v4's agreement with
@@ -390,7 +441,8 @@ def vote_job(outs, rule, ledger=None, homr=True):
     m9 = outs["m9"]
     fill = rule["fill"] or rule["fillc"]
     ops = {name: job_opinions(o, homr=homr, fill=fill) for name, o in outs.items()}
-    checks = job_checks(m9, ledger, fill=rule["fill"])
+    checks = job_checks(m9, ledger, fill=rule["fill"], hrange=rule.get("hrange", False),
+                        ledger_fit=ledger_fit if rule.get("lfit") else None)
     bars = {}
     for k, b in m9["bars"].items():
         bops = {name: ops[name][k] for name in sorted(ops) if k in ops[name]}
@@ -403,6 +455,8 @@ def vote_job(outs, rule, ledger=None, homr=True):
             nb["why"] = d["reason"]
         nb["vote"] = {"agree": d["agree"], "conf": d["conf"], "reason": d["reason"],
                       "status": d["status"]}
+        if d["accepted"] and d.get("overruled"):
+            nb["vote"]["overruled"] = d["overruled"]
         nb["checks"] = checks.get(k)
         nb["readers"] = {name: dict(sorted(op.items())) for name, op in sorted(bops.items())
                          if name != "homr"}
@@ -446,6 +500,8 @@ def rejudge(vote_out, rule):
             nb["why"] = d["reason"]
         nb["vote"] = {"agree": d["agree"], "conf": d["conf"], "reason": d["reason"],
                       "status": d["status"]}
+        if d["accepted"] and d.get("overruled"):
+            nb["vote"]["overruled"] = d["overruled"]
         bars[k] = nb
     res = dict(vote_out, bars=dict(sorted(bars.items())))
     res["vote"] = dict(vote_out["vote"], rule=rule["name"], spec=rule["spec"])

@@ -109,6 +109,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
 from .reader_confirm import confirm  # noqa: E402
+VETO_DEBUG = os.environ.get("INKMAP_VETO_DEBUG") == "on"   # strand vetoes: out["veto_debug"]
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
 
@@ -491,7 +492,10 @@ def bar_spans(maps, n_all, gbars=None):
     return [(int(cuts[b]), int(cuts[b + 1])) for b in range(n_all)]
 
 
-def ledger_mismatch(bar, cls, found, sp):
+LEDGER_FIT = 0.75    # +lfit: staff spaces a head may stand off the height of its pitch
+
+
+def ledger_mismatch(bar, cls, found, sp, dbg=None, fit=None):
     """--ledger-check: does a note of the reading's bar stand off the staff with
     another number of ledger lines than the detector shows?  Per note with a
     pitch off the staff (staff position p > 8 or < 0 in the bar's clef; 0 = bottom
@@ -506,6 +510,7 @@ def ledger_mismatch(bar, cls, found, sp):
     if clef is None or not found:
         return False
     led = cls == 17
+    bad = False
     for n in bar["notes"]:
         if n.get("rest") or not n.get("step") or n.get("x") is None:
             continue
@@ -517,6 +522,11 @@ def ledger_mismatch(bar, cls, found, sp):
         k = int(np.argmin([abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
                            else float("inf") for st in found]))
         c = staff_y(found[k], x)
+        if fit is not None and abs(y - (c - (p - 4) * sp / 2)) > fit * sp:
+            # +lfit: the head does not stand where its pitch is in the bar's clef on this staff
+            # (a note nearer to a neighbour staff of a full score, a clef the manifest bar does
+            # not name, an octave clef): the rows looked at are not its ledger lines.  No opinion.
+            continue
         ya, yb = (int(y - 0.3 * sp), int(c - 2.5 * sp)) if p > 8 else \
             (int(c + 2.5 * sp), int(y + 0.3 * sp))
         rows = led[max(0, ya):min(cls.shape[0], yb + 1)]
@@ -527,9 +537,17 @@ def ledger_mismatch(bar, cls, found, sp):
             for v in (lft.sum(1) >= 3) | (rgt.sum(1) >= 3):
                 seen += bool(v) and not prev
                 prev = bool(v)
+        if dbg is not None:
+            dbg.append({"p": int(p), "need": int(need), "seen": int(seen),
+                        "l": [int(v) for v in lft.sum(1)] if lft.size else [],
+                        "r": [int(v) for v in rgt.sum(1)] if rgt.size else [],
+                        "x": round(float(x), 1), "y": round(float(y), 1), "c": round(float(c), 1),
+                        "sp": round(float(sp), 2)})
         if seen != need:
-            return True
-    return False
+            bad = True
+            if dbg is None:
+                return True
+    return bad
 
 
 def shift_rows(xin, dy):
@@ -775,6 +793,8 @@ def main():
     base = os.path.dirname(os.path.abspath(a.manifest))
     maps_memo = {}                      # image -> class maps, shared by both readers
     ledger_bad = {}                     # bar id -> a ledger-line mismatch (--ledger-check)
+    ledger_fit = {}                     # +lfit: the same without the notes whose height does not fit
+    veto_dbg = {"ledger": {}, "heads": {}}   # INKMAP_VETO_DEBUG=on: what the checks saw
     info = {}
 
     hr_models = {}                      # head reader models by path
@@ -867,7 +887,15 @@ def main():
             found = D.find_staves(staff, sp)
             if a.ledger_check == "on":
                 for b in page["bars"]:
-                    ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp)
+                    if VETO_DEBUG:
+                        ld = []
+                        ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp, dbg=ld)
+                        if ld:
+                            veto_dbg["ledger"][b["id"]] = ld
+                    else:
+                        ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp)
+                    if a.vote and vote_rule.get("lfit"):
+                        ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, sp, fit=LEDGER_FIT)
             # every bar to the found staff nearest to its notes
             placed = defaultdict(list)            # staff index -> bars
             n_placed = 0
@@ -946,6 +974,18 @@ def main():
                     xb = min(cls.shape[1], int(found[k][1] + 1.5 * sp))
                     sx = (xa, maps.shape[2] / max(1, xb - xa))
                 hc = head_counts(maps, n_all) if a.head_check == "on" and prod else None
+                hrng = None
+                if a.vote and vote_rule.get("hrange") and a.head_check == "on" and prod:
+                    from .ink_heads import head_ranges
+                    hrng = head_ranges(maps, n_all)
+                hdbg = None
+                if VETO_DEBUG and a.head_check == "on" and prod:
+                    from .ink_heads import head_blobs
+                    bl, _c, _s, ed, nbr = head_blobs(maps)
+                    hdbg = {"blobs": [[round(x, 1), round(y, 1), k, y0, y1]
+                                      for x, y, k, y0, y1 in bl],
+                            "edges": [int(x) for x in ed], "w": int(maps.shape[2]),
+                            "nb": [None if v is None else int(v) for v in nbr], "n_all": n_all}
                 ink = None
                 if a.ink_report == "on" and prod:
                     ink = ink_by_bar(r, maps, grey)
@@ -973,7 +1013,8 @@ def main():
                                "part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
-                               "heads": hc, "ink": ink, "place": place, "gbars": gbars,
+                               "heads": hc, "hdbg": hdbg, "hrng": hrng, "hrng_h": maps.shape[1],
+                               "ink": ink, "place": place, "gbars": gbars,
                                "spans": spans, "sx": sx})
                 placed_staves += 1
             entry = {"image": page["image"], "staves_found": len(found),
@@ -1082,6 +1123,23 @@ def main():
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
                     result[mine[n]["id"]]["heads_ok"] = \
                         st["heads"][st["place"][i]] == reading_heads(rb[i][0])
+                if st.get("hrng") is not None and run_length(rb[i][0]) >= RUN_MIN:
+                    from .ink_heads import heads_in_range
+                    result[mine[n]["id"]]["heads_rng_ok"] = heads_in_range(
+                        st["hrng"][st["place"][i]], rb[i][0], st["hrng_h"]) \
+                        == reading_heads(rb[i][0])
+                if st.get("hdbg") is not None:
+                    hd = st["hdbg"]
+                    ps = [h_[0] for e in rb[i][0] if e.get("kind") == "note"
+                          and not e.get("grace") for h_ in (e.get("heads") or [])]
+                    cuts = [0] + hd["edges"] + [hd["w"]]
+                    b_ = st["place"][i]
+                    ok_n = len(hd["edges"]) in (hd["n_all"], hd["n_all"] - 1)
+                    veto_dbg["heads"][mine[n]["id"]] = {
+                        "n": reading_heads(rb[i][0]), "run": run_length(rb[i][0]),
+                        "pos": [min(ps), max(ps)] if ps else None, "nb": hd["nb"],
+                        "blobs": [bl_ for bl_ in hd["blobs"]
+                                  if cuts[b_] <= bl_[0] < cuts[b_ + 1]] if ok_n else None}
                 if st["rbs"]:
                     result[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
@@ -1141,11 +1199,14 @@ def main():
                 if k in outs["m9"]["bars"]:
                     outs["m9"]["bars"][k]["homr_fill"] = v
         # the checks are the rule's vetoes: ledger (homr's notes), heads and fill (M9's bar)
-        out = vote_job(outs, vote_rule, ledger=ledger_bad if a.ledger_check == "on" else {})
+        out = vote_job(outs, vote_rule, ledger=ledger_bad if a.ledger_check == "on" else {},
+                       ledger_fit=ledger_fit if a.ledger_check == "on" else {})
         if a.ledger_check == "on":
             out["ledger_check"] = True
         if a.head_check == "on":
             out["head_check"] = True
+        if VETO_DEBUG:
+            out["veto_debug"] = {k: dict(sorted(v.items())) for k, v in veto_dbg.items()}
     else:
         out, t0 = read_with(a.model, t0, hr_path=a.headread)
         if a.confirm != "none":

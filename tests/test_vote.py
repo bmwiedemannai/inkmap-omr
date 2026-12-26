@@ -248,6 +248,99 @@ def test_fill_flags_parse_and_leave_other_rules_alone():
         json.dumps(V.rejudge(full, "homr;2:m9,v4,head,graph+fill"), sort_keys=True)
 
 
+def test_tie_objection_of_one_reader_overruled():
+    """+tieg / +tie2 (strand vetoes): a lone tie objection against the other tie reader and M9."""
+    def op(homr_t, homr=True, **kw):
+        return dict({"reading": "A", "conf": 0.9, "open": None, "homr": homr, "homr_t": homr_t}, **kw)
+    base = "homr;2:m9,v4,head,graph+ctx+tie"
+    # graph alone objects, head and M9 have homr's notes and ties
+    ops = {"homr": {}, "m9": op(True), "v4": op(False), "head": op(True), "graph": op(False)}
+    assert V.decide(V.parse_rule(base), ops)["reason"] == "tie:graph"
+    for flag in ("+tieg", "+tie2"):
+        d = V.decide(V.parse_rule(base + flag), ops)
+        assert d["accepted"] and d["overruled"] == "tie:graph"
+    # head alone objects: only +tie2 overrules
+    ops = {"homr": {}, "m9": op(True), "v4": op(True), "head": op(False), "graph": op(True)}
+    assert V.decide(V.parse_rule(base + "+tieg"), ops)["reason"] == "tie:head"
+    d = V.decide(V.parse_rule(base + "+tie2"), ops)
+    assert d["accepted"] and d["overruled"] == "tie:head"
+    # the objection stands: both object; M9 has other ties; the other tie reader is open, has
+    # other notes or no tie-aware comparison; no M9 bar
+    for ops in (
+            {"homr": {}, "m9": op(True), "v4": op(True), "head": op(False), "graph": op(False)},
+            {"homr": {}, "m9": op(False), "v4": op(True), "head": op(True), "graph": op(False)},
+            {"homr": {}, "m9": op(True), "v4": op(True), "head": op(False), "graph": op(True, open="x")},
+            {"homr": {}, "m9": op(True), "v4": op(True), "head": op(False), "graph": op(True, homr=False)},
+            {"homr": {}, "m9": op(True), "v4": op(True), "head": op(False), "graph": op(None)},
+            {"homr": {}, "v4": op(True), "head": op(True), "graph": op(False)}):
+        for flag in ("+tieg", "+tie2"):
+            d = V.decide(V.parse_rule(base + flag), ops)
+            assert not d["accepted"] and "overruled" not in d, (flag, ops, d)
+    # the flags need +tie and exclude each other; without them nothing changes
+    for bad in ("homr;2:m9,v4,head,graph+tieg", base + "+tieg+tie2"):
+        try:
+            V.parse_rule(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    ops = {"homr": {}, "m9": op(True), "v4": op(True), "head": op(True), "graph": op(True)}
+    assert V.decide(V.parse_rule(base + "+tie2"), ops) == V.decide(V.parse_rule(base), ops)
+    # the vote output names the overruled objection, rejudge keeps it
+    def jb(homr_t):
+        return {"agrees": True, "reading": "A", "reading_t": "A", "conf": 0.9, "fill_ok": True,
+                "homr_t": homr_t}
+    outs = {r: {"model": r, "bars": {"b": jb(r != "graph")}} for r in ("m9", "v4", "head", "graph")}
+    v = V.vote_job(outs, base + "+tieg", ledger={})
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["vote"]["overruled"] == "tie:graph"
+    assert not V.vote_job(outs, base, ledger={})["bars"]["b"]["agrees"]
+    assert V.rejudge(v, base + "+tieg")["bars"]["b"]["vote"]["overruled"] == "tie:graph"
+    assert "overruled" not in V.rejudge(v, base)["bars"]["b"]["vote"]
+    # a word the align check withdrew (open "unplaced") keeps its objection: overruled the same way,
+    # and the vote says so; a line without a trusted clef stays open without the note
+    outs["graph"]["bars"]["b"].update(open="unplaced", agrees=False,
+                                      align={"was": {"agrees": True, "open": None}})
+    v = V.vote_job(outs, base + "+tieg", ledger={})
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["vote"]["overruled"] == "tie:graph"
+    assert V.vote_job(outs, base, ledger={})["bars"]["b"]["why"] == "tie:graph"
+    outs["m9"]["bars"]["b"]["start"] = {"state": "doubt"}
+    v = V.vote_job(outs, base + "+tieg", ledger={})
+    assert not v["bars"]["b"]["agrees"] and "overruled" not in v["bars"]["b"]["vote"]
+
+
+def test_hrange_and_lfit_take_the_narrower_checks():
+    """+hrange / +lfit (strand vetoes): the vote takes reader_job's range head count and the ledger
+    check with the height premise; the production verdicts stay beside them; off by default."""
+    def jb(**kw):
+        return dict({"agrees": True, "reading": "A", "reading_t": "A", "conf": 0.9, "fill_ok": True,
+                     "homr_t": True}, **kw)
+    base = "homr;2:m9,v4,head,graph+ctx+tie"
+    outs = {r: {"model": r, "bars": {"b": jb()}} for r in ("m9", "v4", "head", "graph")}
+    # the strip count is off, the range count fits: open by default, accepted with +hrange
+    outs["m9"]["bars"]["b"].update(heads_ok=False, heads_rng_ok=True)
+    v = V.vote_job(outs, base, ledger={})
+    assert v["bars"]["b"]["why"] == "heads" and "heads_all" not in v["bars"]["b"]["checks"]
+    v = V.vote_job(outs, base + "+hrange", ledger={})
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["heads"] is True \
+        and v["bars"]["b"]["checks"]["heads_all"] is False
+    # the range count is off too: the veto stays; a bar without a range count has no head veto
+    outs["m9"]["bars"]["b"].update(heads_rng_ok=False)
+    assert V.vote_job(outs, base + "+hrange", ledger={})["bars"]["b"]["why"] == "heads"
+    del outs["m9"]["bars"]["b"]["heads_rng_ok"]
+    assert V.vote_job(outs, base + "+hrange", ledger={})["bars"]["b"]["agrees"]
+    # ledger: the production mismatch came from a note whose height does not fit
+    outs["m9"]["bars"]["b"].update(heads_ok=True)
+    v = V.vote_job(outs, base, ledger={"b": True}, ledger_fit={"b": False})
+    assert v["bars"]["b"]["why"] == "ledger" and "ledger_all" not in v["bars"]["b"]["checks"]
+    v = V.vote_job(outs, base + "+lfit", ledger={"b": True}, ledger_fit={"b": False})
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["ledger"] is False \
+        and v["bars"]["b"]["checks"]["ledger_all"] is True
+    v = V.vote_job(outs, base + "+lfit", ledger={"b": True}, ledger_fit={"b": True})
+    assert v["bars"]["b"]["why"] == "ledger"
+    # rejudge of a vote made with the flags decides the same
+    v = V.vote_job(outs, base + "+lfit+hrange", ledger={"b": True}, ledger_fit={"b": False})
+    assert V.rejudge(v, base + "+lfit+hrange")["bars"]["b"]["agrees"]
+
+
 def test_rejudge_keeps_the_align_check_rule():
     """rejudge decides as vote_job: a word the align check withdrew must not open the way."""
     was = {"align": {"was": {"agrees": True, "open": None}}}
