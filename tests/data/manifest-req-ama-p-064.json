@@ -1,0 +1,701 @@
+{
+ "bars": [
+  {
+   "clef": "F4",
+   "id": "P12/s1/b1",
+   "key": -2,
+   "notes": [
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "D",
+     "x": 955,
+     "y": 3583
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "D",
+     "x": 1062,
+     "y": 3475
+    },
+    {
+     "alter": 1,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 1165,
+     "y": 3491
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "D",
+     "x": 1235,
+     "y": 3476
+    },
+    {
+     "alter": 1,
+     "octave": 4,
+     "rest": false,
+     "step": "F",
+     "x": 1308,
+     "y": 3568
+    },
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "G",
+     "x": 1504,
+     "y": 3645
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 1605,
+     "y": 3541
+    },
+    {
+     "alter": 1,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 1699,
+     "y": 3555
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 1805,
+     "y": 3539
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 1902,
+     "y": 3505
+    }
+   ]
+  },
+  {
+   "clef": "F4",
+   "id": "P12/s1/b2",
+   "key": -2,
+   "notes": [
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "C",
+     "x": 2110,
+     "y": 3599
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 2206,
+     "y": 3495
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 2297,
+     "y": 3508
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 2403,
+     "y": 3496
+    },
+    {
+     "alter": -1,
+     "octave": 4,
+     "rest": false,
+     "step": "E",
+     "x": 2500,
+     "y": 3462
+    },
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "A",
+     "x": 2649,
+     "y": 3628
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "A",
+     "x": 2748,
+     "y": 3525
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 2838,
+     "y": 3543
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "A",
+     "x": 2948,
+     "y": 3529
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 3050,
+     "y": 3501
+    }
+   ]
+  },
+  {
+   "clef": "F4",
+   "id": "P12/s1/b3",
+   "key": -2,
+   "notes": [
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "D",
+     "x": 3306,
+     "y": 3697
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "D",
+     "x": 3406,
+     "y": 3591
+    },
+    {
+     "alter": 1,
+     "octave": 3,
+     "rest": false,
+     "step": "C",
+     "x": 3498,
+     "y": 3607
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "D",
+     "x": 3575,
+     "y": 3591
+    },
+    {
+     "alter": 1,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 3682,
+     "y": 3562
+    },
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "G",
+     "x": 3828,
+     "y": 3652
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 4028,
+     "y": 3527
+    },
+    {
+     "alter": 1,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 4079,
+     "y": 3622
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 4156,
+     "y": 3608
+    },
+    {
+     "alter": -1,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 4251,
+     "y": 3579
+    }
+   ]
+  },
+  {
+   "clef": "C4",
+   "id": "P12/s1/b4",
+   "key": -2,
+   "notes": [
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "E",
+     "x": 4486,
+     "y": 3639
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "E",
+     "x": 4588,
+     "y": 3532
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "D",
+     "x": 4682,
+     "y": 3550
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "E",
+     "x": 4783,
+     "y": 3535
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "G",
+     "x": 4888,
+     "y": 3503
+    },
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "A",
+     "x": 5083,
+     "y": 3704
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "A",
+     "x": 5174,
+     "y": 3597
+    },
+    {
+     "alter": 1,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 5275,
+     "y": 3610
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "A",
+     "x": 5346,
+     "y": 3598
+    },
+    {
+     "alter": 1,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 5451,
+     "y": 3566
+    }
+   ]
+  },
+  {
+   "clef": "C4",
+   "id": "P12/s1/b5",
+   "key": -2,
+   "notes": [
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "D",
+     "x": 928,
+     "y": 6930
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "D",
+     "x": 1032,
+     "y": 6825
+    },
+    {
+     "alter": 1,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 1135,
+     "y": 6839
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "D",
+     "x": 1210,
+     "y": 6826
+    },
+    {
+     "alter": 1,
+     "octave": 4,
+     "rest": false,
+     "step": "F",
+     "x": 1318,
+     "y": 6788
+    },
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "G",
+     "x": 1472,
+     "y": 6928
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 1591,
+     "y": 6822
+    },
+    {
+     "alter": 1,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 1692,
+     "y": 6836
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "G",
+     "x": 1807,
+     "y": 6820
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 1914,
+     "y": 6786
+    }
+   ]
+  },
+  {
+   "clef": "F4",
+   "id": "P12/s1/b6",
+   "key": -2,
+   "notes": [
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "C",
+     "x": 2122,
+     "y": 6885
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 2223,
+     "y": 6774
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 2325,
+     "y": 6792
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 2434,
+     "y": 6780
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "E",
+     "x": 2549,
+     "y": 6747
+    },
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "F",
+     "x": 2695,
+     "y": 6951
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 2808,
+     "y": 6842
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "E",
+     "x": 2907,
+     "y": 6857
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 2981,
+     "y": 6840
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "A",
+     "x": 3084,
+     "y": 6811
+    }
+   ]
+  },
+  {
+   "clef": "F4",
+   "id": "P12/s1/b7",
+   "key": -2,
+   "notes": [
+    {
+     "alter": -1,
+     "octave": 2,
+     "rest": false,
+     "step": "B",
+     "x": 3313,
+     "y": 6903
+    },
+    {
+     "alter": -1,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 3418,
+     "y": 6795
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "A",
+     "x": 3495,
+     "y": 6815
+    },
+    {
+     "alter": -1,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 3575,
+     "y": 6797
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "D",
+     "x": 3678,
+     "y": 6765
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "C",
+     "x": 3826,
+     "y": 6895
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 3928,
+     "y": 6785
+    },
+    {
+     "alter": -1,
+     "octave": 3,
+     "rest": false,
+     "step": "B",
+     "x": 4005,
+     "y": 6798
+    },
+    {
+     "alter": 0,
+     "octave": 4,
+     "rest": false,
+     "step": "C",
+     "x": 4114,
+     "y": 6785
+    },
+    {
+     "alter": -1,
+     "octave": 4,
+     "rest": false,
+     "step": "E",
+     "x": 4226,
+     "y": 6749
+    }
+   ]
+  },
+  {
+   "clef": "F4",
+   "id": "P12/s1/b8",
+   "key": -2,
+   "notes": [
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "F",
+     "x": 4465,
+     "y": 6952
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 4563,
+     "y": 6845
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "E",
+     "x": 4662,
+     "y": 6860
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 4741,
+     "y": 6844
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "A",
+     "x": 4832,
+     "y": 6815
+    },
+    {
+     "alter": 0,
+     "octave": 2,
+     "rest": false,
+     "step": "D",
+     "x": 5012,
+     "y": 6989
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "D",
+     "x": 5123,
+     "y": 6875
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "C",
+     "x": 5195,
+     "y": 6888
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "D",
+     "x": 5274,
+     "y": 6873
+    },
+    {
+     "alter": 0,
+     "octave": 3,
+     "rest": false,
+     "step": "F",
+     "x": 5383,
+     "y": 6845
+    }
+   ]
+  }
+ ],
+ "source": "omr-service assemble on homr's reading of the same page: the bars of part 12 (Bassi)"
+}

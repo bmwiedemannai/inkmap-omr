@@ -267,6 +267,44 @@ def clef_unchecked(start, starts, homr, confirmed):
     return None
 
 
+def clefs_inside(bars):
+    """--checked-clef: does homr's reading change clef inside one line?  bars: the manifest bars
+    of the line ({bar number: bar}, the bars of one found staff).  -> None (every bar stands on
+    one clef; an octave clef counts as its clef), else {bar number: the reader's name of its
+    clef (None: one the reader cannot write)}.  The manifest gives a bar the clef in force at
+    its first note (omr-service assemble), so a change in the middle of a bar shows from the
+    next bar on.  homr's layout names the changes too ("start": "clefs_inside"), but not where
+    they are, and those of the lower staff of a grand staff not at all."""
+    names = {n: CLEF.get(b.get("clef")) for n, b in bars.items()}
+    if len({plain_clef(c) for c in names.values()}) <= 1:
+        return None
+    return names
+
+
+def clef_passes(told, start, own, homr, mode, checked, starts, seen, sid, bars=None):
+    """The clef(s) one line is turned into pitches with (read_steps' second step): a list of
+    checked_ctx's result + (the bar numbers it holds for; None = every bar of the line).
+    One entry, but for a line that takes homr's checked clef though homr's reading changes
+    clef inside it (clefs_inside): what was checked is the clef at the line's START, so only
+    the bars before the first change take it; the bars from the first change on are read as
+    without the option (the reader's own clef) and say why: "ctx_unchecked" clefs_inside.
+    Before 26 Dec 2026 such a line was read in homr's start clef as a whole (Mozart Requiem AMA
+    p. 64, Bassi: tenor clef, bass clef from the second bar on; four readers a fifth up in the
+    bass bars, which the vote had accepted without the option)."""
+    one = checked_ctx(told, start, own, homr, mode, checked, starts, seen, sid)
+    inside = clefs_inside(bars) if one[1] == "homr" and bars else None
+    if inside is None:
+        return [one + (None,)]
+    first = plain_clef(inside[min(inside)])
+    head = set()
+    for n in sorted(inside):
+        if plain_clef(inside[n]) != first:
+            break
+        head.add(n)
+    clef0, src0 = staff_clef(told, start, own, homr, mode)
+    return [one + (head,), (clef0, src0, one[2], one[3], "clefs_inside", set(inside) - head)]
+
+
 def clef_confirmed(homr, sid, seen):
     """--checked-clef confirmed: do the job's readers witness homr's clef on the line itself?
     seen: {reader: {"line": {staff id: the clef the reader read at this staff's start, None =
@@ -876,7 +914,9 @@ def main():
                     "clef/key without the option), 'ctx_line' (the clef the reader read on this "
                     "line itself, null = none) and, where the line is not read with the checked "
                     "clef, why: 'ctx_unchecked' (mark:STATE / no_layout / no_line_starts / "
-                    "no_homr_clef / unconfirmed).  The key is the reading's already (--key).  "
+                    "no_homr_clef / unconfirmed / clefs_inside: the bars from the first clef change "
+                    "inside the line on, by homr's reading; the checked clef is the one at the "
+                    "line's start).  The key is the reading's already (--key).  "
                     "confirmed: homr's clef only where the job's independent readers (M9, v4, "
                     "graph) witness it on the line itself: at least one of them reads that clef at "
                     "this staff's start and none reads another one there (the graph reader's "
@@ -1304,7 +1344,8 @@ def main():
                 clefs_of[st["part"]][st["own_clef"]] += 1
         seen, t0 = yield {"part": clefs_of,
                           "line": {st["sid"]: st["own_line"] for st in staves}}, t0
-        for st in staves:
+        work = [(st, 0) for st in staves]         # (staff, its pass: clef_passes)
+        for st, k in work:
             mine, rb, lens = st["mine"], st["rb"], st["lens"]
             first = mine[min(mine)]
             if a.key.lstrip("-").isdigit():
@@ -1320,9 +1361,12 @@ def main():
             # told (the manifest's clef for the part), carried (the clef of the system that
             # prints it), else the reader's own / the reading's; --checked-clef: homr's checked
             own = clefs_of[st["part"]].most_common(1)[0][0] if clefs_of[st["part"]] else None
-            clef, src, clef0, confirmed, unchecked = checked_ctx(
+            passes = clef_passes(
                 told.get(st["part"]), start, own, st["clef"], a.clef, checked, st["starts"],
-                seen, st["sid"])
+                seen, st["sid"], mine)
+            clef, src, clef0, confirmed, unchecked, only = passes[k]
+            if k + 1 < len(passes):
+                work.append((st, k + 1))      # a clef change inside the line: its other bars
             if clef is None:
                 continue                      # a clef the reader cannot write
             mm, _tied = T.to_voices([x[0] for x in rb], clef, key)
@@ -1355,7 +1399,7 @@ def main():
                     mm2, _t2 = T.to_voices([x[0] for x in rb2], clef, key)
                     moved.append([reader_keys(m, oct_shift) for m in mm2])
             for n, tk, i in zip(numbers, template, idx):
-                if n not in mine or i is None:
+                if n not in mine or i is None or (only is not None and n not in only):
                     continue
                 fill = T.bar_fill(rb[i][0])
                 result[mine[n]["id"]] = {
