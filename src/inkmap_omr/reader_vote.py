@@ -95,7 +95,7 @@ PRESETS = {
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
-         "dots", "keyd", "keyl", "ufill", "cmin", "mv")
+         "dots", "keyd", "keyl", "ufill", "cmin", "mv", "lmis")
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
 # bars the vote accepted on the gate sets, the held-out Schöpfung numbers and eleven other prints.
 # Each stands on something the print or homr's own models show, not on the readers' agreement:
@@ -111,19 +111,40 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   a homr bar shorter than the part's usual bar is open when M9 or v4 reads another bar (reason
 #   homr_short:READERS).  A short bar both sequence readers read as homr does (a pickup, a bar
 #   split at the line end) stays.
-# +cmin: a reader whose confidence in its own reading is below CONF_MIN does not count as agreeing
-#   (the K of ANY readers without a threshold of their own get CONF_MIN; status low_conf).
+# +mv: open when M9 and v4 both answer and read the same bar, which is not homr's (m9_v4_agree).
+# +cmin: a reader whose confidence in its own reading is below CONF_MIN does not count as agreeing:
+#   every reader the rule names (the ALL list and the K of ANY; not homr, which has no
+#   confidence) without a threshold of its own gets CONF_MIN (status low_conf), and so do the
+#   witnesses of +tieg / +tie2.
+# +lmis: with +lfit; a note +lfit leaves out because its head stands off the height of its pitch
+#   by LMIS[0] to LMIS[1] staff spaces (a third to a fifth: the pitch read does not fit the head
+#   on its own staff) opens the bar (ledger_misfit); farther off the head is on another staff.
+# +dots, +keyd, +keyl, +ufill, +mv are checks of homr's bar: only for rules anchored on homr.
+# The data of a check comes from reader_job; a vote asked for a check its input does not carry
+# is an error (vote_job), and a bar the check could not look at says so ("key_check":
+# "not_checked:WHY") and is not refused.
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
+LMIS = (0.75, 2.25)
+HOMR_FLAGS = ("dots", "keyd", "keyl", "ufill", "mv")
+# +tieg / +tie2 take M9 as a witness of homr's ties: only an M model whose labels carry the ties
+# over barlines may be one (M9's labels leave them out: it would "confirm" every bar homr gives
+# no tie).  sha256 of the M models trained with them: M13 (round 3), M15 (m15bs0, round 5).
+TIE_TRAINED_M = ("b993ec42ba028c6e60e34d057b7fac71fa7a95bc20a0142e15ed1c7a01f9d82f",
+                 "c817244f0753c9687c7d7ca6bc6fdf544ceb4f43d00a3aa94c33d14f21f9403f")
 # +hrange (strand vetoes, 26 Dec 2026): the head count veto counts only the detector's heads within
 # ink_heads.RANGE staff spaces of the reading's lowest and highest head (reader_job "heads_rng_ok"),
 # not every head of the strip: a reader strip is 16 staff spaces high and shows the heads of the
-# neighbour staves of a full score, and text.  checks: "heads" = the range count's verdict,
-# "heads_all" = the production count's.
+# neighbour staves of a full score, and text.  checks: "heads" = the production count's verdict
+# always, "heads_rng" = the range count's; a rule with +hrange takes heads_rng and, where that
+# is None (not counted), heads.
 # +lfit: the ledger veto leaves out a note whose printed height does not fit its pitch in the bar's
 # clef on the staff the check took (reader_job.LEDGER_FIT staff spaces): there the check compares
 # the ledger lines of another place (the height of another head of a chord, a neighbour staff).
-# checks: "ledger" = that verdict, "ledger_all" = the production one.
+# checks: "ledger" = the production verdict always, "ledger_fit" = that of +lfit; a rule with
+# +lfit takes ledger_fit and, where that is None, ledger.  (Outputs made before the review of 26 Dec 2026 hold
+# the narrow verdicts as "heads" / "ledger" and the production ones as "heads_all" /
+# "ledger_all": norm_checks reads both.)
 # +tieg / +tie2 (strand vetoes, 26 Dec 2026; with +tie): a tie objection of one tie reader alone is
 # overruled when the other tie reader and M9 both have homr's notes and homr's ties (three
 # readings of the ties against one).  +tieg: only the graph reader's objection can be overruled;
@@ -164,6 +185,8 @@ def parse_rule(spec):
         raise ValueError(f"vote rule {spec!r}: +tieg / +tie2 need +tie")
     if {"tieg", "tie2"} <= flags:
         raise ValueError(f"vote rule {spec!r}: +tieg or +tie2, not both")
+    if "lmis" in flags and "lfit" not in flags:
+        raise ValueError(f"vote rule {spec!r}: +lmis needs +lfit")
     spec = body + "".join(f"+{f}" for f in sorted(flags))
     ctx = "ctx" in flags
 
@@ -194,11 +217,17 @@ def parse_rule(spec):
     tie = next((f for f in ("tie", "tie1", "tiem", "tieall") if f in flags), None)
     over = next((TIE_OVER[f] for f in ("tieg", "tie2") if f in flags), None)
     if "cmin" in flags:
-        an = [(r, CONF_MIN if t is None else t) for r, t in an]
+        al = [(r, CONF_MIN if t is None and r != "homr" else t) for r, t in al]
+        an = [(r, CONF_MIN if t is None and r != "homr" else t) for r, t in an]
+    homr_only = sorted(f for f in HOMR_FLAGS if f in flags)
+    if homr_only and al[0][0] != "homr":
+        raise ValueError(f"vote rule {spec!r}: +{' +'.join(homr_only)} check homr's bar: "
+                         "only for a rule anchored on homr")
     return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie,
             "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
             "fill_veto": "fill" in flags,
-            **({f: True for f in ("dots", "keyd", "keyl", "ufill", "cmin", "mv") if f in flags}),
+            **({f: True for f in ("dots", "keyd", "keyl", "ufill", "cmin", "mv", "lmis")
+                if f in flags}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
             **({"lfit": True} if "lfit" in flags else {})}
@@ -220,15 +249,39 @@ def own_status(op, thr):
 DEPENDS = {"head": ("m9", ("v4", "graph"))}
 
 
+def own_ctx(op):
+    """the clef/key a reader vouches for itself.  A bar read on homr's checked clef (reader_job
+    --checked-clef, "ctx_src" homr): the clef the reader read on the bar's line itself
+    ("ctx_line"; None = it read none there) or, in outputs without that key, on the part
+    ("ctx_own").  Else the ctx it used (its own, as without the option)."""
+    if op.get("ctx_src") == "homr":
+        return op["ctx_line"] if "ctx_line" in op else op.get("ctx_own")
+    return op.get("ctx")
+
+
 def ctx_confirmed(ops, reader):
     """+ctx: the clef/key of the reader the dependent one takes them from, read the same by an
-    independent reader of the bar.  True where no reader carries a ctx (labelled staves compare
-    staff positions, no clef involved)."""
+    independent reader of the bar ITSELF (own_ctx: with --checked-clef every reader stands on
+    homr's clef, so the ctx used says nothing).  True where no reader carries a ctx (labelled
+    staves compare staff positions, no clef involved)."""
     parent, indep = DEPENDS[reader]
     pc = (ops.get(parent) or {}).get("ctx")
     if pc is None:
         return True
-    return any((ops.get(r) or {}).get("ctx") == pc for r in indep)
+    return any(own_ctx(ops.get(r) or {}) == pc for r in indep)
+
+
+def norm_checks(ch):
+    """checks of a bar with the production verdicts as "heads" / "ledger" and the narrow ones as
+    "heads_rng" / "ledger_fit", whatever the age of the output (see +hrange / +lfit above)."""
+    if not ch or ("heads_all" not in ch and "ledger_all" not in ch):
+        return ch
+    ch = dict(ch)
+    if "heads_all" in ch:
+        ch["heads_rng"], ch["heads"] = ch.get("heads"), ch.pop("heads_all")
+    if "ledger_all" in ch:
+        ch["ledger_fit"], ch["ledger"] = ch.get("ledger"), ch.pop("ledger_all")
+    return ch
 
 
 def status(anchor, ops, reader, thr, ctx=False):
@@ -307,15 +360,25 @@ def decide(rule, ops, checks=None):
     accepted = not reasons
     overruled = None
     names = {r for r, _ in rule["all"] + rule["any"]}
+    checks = norm_checks(checks)
     if accepted and checks:
         # M9's checks where M9's reading is the accepted one; ledger (homr's notes) for rules
-        # that name homr
+        # that name homr.  +hrange / +lfit: the narrow verdict, the production one where the
+        # narrow check has none
+        heads, ledger = checks.get("heads"), checks.get("ledger")
+        if rule.get("hrange") and checks.get("heads_rng") is not None:
+            heads = checks["heads_rng"]
+        if rule.get("lfit") and checks.get("ledger_fit") is not None:
+            ledger = checks["ledger_fit"]
         if "m9" in agree and checks.get("fill") is False:
             accepted, reasons = False, ["fill_bad"]
-        elif "homr" in names and checks.get("ledger") is True:
+        elif "homr" in names and ledger is True:
             accepted, reasons = False, ["ledger"]
-        elif "m9" in agree and checks.get("heads") is False:
+        elif "m9" in agree and heads is False:
             accepted, reasons = False, ["heads"]
+        elif rule.get("lmis") and "homr" in names and any(
+                LMIS[0] < v <= LMIS[1] for v in checks.get("ledger_off") or ()):
+            accepted, reasons = False, ["ledger_misfit"]
     if accepted and rule.get("tie") and "homr" in names:
         # +tie: a tie reader that has homr's notes (pitch level) but other ties (per note, the
         # tie into the next bar included) opens the bar; a reader without a reading, open, or
@@ -327,9 +390,13 @@ def decide(rule, ops, checks=None):
         if len(bad) == 1 and bad[0] in (rule.get("tie_over") or ()):
             # +tieg / +tie2: one tie reader alone against homr's ties, the other tie reader and
             # M9 with homr's notes and ties: the objection is overruled
+            # A witness counts as the rule counts a reader: its threshold (+cmin), +ctx
+            thr = dict(rule["all"] + rule["any"])
+
             def with_homr(r):
-                return r in ops and not ops[r].get("open") and ops[r].get("homr") \
-                    and ops[r].get("homr_t") is True
+                t = thr.get(r, CONF_MIN if rule.get("cmin") else None)
+                return r in ops and ops[r].get("homr_t") is True \
+                    and status("homr", ops, r, t, rule["ctx"]) == "agrees"
             other = [r for r in TIE_READERS["tie"] if r != bad[0]]
             if all(with_homr(r) for r in other + ["m9"]):
                 overruled, bad = "tie:" + bad[0], []
@@ -413,7 +480,8 @@ def job_opinions(out, homr=True, fill=False):
         op = {"reading": b.get("reading"), "conf": b.get("conf"),
               "open": b.get("open") or b.get("hr_open") or None}
         # ctx_src / ctx_own: reader_job --checked-clef (the clef source of the bar)
-        for key in ("ctx", "ctx_src", "ctx_own", "ctx_confirmed", "reading_t", "homr_t", "align") \
+        for key in ("ctx", "ctx_src", "ctx_own", "ctx_line", "ctx_confirmed", "ctx_unchecked",
+                    "reading_t", "homr_t", "align") \
                 + (("fill_ok",) if fill else ()):
             if key in b:
                 op[key] = b[key]
@@ -426,10 +494,11 @@ def job_opinions(out, homr=True, fill=False):
 def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
     """per bar of M9's reader_job output: {"fill", "heads", "ledger"}; ledger: {bar id: bool}
     (reader_job's ledger_bad), else recovered from M9's why "ledger".  fill (+fill rules): also
-    "homr_fill", reader_job's verdict on homr's own bar length (homr_fill()).  hrange (+hrange):
-    "heads" = the range count's verdict (M9's "heads_rng_ok"), "heads_all" the production one.
-    ledger_fit (+lfit; {bar id: bool}, the check without the notes whose height does not fit):
-    "ledger" = that verdict, "ledger_all" the production one."""
+    "homr_fill", reader_job's verdict on homr's own bar length (homr_fill()).  "heads" and
+    "ledger" are the production verdicts always.  hrange (+hrange): also "heads_rng", the range
+    count's verdict (M9's "heads_rng_ok").  ledger_fit (+lfit; {bar id: bool}, the check without
+    the notes whose height does not fit): also "ledger_fit", and "ledger_off" (M9's bar: how far
+    the notes left out stand off, staff spaces) for +lmis.  decide() chooses by the rule's flags."""
     ch = {}
     for k, b in m9out["bars"].items():
         lb = ledger.get(k) if ledger is not None else (b.get("why") == "ledger" or None)
@@ -438,19 +507,61 @@ def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
         if fill:
             ch[k]["homr_fill"] = b.get("homr_fill")
         if hrange:
-            ch[k]["heads_all"] = ch[k]["heads"]
-            ch[k]["heads"] = b.get("heads_rng_ok")
+            ch[k]["heads_rng"] = b.get("heads_rng_ok")
         if ledger_fit is not None:
-            ch[k]["ledger_all"] = ch[k]["ledger"]
             lf = ledger_fit.get(k)
-            ch[k]["ledger"] = bool(lf) if lf is not None else None
+            ch[k]["ledger_fit"] = bool(lf) if lf is not None else None
+            if b.get("ledger_off"):
+                ch[k]["ledger_off"] = b["ledger_off"]
         if "dots_ok" in b:                    # +dots (reader_job)
             ch[k]["dots"] = b["dots_ok"]
             if b.get("dots_why"):
                 ch[k]["dots_why"] = b["dots_why"]
-        if b.get("key_doubt"):                # +keyd / +keyl (reader_job)
+        if "key_check" in b:                  # +keyd / +keyl (reader_job): ok / doubt / not_checked:WHY
+            ch[k]["key_check"] = b["key_check"]
+        if b.get("key_doubt"):
             ch[k]["key_doubt"] = b["key_doubt"]
     return ch
+
+
+def checks_run(top, ledger_fit=None, stored=False):
+    """the checks of the rule flags that a reading was made with: reader_job's "checks_run" of
+    the M9 output (kept in the vote output); for outputs without it what the bars show (stored:
+    the bars of a vote output, else of an M9 output; ledger_fit: vote_job's argument)."""
+    if "checks_run" in top:
+        return set(top["checks_run"])
+    bars = list(top["bars"].values())
+    if stored:
+        chs = [norm_checks(b.get("checks")) or {} for b in bars]
+        keys = {"dots": "dots", "keyd": "key_check", "hrange": "heads_rng", "lfit": "ledger_fit"}
+        return {name for name, key in keys.items() if any(key in ch for ch in chs)}
+    run = {name for name, key in (("dots", "dots_ok"), ("keyd", "key_check"), ("hrange", "heads_rng_ok"))
+           if any(key in b for b in bars)}
+    if not any("heads_ok" in b for b in bars):
+        run.add("hrange")                     # no bar has a head count at all: nothing is missing
+    return run | ({"lfit"} if ledger_fit is not None else set())
+
+
+def check_data(rule, top, ledger_fit=None, stored=False):
+    """A vote must not take a missing check for "no objection": ValueError when the rule asks for
+    a check the readings were not made with (checks_run), or for +tieg / +tie2 with an M model
+    that is no witness of ties.  top: the M9 output (vote_job) or a vote output (rejudge)."""
+    if not top["bars"]:
+        return
+    run = checks_run(top, ledger_fit, stored)
+    need = {"dots": "dots", "keyd": "keyd", "keyl": "keyd", "lfit": "lfit", "hrange": "hrange"}
+    miss = sorted({"+" + f for f, c in need.items() if rule.get(f) and c not in run})
+    msg = []
+    if miss:
+        msg.append("the readings were not made with " + " ".join(miss)
+                   + " (reader_job --vote with these flags writes the checks)")
+    if rule.get("tie_over"):
+        m = (top.get("vote", {}).get("readers", {}).get("m9") or {}) if stored else top
+        if m.get("model_sha256") not in TIE_TRAINED_M:
+            msg.append(f"+tieg / +tie2: the M model {m.get('model')} is not one of TIE_TRAINED_M "
+                       "(its ties are no witness of homr's)")
+    if msg:
+        raise ValueError(f"vote rule {rule['name']!r}: " + "; ".join(msg))
 
 
 def decide_bar(rule, bops, checks, bar):
@@ -501,6 +612,7 @@ def vote_job(outs, rule, ledger=None, homr=True, ledger_fit=None):
     m9 = outs["m9"]
     fill = rule["fill"] or rule["fillc"]
     ops = {name: job_opinions(o, homr=homr, fill=fill) for name, o in outs.items()}
+    check_data(rule, m9, ledger_fit)
     checks = job_checks(m9, ledger, fill=rule["fill"], hrange=rule.get("hrange", False),
                         ledger_fit=ledger_fit if rule.get("lfit") else None)
     bars = {}
@@ -548,6 +660,7 @@ def rejudge(vote_out, rule):
     """another rule on a vote output's stored opinions (pure)."""
     if isinstance(rule, str):
         rule = parse_rule(rule)
+    check_data(rule, vote_out, stored=True)
     bars = {}
     for k, b in vote_out["bars"].items():
         bops = {name: op for name, op in b["readers"].items()}
@@ -595,9 +708,17 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "combine":
         outs = {r: _load(getattr(a, r)) for r in READERS[1:] if getattr(a, r)}
-        _dump(vote_job(outs, a.rule), a.out)
+        try:
+            res = vote_job(outs, a.rule)
+        except ValueError as e:
+            ap.error(str(e))
+        _dump(res, a.out)
     else:
-        _dump(rejudge(_load(a.vote), a.rule), a.out)
+        try:
+            res = rejudge(_load(a.vote), a.rule)
+        except ValueError as e:
+            ap.error(str(e))
+        _dump(res, a.out)
 
 
 if __name__ == "__main__":

@@ -359,7 +359,13 @@ def _sweep(cols, bar_q):
 
 
 def clef_key(nds, x_first):
-    """clef and key of the staff start (nodes left of the first event).  The detector splits a
+    """clef_key_found with "treble" where no clef was found."""
+    clef, key, conf = clef_key_found(nds, x_first)
+    return clef or "treble", key, conf
+
+
+def clef_key_found(nds, x_first):
+    """clef (None: no clef found left of the first event) and key of the staff start.  The detector splits a
     C clef into pieces (its bars and curls) and calls bits of the system bracket clefs too:
     the clef is the union of the clef pieces around the largest piece that is at least a space
     wide; its kind is the majority of that union, a C clef's line the middle of the union."""
@@ -397,7 +403,7 @@ def clef_key(nds, x_first):
     sh = sum(1 for d in ks if d["sub"] == "23")
     fl = sum(1 for d in ks if d["sub"] == "24")
     key = sh if sh >= fl else -fl
-    return clef or "treble", max(-7, min(7, key)), conf
+    return clef, max(-7, min(7, key)), conf
 
 
 def decode(nds, segs, cands, P, bar_q=None):
@@ -586,7 +592,9 @@ def decode(nds, segs, cands, P, bar_q=None):
             e["conf"] *= float(p[1])
     # bars
     x_first = min([e["x0"] for e in events] + [segs[0][1] if segs else 0])
-    clef, key, ck_conf = clef_key(nds, x_first)
+    clef, key, ck_conf = clef_key_found(nds, x_first)
+    clef_found = clef is not None      # reader_job --checked-clef: "treble" by default is no reading
+    clef = clef or "treble"
     toks = ["<bos>", "ctx:?", f"clef:{clef}", f"key:{key}"]
     tok_p = [1.0, 1.0, ck_conf, 1.0]
     bars_out = []
@@ -644,7 +652,7 @@ def decode(nds, segs, cands, P, bar_q=None):
     toks.append("<eos>")
     tok_p.append(1.0)
     return {"tokens": toks, "ids": [T.TOK[t] for t in toks], "p": tok_p, "bars": bars_out,
-            "clef": clef, "key": key}
+            "clef": clef, "key": key, "clef_found": clef_found}
 
 
 def unison_extra(evs, by, cb, P, stem):

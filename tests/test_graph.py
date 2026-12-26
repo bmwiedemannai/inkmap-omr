@@ -206,6 +206,23 @@ def test_retie_tokens():
     assert E.retie_tokens(toks, {}) == toks
 
 
+def test_clef_default_is_not_a_reading():
+    """clef_key writes "treble" where no clef stands left of the first event; clef_key_found
+    says None there (reader_job --checked-clef: a default is no witness of homr's clef)."""
+    assert R.clef_key_found([], 100) == (None, 0, 1.0) and R.clef_key([], 100) == ("treble", 0, 1.0)
+    sp = G.PX_SP
+
+    def piece(sub, x0=2 * sp, w=2 * sp):
+        return {"kind": "clef", "sub": sub, "cx": x0 + w / 2, "cy": G.CENTRE, "x0": x0, "x1": x0 + w - 1,
+                "y0": G.CENTRE - 2 * sp, "y1": G.CENTRE + 2 * sp, "area": 4 * sp * w}
+    assert R.clef_key_found([piece("f")], 20 * sp)[0] == "bass" == R.clef_key([piece("f")], 20 * sp)[0]
+    assert R.clef_key_found([piece("g")], 20 * sp)[0] == "treble"
+    # a clef right of the first event, or a sliver narrower than a space: none found
+    assert R.clef_key_found([piece("f", x0=30 * sp)], 20 * sp)[0] is None
+    assert R.clef_key_found([piece("f", w=sp // 2)], 20 * sp)[0] is None
+    assert R.clef_key([piece("f", w=sp // 2)], 20 * sp)[0] == "treble"
+
+
 if __name__ == "__main__":
     for k, f in sorted(globals().items()):
         if k.startswith("test_"):

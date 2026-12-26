@@ -217,16 +217,18 @@ def staff_clef(told, start, own, homr, mode="own", checked=False, starts=None, c
                --line-starts; omrpipe carry marks a line "doubt" where the model and the reading
                differ).  A line with a mark other than "carried" (doubt, none) keeps the
                reader's own clef as without the option (its bars stay open anyway), and so does
-               a page whose layout has no line starts (starts False: nothing was checked).
+               a page whose layout has no line starts or that has no readable layout (starts
+               False / None: nothing was checked; only starts True counts).
                source "homr" = the checked clef, "reading" = homr's clef unchecked.
-      confirmed  --checked-clef confirmed: False where no reader of the job reads homr's clef on
-               the part itself (clef_confirmed): the line keeps the reader's own clef."""
+      confirmed  --checked-clef confirmed: False where the readers of the job do not witness
+               homr's clef on the line itself (clef_confirmed): the line keeps the reader's own
+               clef."""
     if told is not None:
         return told, "told"
     if start is not None and start.get("state") == "carried":
         return CLEF[start["clef"]], "carried"
     if mode == "own":
-        if checked and start is None and starts is not False and homr is not None \
+        if checked and start is None and starts is True and homr is not None \
                 and confirmed is not False:
             return homr, "homr"
         if own is not None:
@@ -234,20 +236,66 @@ def staff_clef(told, start, own, homr, mode="own", checked=False, starts=None, c
     return homr, "reading"
 
 
-def clef_confirmed(homr, part, seen):
-    """--checked-clef confirmed: one of the readers (seen: {reader: {part: Counter of the clefs
-    it read on the part's staves}}) reads homr's clef on the part most often; an octave clef
-    counts as its clef (treble_8 = treble: the octave is settled per staff)."""
-    def plain(c):
-        return "treble" if c == "treble_8" else c
-    return any(c.get(part) and plain(c[part].most_common(1)[0][0]) == plain(homr)
-               for c in seen.values())
+def plain_clef(c):
+    """an octave clef counts as its clef (treble_8 = treble: the octave is settled per staff)."""
+    return "treble" if c == "treble_8" else c
+
+
+def clef_unchecked(start, starts, homr, confirmed):
+    """--checked-clef: why a line is NOT read with homr's checked clef (None: it is): the output
+    says it per bar ("ctx_unchecked"), a missing check is not passed off as one."""
+    if start is not None:
+        return "mark:" + str(start.get("state"))
+    if starts is None:
+        return "no_layout"
+    if starts is False:
+        return "no_line_starts"
+    if homr is None:
+        return "no_homr_clef"
+    if confirmed is False:
+        return "unconfirmed"
+    return None
+
+
+def clef_confirmed(homr, sid, seen):
+    """--checked-clef confirmed: do the job's readers witness homr's clef on the line itself?
+    seen: {reader: {"line": {staff id: the clef the reader read at this staff's start, None =
+    it read none (the graph reader found no clef: its "treble" is a default)}}}.  The witnesses
+    are the independent readers (M9, v4, graph; the head reader's clef is M9's).  True when at
+    least one of them reads homr's clef on this staff and none reads another one there.
+    Before the review of 26 Dec 2026 one reader whose most frequent clef on the PART was homr's
+    put all the others on it, and the graph reader's default counted as a reading: one reader
+    (or none) against two then confirmed every treble line."""
+    own = [c["line"].get(sid) for c in seen.values()]
+    own = [plain_clef(c) for c in own if c is not None]
+    return bool(own) and all(c == plain_clef(homr) for c in own)
+
+
+def clef_witnesses(owns):
+    """--checked-clef confirmed, first step of the vote read: the clefs every reader read
+    ({reader: read_steps' first yield}) -> those of the witnesses (the head reader's clef is
+    M9's: no witness of its own)."""
+    return {name: own for name, own in owns.items() if name != "head"}
+
+
+def checked_ctx(told, start, own, homr, mode, checked, starts, seen, sid):
+    """One staff's clef in the --checked-clef flow (read_steps' second step, the same for every
+    reader of the job): -> (clef, source, the clef without the option, confirmed, why the line
+    is not read with homr's checked clef).  seen: clef_witnesses() with `confirmed`, else None."""
+    confirmed = clef_confirmed(homr, sid, seen) if seen is not None and homr is not None else None
+    clef, src = staff_clef(told, start, own, homr, mode, checked, starts, confirmed)
+    clef0 = staff_clef(told, start, own, homr, mode)[0] if checked else None
+    why = clef_unchecked(start, starts, homr, confirmed) \
+        if checked and src not in ("homr", "told", "carried") else None
+    return clef, src, clef0, confirmed, why
 
 
 def line_starts(path):
     """Whether homr wrote line starts into a page's layout (--line-starts: every staff has a
-    "start"): True / False; None without a readable layout (the farm ships none: the caller of
-    --checked-clef vouches for the marks in the manifest)."""
+    "start"): True / False; None without a readable layout.  A farm job gets the layout files
+    that lie beside its page images (omrpipe reader.task_args, the page-job scripts ship them);
+    they have line starts only where homr ran with --line-starts.  Only True lets
+    --checked-clef take homr's clef (staff_clef)."""
     try:
         with open(path, encoding="utf-8") as f:
             lay = json.load(f)
@@ -258,25 +306,26 @@ def line_starts(path):
 
 
 def layout_starts(path):
-    """homr's staffs of a page with their line starts (--line-starts): [(xs, ys of the centre line,
-    start, staff space)]; None without a readable layout or without a start on every staff."""
+    """homr's staffs of a page with their line starts (--line-starts): ([(xs, ys of the centre
+    line, start, staff space)], None), or (None, why): "no_layout" (no readable layout file),
+    "no_line_starts" (a staff without "start": homr ran without --line-starts), "no_staffs"."""
     try:
         with open(path, encoding="utf-8") as f:
             lay = json.load(f)
     except (OSError, ValueError):
-        return None
+        return None, "no_layout"
     out = []
     for system in lay.get("systems", []):
         for st in system.get("staffs", []):
             if st.get("start") is None:
-                return None
+                return None, "no_line_starts"
             lines = st.get("lines") or []
             for g in range(0, len(lines) - 4, 5):
                 mid = sorted(lines[g + 2])
                 if len(mid) >= 2:
                     out.append(([float(p[0]) for p in mid], [float(p[1]) for p in mid], st["start"],
                                 float(st.get("space") or 20.0)))
-    return out or None
+    return (out, None) if out else (None, "no_staffs")
 
 
 KEY_SHARPS = "FCGDAEB"
@@ -296,16 +345,19 @@ def key_doubt(bar, staffs):
     signature at the line's start than the reading stands on (layout "start": "key" against
     "read"."key").  The readers take the key from homr, so they share a wrong one and confirm the
     bar (Taizé m133: reading one flat, model none; the B's a semitone low, accepted by three
-    readers).  The line start of a bar: the layout staff nearest to its notes.  -> None (no
-    layout with starts, a bar without placed notes, the keys agree) or {"key", "read", "p",
-    "hit": a note of the bar stands on a step the two keys alter differently, "system": the
-    reading's key was set against the model by the system's other staffs (homr's key guard)}."""
-    if not staffs:
-        return None
+    readers).  The line start of a bar: the layout staff nearest to its notes.
+    -> (doubt, status).  status "ok": checked, the keys agree (doubt None); "doubt": doubt =
+    {"key", "read", "p", "hit": a note of the bar stands on a step the two keys alter
+    differently, "system": the reading's key was set against the model by the system's other
+    staffs (homr's key guard)}; "not_checked:WHY": nothing to compare (doubt None): why (a
+    string in place of staffs: layout_starts' reason), no_notes (no placed note), no_staff (no
+    layout staff near the notes), no_key (the start has no key or no model reading)."""
+    if not staffs or isinstance(staffs, str):
+        return None, "not_checked:" + (staffs or "no_layout")
     pts = [(float(n["x"]), float(n["y"])) for n in bar.get("notes", [])
            if n.get("x") is not None and n.get("y") is not None]
     if not pts:
-        return None
+        return None, "not_checked:no_notes"
     mx = sum(p[0] for p in pts) / len(pts)
     best = None
     for xs, ys, start, space in staffs:
@@ -315,15 +367,17 @@ def key_doubt(bar, staffs):
         if best is None or d < best[0]:
             best = (d, start, space)
     if best is None or best[0] > 6 * best[2]:
-        return None
+        return None, "not_checked:no_staff"
     start = best[1]
     read = start.get("read") or {}
-    if read.get("key") is None or start.get("key") is None or read["key"] == start["key"]:
-        return None
+    if read.get("key") is None or start.get("key") is None:
+        return None, "not_checked:no_key"
+    if read["key"] == start["key"]:
+        return None, "ok"
     steps = key_steps(read["key"], start["key"])
     return {"key": start["key"], "read": read["key"], "p": read.get("key_p"),
             "hit": any(n.get("step") in steps for n in bar.get("notes", []) if not n.get("rest")),
-            "system": bool(start.get("key_against_system"))}
+            "system": bool(start.get("key_against_system"))}, "doubt"
 
 
 def no_start(out):
@@ -619,7 +673,7 @@ def bar_spans(maps, n_all, gbars=None):
 LEDGER_FIT = 0.75    # +lfit: staff spaces a head may stand off the height of its pitch
 
 
-def ledger_mismatch(bar, cls, found, sp, dbg=None, fit=None):
+def ledger_mismatch(bar, cls, found, sp, dbg=None, fit=None, off=None):
     """--ledger-check: does a note of the reading's bar stand off the staff with
     another number of ledger lines than the detector shows?  Per note with a
     pitch off the staff (staff position p > 8 or < 0 in the bar's clef; 0 = bottom
@@ -650,6 +704,9 @@ def ledger_mismatch(bar, cls, found, sp, dbg=None, fit=None):
             # +lfit: the head does not stand where its pitch is in the bar's clef on this staff
             # (a note nearer to a neighbour staff of a full score, a clef the manifest bar does
             # not name, an octave clef): the rows looked at are not its ledger lines.  No opinion.
+            # off (a list): how far each such head stands off, in staff spaces (reader_vote +lmis)
+            if off is not None:
+                off.append(round(abs(y - (c - (p - 4) * sp / 2)) / sp, 2))
             continue
         ya, yb = (int(y - 0.3 * sp), int(c - 2.5 * sp)) if p > 8 else \
             (int(c + 2.5 * sp), int(y + 0.3 * sp))
@@ -802,13 +859,20 @@ def main():
                     "the line's start, instead of the reader's own (default: $INKMAP_CHECKED_CLEF, "
                     "else off).  Only for manifests made with the carry stage (homr --line-starts, "
                     "omrpipe carry): lines in doubt carry a mark there and keep the reader's own "
-                    "clef, as do pages whose layout has no line starts.  Every bar then says its "
-                    "clef source: 'ctx_src' (told / carried / homr / own / reading) and 'ctx_own' "
-                    "(the clef/key without the option).  The key is the reading's already (--key).  "
-                    "confirmed: homr's clef only where one of the job's readers (M9, v4, graph) "
-                    "reads that clef on the part itself, else the reader's own as without the "
-                    "option ('ctx_confirmed' per bar): the clef model alone is no witness (a bass "
-                    "clef of an old print read as alto with p 0.997, 26 Dec 2026)")
+                    "clef, as do pages whose layout has no line starts and pages without a "
+                    "readable layout (nothing was checked there).  Every bar then says its clef "
+                    "source: 'ctx_src' (told / carried / homr / own / reading), 'ctx_own' (the "
+                    "clef/key without the option), 'ctx_line' (the clef the reader read on this "
+                    "line itself, null = none) and, where the line is not read with the checked "
+                    "clef, why: 'ctx_unchecked' (mark:STATE / no_layout / no_line_starts / "
+                    "no_homr_clef / unconfirmed).  The key is the reading's already (--key).  "
+                    "confirmed: homr's clef only where the job's independent readers (M9, v4, "
+                    "graph) witness it on the line itself: at least one of them reads that clef at "
+                    "this staff's start and none reads another one there (the graph reader's "
+                    "'treble' without a clef found is no reading); else the reader's own as "
+                    "without the option ('ctx_confirmed' per bar).  The clef model alone is no "
+                    "witness (a bass clef of an old print read as alto with p 0.997, 26 Dec 2026), "
+                    "nor is one reader against the others.  An unknown value is an error")
     ap.add_argument("--part-clefs", default=None,
                     help="the clef each part has by the work manifest, e.g. P1=G2,P5=C1: "
                          "used for that part instead of the reader's own clef or the "
@@ -884,6 +948,11 @@ def main():
                      "not with --headread, --model graph: or --shift-check")
     elif a.vote_head or a.vote_graph:
         ap.error("--vote-head / --vote-graph need --vote")
+    if a.checked_clef not in ("off", "on", "confirmed"):
+        # argparse does not check a default against the choices: an unknown $INKMAP_CHECKED_CLEF
+        # ("", "0", "Confirmed") must not mean "on"
+        ap.error(f"--checked-clef / $INKMAP_CHECKED_CLEF: {a.checked_clef!r} is not one of "
+                 "off, on, confirmed")
     checked = a.checked_clef != "off" and a.clef == "own"
     confirm_clef = checked and a.checked_clef == "confirmed"
     told = {}
@@ -937,6 +1006,8 @@ def main():
     veto_dbg = {"ledger": {}, "heads": {}}   # INKMAP_VETO_DEBUG=on: what the checks saw
     dots_ev = {}                        # +dots: bar id -> ink_dots.evidence of homr's bar
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
+    key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
+    ledger_off = {}                     # +lfit: bar id -> misfits (staff spaces) of the notes left out
     info = {}
 
     hr_models = {}                      # head reader models by path
@@ -951,8 +1022,9 @@ def main():
         return g.send(({"self": own} if confirm_clef else None, t0))
 
     def read_steps(model_path, t0, hr_path=None, prod=True):
-        """read_with in two steps (a generator): it reads the staves and yields ({part: Counter
-        of the clefs the reader read}, clock); sent ({reader: such clefs} | None, clock) it
+        """read_with in two steps (a generator): it reads the staves and yields ({"part": {part:
+        Counter of the clefs the reader read}, "line": {staff id: its clef on that staff}},
+        clock); sent ({reader: such clefs} | None, clock) it
         turns the staves into pitches and yields (output, clock).  --checked-clef confirmed
         needs every reader's clefs before any staff becomes pitches."""
         hr_model = None
@@ -1047,15 +1119,18 @@ def main():
                     else:
                         ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp)
                     if a.vote and vote_rule.get("lfit"):
-                        ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, sp, fit=LEDGER_FIT)
+                        lo = []
+                        ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, sp, fit=LEDGER_FIT, off=lo)
+                        if lo:
+                            ledger_off[b["id"]] = sorted(lo)
             if a.vote and vote_rule.get("dots"):
                 blobs = ink_dots.dot_blobs(cls, sp)
                 for b in page["bars"]:
                     dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
             if a.vote and (vote_rule.get("keyd") or vote_rule.get("keyl")):
-                lstarts = layout_starts(os.path.splitext(img)[0] + ".layout.json")
+                lstarts, lwhy = layout_starts(os.path.splitext(img)[0] + ".layout.json")
                 for b in page["bars"]:
-                    kd = key_doubt(b, lstarts)
+                    kd, key_chk[b["id"]] = key_doubt(b, lstarts if lstarts else lwhy)
                     if kd:
                         key_dbt[b["id"]] = kd
             # every bar to the found staff nearest to its notes
@@ -1095,10 +1170,12 @@ def main():
                 xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
                 t0 = tick("staves", t0)
                 gbars = None
+                g_clef = True                 # the graph reader found a clef (else "treble" by default)
                 if graph is not None:
                     res = graph.read(maps, grey, bar_q=usual_q.get(part))
                     r = {"ids": res["ids"], "p": res["p"]}
                     gbars = res["bars"]
+                    g_clef = res.get("clef_found", True)
                     t0 = tick("read", t0)
                 else:
                     # --vote: M9's decoded strip is read once and shared with the head reader
@@ -1175,6 +1252,9 @@ def main():
                                "starts": page_starts,
                                "part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
+                               # --checked-clef: the clef this reader read on this staff itself
+                               "sid": (len(pages), k),
+                               "own_line": own_clef if own_clef in T.CLEF_BOTTOM and g_clef else None,
                                "rbs": rbs, "mine": mine, "lens": lens, "page": len(pages),
                                "heads": hc, "hdbg": hdbg, "hrng": hrng, "hrng_h": maps.shape[1],
                                "ink": ink, "place": place, "gbars": gbars,
@@ -1201,7 +1281,8 @@ def main():
                 keys_of[st["part"]][st["own_key"]] += 1
             if st["own_clef"] is not None:
                 clefs_of[st["part"]][st["own_clef"]] += 1
-        seen, t0 = yield clefs_of, t0
+        seen, t0 = yield {"part": clefs_of,
+                          "line": {st["sid"]: st["own_line"] for st in staves}}, t0
         for st in staves:
             mine, rb, lens = st["mine"], st["rb"], st["lens"]
             first = mine[min(mine)]
@@ -1218,14 +1299,11 @@ def main():
             # told (the manifest's clef for the part), carried (the clef of the system that
             # prints it), else the reader's own / the reading's; --checked-clef: homr's checked
             own = clefs_of[st["part"]].most_common(1)[0][0] if clefs_of[st["part"]] else None
-            confirmed = clef_confirmed(st["clef"], st["part"], seen) \
-                if seen is not None and st["clef"] is not None else None
-            clef, src = staff_clef(told.get(st["part"]), start, own, st["clef"], a.clef,
-                                   checked, st["starts"], confirmed)
+            clef, src, clef0, confirmed, unchecked = checked_ctx(
+                told.get(st["part"]), start, own, st["clef"], a.clef, checked, st["starts"],
+                seen, st["sid"])
             if clef is None:
                 continue                      # a clef the reader cannot write
-            if checked:
-                clef0, src0 = staff_clef(told.get(st["part"]), start, own, st["clef"], a.clef)
             mm, _tied = T.to_voices([x[0] for x in rb], clef, key)
             numbers = list(range(min(mine), max(mine) + 1))
             template = [homr_bar(mine[n]["notes"])[0] if n in mine else ("R",)
@@ -1268,8 +1346,13 @@ def main():
                 if checked:
                     result[mine[n]["id"]]["ctx_src"] = src
                     result[mine[n]["id"]]["ctx_own"] = f"{clef0}/{key}"
+                    # the clef the reader read on this line itself (None: it read none)
+                    result[mine[n]["id"]]["ctx_line"] = \
+                        f"{st['own_line']}/{key}" if st["own_line"] is not None else None
                     if confirmed is not None:
                         result[mine[n]["id"]]["ctx_confirmed"] = confirmed
+                    if unchecked is not None:
+                        result[mine[n]["id"]]["ctx_unchecked"] = unchecked
                 if a.vote:
                     # the clef and key the staff's positions became pitches with (the head
                     # reader's are M9's): reader_vote's +ctx asks an independent reader for them
@@ -1370,9 +1453,8 @@ def main():
             steps, seen = {}, {}
             for name, args, kw in calls:
                 steps[name] = read_steps(args[0], t0, **kw)
-                own, t0 = next(steps[name])
-                if name != "head":
-                    seen[name] = own
+                seen[name], t0 = next(steps[name])
+            seen = clef_witnesses(seen)
             for name, _args, _kw in calls:
                 outs[name], t0 = steps[name].send((seen, t0))
         else:
@@ -1383,8 +1465,17 @@ def main():
             for k, v in sorted(homr_fills(man).items()):
                 if k in outs["m9"]["bars"]:
                     outs["m9"]["bars"][k]["homr_fill"] = v
+        # the checks of the rule's flags this read ran (reader_vote.check_data: a rule must not
+        # be judged on readings that lack its check); without such a flag the key is absent
+        run = sorted({"dots": "dots", "keyd": "keyd", "keyl": "keyd", "lfit": "lfit", "hrange": "hrange"}[f]
+                     for f in ("dots", "keyd", "keyl", "lfit", "hrange") if vote_rule.get(f))
+        if run:
+            outs["m9"]["checks_run"] = sorted(set(run))
         if vote_rule.get("dots"):
             # +dots: the detector's augmentation dots against homr's durations, a check of the bar
+            # (None: no note of homr's bar has a place and a duration: not checked)
+            for b in outs["m9"]["bars"].values():
+                b["dots_ok"] = None
             for k, ev in sorted(dots_ev.items()):
                 if k in outs["m9"]["bars"]:
                     ok, kinds = ink_dots.verdict(ev)
@@ -1394,9 +1485,16 @@ def main():
                     if ev and (kinds or DOTS_EV):
                         outs["m9"]["bars"][k]["dots_ev"] = ev
         if vote_rule.get("keyd") or vote_rule.get("keyl"):
-            for k, kd in sorted(key_dbt.items()):
+            # every bar says whether its key was checked: a bar of a page that is not read as a
+            # page of the manifest (an "empty" one) was not
+            for k, b in sorted(outs["m9"]["bars"].items()):
+                b["key_check"] = key_chk.get(k, "not_checked:no_page")
+                if k in key_dbt:
+                    b["key_doubt"] = key_dbt[k]
+        if vote_rule.get("lfit"):
+            for k, lo in sorted(ledger_off.items()):
                 if k in outs["m9"]["bars"]:
-                    outs["m9"]["bars"][k]["key_doubt"] = kd
+                    outs["m9"]["bars"][k]["ledger_off"] = lo
         # the checks are the rule's vetoes: ledger (homr's notes), heads and fill (M9's bar)
         out = vote_job(outs, vote_rule, ledger=ledger_bad if a.ledger_check == "on" else {},
                        ledger_fit=ledger_fit if a.ledger_check == "on" else {})

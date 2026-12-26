@@ -80,6 +80,27 @@ def test_ctx_head_needs_an_independent_clef():
     assert not d["accepted"] and d["reason"] == "head_ctx_unconfirmed"
     ops["graph"]["ctx"] = "alto/2"              # an independent reader read the same clef
     assert V.decide(V.parse_rule("r2c"), ops)["accepted"]
+    # reader_job --checked-clef: every reader stands on homr's clef, so the ctx used is the same
+    # everywhere; what counts is the clef an independent reader read ITSELF on the line.
+    # homr alto, M9 reads alto itself, v4 and graph read bass there: the head reader's
+    # agreement on M9's clef has no independent witness
+    def c(reading, homr, line, own=None):
+        return dict(op(reading, homr), ctx="alto/2", ctx_src="homr", ctx_own=own or line, ctx_line=line)
+    ops = {"homr": {}, "m9": c("A", True, "alto/2"), "head": c("A", True, "alto/2"),
+           "v4": c("X", False, "bass/2"), "graph": c("Y", False, "bass/2")}
+    d = V.decide(V.parse_rule("r6c"), ops)
+    assert not d["accepted"] and d["status"]["head"] == "ctx_unconfirmed"
+    ops["v4"] = c("X", False, "alto/2")           # v4 reads the alto clef on the line itself
+    assert V.decide(V.parse_rule("r6c"), ops)["status"]["head"] == "agrees"
+    ops["v4"] = c("X", False, None, own="alto/2")  # it read no clef on the line: no witness,
+    assert V.decide(V.parse_rule("r6c"), ops)["status"]["head"] == "ctx_unconfirmed"   # whatever the part says
+    ops["v4"] = dict(op("X", False), ctx="alto/2", ctx_src="homr", ctx_own="bass/2")   # an output without ctx_line
+    assert V.decide(V.parse_rule("r6c"), ops)["status"]["head"] == "ctx_unconfirmed"
+    # a line that is not read on homr's clef (a marked line, no line starts, unconfirmed): the
+    # readers stand on their own clefs and the ctx they used counts, as without the option
+    ops["m9"] = dict(op("A", True), ctx="alto/2", ctx_src="own", ctx_own="alto/2", ctx_line=None)
+    ops["v4"] = dict(op("X", False), ctx="alto/2", ctx_src="own", ctx_own="alto/2", ctx_line=None)
+    assert V.decide(V.parse_rule("r6c"), ops)["status"]["head"] == "agrees"
     # no ctx anywhere (labelled staves): no constraint
     ops = {"m9": op("A"), "head": op("A")}
     assert V.decide(V.parse_rule("m9,head+ctx"), ops)["accepted"]
@@ -276,6 +297,24 @@ def test_tie_objection_of_one_reader_overruled():
         for flag in ("+tieg", "+tie2"):
             d = V.decide(V.parse_rule(base + flag), ops)
             assert not d["accepted"] and "overruled" not in d, (flag, ops, d)
+    # a witness counts as the rule counts a reader: below the rule's threshold (+cmin, @) or
+    # with a clef no independent reader read (+ctx) it does not overrule
+    ops = {"homr": {}, "m9": op(True, conf=0.03), "v4": op(True), "head": op(True, conf=0.04),
+           "graph": op(False)}
+    assert V.decide(V.parse_rule(base + "+tieg"), ops)["overruled"] == "tie:graph"
+    d = V.decide(V.parse_rule(base + "+tieg+cmin"), ops)
+    assert not d["accepted"] and "overruled" not in d
+    ops["m9"]["conf"] = 0.9                       # M9 counts again, the head reader still does not
+    assert "overruled" not in V.decide(V.parse_rule(base + "+tieg+cmin"), ops)
+    ops["head"]["conf"] = 0.9
+    assert V.decide(V.parse_rule(base + "+tieg+cmin"), ops)["overruled"] == "tie:graph"
+    thr = "homr;2:m9@0.95,v4,head,graph+ctx+tie+tieg"
+    assert "overruled" not in V.decide(V.parse_rule(thr), ops)
+    for r in ops:
+        if r != "homr":
+            ops[r]["ctx"] = "alto/0" if r in ("m9", "head") else "bass/0"
+    d = V.decide(V.parse_rule(base + "+tieg"), ops)       # head_ctx_unconfirmed: no witness
+    assert d["status"]["head"] == "ctx_unconfirmed" and "overruled" not in d
     # the flags need +tie and exclude each other; without them nothing changes
     for bad in ("homr;2:m9,v4,head,graph+tieg", base + "+tieg+tie2"):
         try:
@@ -290,6 +329,10 @@ def test_tie_objection_of_one_reader_overruled():
         return {"agrees": True, "reading": "A", "reading_t": "A", "conf": 0.9, "fill_ok": True,
                 "homr_t": homr_t}
     outs = {r: {"model": r, "bars": {"b": jb(r != "graph")}} for r in ("m9", "v4", "head", "graph")}
+    # M9 is a witness of homr's ties only as a model trained with the ties over barlines
+    raises(lambda: V.vote_job(outs, base + "+tieg", ledger={}), "TIE_TRAINED_M")
+    assert not V.vote_job(outs, base, ledger={})["bars"]["b"]["agrees"]
+    outs["m9"]["model_sha256"] = V.TIE_TRAINED_M[0]
     v = V.vote_job(outs, base + "+tieg", ledger={})
     assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["vote"]["overruled"] == "tie:graph"
     assert not V.vote_job(outs, base, ledger={})["bars"]["b"]["agrees"]
@@ -309,7 +352,10 @@ def test_tie_objection_of_one_reader_overruled():
 
 def test_hrange_and_lfit_take_the_narrower_checks():
     """+hrange / +lfit (strand vetoes): the vote takes reader_job's range head count and the ledger
-    check with the height premise; the production verdicts stay beside them; off by default."""
+    check with the height premise.  The production verdicts keep their names ("heads",
+    "ledger"), the narrow ones have their own ("heads_rng", "ledger_fit"): a rule takes what its
+    flags say, whatever rule the stored vote was made with, and a narrow check without a
+    verdict falls back to the production one."""
     def jb(**kw):
         return dict({"agrees": True, "reading": "A", "reading_t": "A", "conf": 0.9, "fill_ok": True,
                      "homr_t": True}, **kw)
@@ -318,27 +364,79 @@ def test_hrange_and_lfit_take_the_narrower_checks():
     # the strip count is off, the range count fits: open by default, accepted with +hrange
     outs["m9"]["bars"]["b"].update(heads_ok=False, heads_rng_ok=True)
     v = V.vote_job(outs, base, ledger={})
-    assert v["bars"]["b"]["why"] == "heads" and "heads_all" not in v["bars"]["b"]["checks"]
+    assert v["bars"]["b"]["why"] == "heads" and "heads_rng" not in v["bars"]["b"]["checks"]
     v = V.vote_job(outs, base + "+hrange", ledger={})
-    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["heads"] is True \
-        and v["bars"]["b"]["checks"]["heads_all"] is False
-    # the range count is off too: the veto stays; a bar without a range count has no head veto
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["heads"] is False \
+        and v["bars"]["b"]["checks"]["heads_rng"] is True
+    # the range count is off too: the veto stays
     outs["m9"]["bars"]["b"].update(heads_rng_ok=False)
     assert V.vote_job(outs, base + "+hrange", ledger={})["bars"]["b"]["why"] == "heads"
+    # a bar without a range count keeps the production veto (None is "not counted", not "fits")
+    two = {r: {"model": r, "bars": {"b": jb(), "c": jb()}} for r in ("m9", "v4", "head", "graph")}
+    two["m9"]["bars"]["b"].update(heads_ok=False)
+    two["m9"]["bars"]["c"].update(heads_ok=True, heads_rng_ok=True)
+    v = V.vote_job(two, base + "+hrange", ledger={})
+    assert v["bars"]["b"]["why"] == "heads" and v["bars"]["c"]["agrees"]
+    r = V.parse_rule(base + "+hrange")
+    ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True), "head": op("A", True)}
+    assert V.decide(r, ops, {"heads": False, "heads_rng": None})["reason"] == "heads"
+    assert V.decide(r, ops, {"heads": False, "heads_rng": True})["accepted"]
+    assert V.decide(r, ops, {"heads": True, "heads_rng": False})["reason"] == "heads"
+    # an M output read without +hrange (heads_ok, no heads_rng_ok anywhere): an error, not a vote
     del outs["m9"]["bars"]["b"]["heads_rng_ok"]
-    assert V.vote_job(outs, base + "+hrange", ledger={})["bars"]["b"]["agrees"]
+    raises(lambda: V.vote_job(outs, base + "+hrange", ledger={}), "+hrange")
     # ledger: the production mismatch came from a note whose height does not fit
-    outs["m9"]["bars"]["b"].update(heads_ok=True)
+    outs["m9"]["bars"]["b"].update(heads_ok=True, heads_rng_ok=True)
     v = V.vote_job(outs, base, ledger={"b": True}, ledger_fit={"b": False})
-    assert v["bars"]["b"]["why"] == "ledger" and "ledger_all" not in v["bars"]["b"]["checks"]
+    assert v["bars"]["b"]["why"] == "ledger" and "ledger_fit" not in v["bars"]["b"]["checks"]
     v = V.vote_job(outs, base + "+lfit", ledger={"b": True}, ledger_fit={"b": False})
-    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["ledger"] is False \
-        and v["bars"]["b"]["checks"]["ledger_all"] is True
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["ledger"] is True \
+        and v["bars"]["b"]["checks"]["ledger_fit"] is False
     v = V.vote_job(outs, base + "+lfit", ledger={"b": True}, ledger_fit={"b": True})
     assert v["bars"]["b"]["why"] == "ledger"
-    # rejudge of a vote made with the flags decides the same
-    v = V.vote_job(outs, base + "+lfit+hrange", ledger={"b": True}, ledger_fit={"b": False})
-    assert V.rejudge(v, base + "+lfit+hrange")["bars"]["b"]["agrees"]
+    # +lfit without a verdict for the bar: the production one; without the data at all: an error
+    v = V.vote_job(outs, base + "+lfit", ledger={"b": True}, ledger_fit={})
+    assert v["bars"]["b"]["why"] == "ledger"
+    raises(lambda: V.vote_job(outs, base + "+lfit", ledger={"b": True}), "+lfit")
+    # rejudge: every rule decides on a stored vote as it decides directly, whatever flags the
+    # stored vote was made with (the narrow verdicts must not stand in for the production ones)
+    outs["m9"]["bars"]["b"].update(heads_ok=False, heads_rng_ok=True)
+    kw = {"ledger": {"b": True}, "ledger_fit": {"b": False}}
+    rules = (base, base + "+hrange", base + "+lfit", base + "+lfit+hrange")
+    want = {base: "ledger", base + "+hrange": "ledger", base + "+lfit": "heads", base + "+lfit+hrange": None}
+    stored = V.vote_job(outs, base + "+lfit+hrange", **kw)
+    for rule in rules:
+        direct = V.vote_job(outs, rule, **kw)["bars"]["b"]
+        again = V.rejudge(stored, rule)["bars"]["b"]
+        assert direct.get("why") == want[rule] and again.get("why") == want[rule], rule
+        assert direct["agrees"] == again["agrees"] == (want[rule] is None)
+    # an output of the first version of the flags ("heads" = range count, "heads_all" = the
+    # production count, the same for the ledger) is read the same way
+    old = json.loads(json.dumps(stored))
+    old["bars"]["b"]["checks"] = {"fill": True, "heads": True, "heads_all": False,
+                                  "ledger": False, "ledger_all": True}
+    for rule in rules:
+        assert V.rejudge(old, rule)["bars"]["b"].get("why") == want[rule], rule
+    assert V.norm_checks(old["bars"]["b"]["checks"]) == {
+        "fill": True, "heads": False, "heads_rng": True, "ledger": True, "ledger_fit": False}
+    # +lmis: a note left out because its head is a third to a fifth off its pitch opens the bar;
+    # a head on another staff (farther off) does not, and the flag needs +lfit
+    ch = {"fill": True, "heads": True, "ledger": True, "ledger_fit": False, "ledger_off": [1.0]}
+    rl = V.parse_rule(base + "+lfit+lmis")
+    assert V.decide(V.parse_rule(base + "+lfit"), ops, ch)["accepted"]
+    assert V.decide(rl, ops, ch)["reason"] == "ledger_misfit"
+    assert V.decide(rl, ops, dict(ch, ledger_off=[3.5]))["accepted"]
+    assert V.decide(rl, ops, dict(ch, ledger_off=[V.LMIS[0]]))["accepted"]
+    raises(lambda: V.parse_rule(base + "+lmis"), "+lmis needs +lfit")
+
+
+def raises(f, part):
+    try:
+        f()
+    except (ValueError, SystemExit) as e:
+        assert part in str(e), (part, str(e))
+        return
+    raise AssertionError("no error: " + part)
 
 
 def test_wrongbars_flags():
@@ -400,6 +498,53 @@ def test_wrongbars_flags():
     assert not d["accepted"] and d["status"]["v4"] == "low_conf"
     assert V.decide(V.parse_rule(base + "+cmin"), dict(low, graph=fop("A", True, None, 0.9)), ch)["accepted"]
     assert V.parse_rule("r6c+cmin")["any"][0] == ("m9", V.CONF_MIN)
+    # ... and every reader the rule names, the ALL list too (homr has no confidence)
+    r4 = V.parse_rule("homr,m9;1:v4,head+cmin")
+    assert r4["all"] == [("homr", None), ("m9", V.CONF_MIN)] and r4["any"][0] == ("v4", V.CONF_MIN)
+    lowm = {"homr": {}, "m9": fop("A", True, True, conf=0.05), "v4": fop("A", True, True)}
+    assert V.decide(V.parse_rule("homr,m9;1:v4,head"), lowm, ch)["accepted"]
+    assert V.decide(r4, lowm, ch)["reason"] == "m9_low_conf"
+    # the checks of homr's bar only for rules anchored on homr
+    for f in ("dots", "keyd", "keyl", "ufill", "mv"):
+        raises(lambda: V.parse_rule("m9;2:v4,head,graph+" + f), "anchored on homr")
+        assert V.parse_rule("homr,m9;1:v4,head+" + f)[f]
+    # a vote asked for a check its readings do not carry is an error (combine too), not a pass
+    def jb(**kw):
+        return dict({"agrees": True, "reading": "A", "reading_t": "A", "conf": 0.9, "fill_ok": True,
+                     "homr_t": True}, **kw)
+    outs = {r: {"model": r, "bars": {"b": jb()}} for r in ("m9", "v4", "head", "graph")}
+    raises(lambda: V.vote_job(outs, base + "+dots", ledger={}), "+dots")
+    raises(lambda: V.vote_job(outs, base + "+keyd", ledger={}), "+keyd")
+    raises(lambda: V.vote_job(outs, base + "+keyl", ledger={}), "+keyl")
+    # reader_job says which checks a read ran ("checks_run"); the vote keeps it and rejudge
+    # refuses a rule whose check the stored vote was not made with
+    outs["m9"]["checks_run"] = ["dots"]
+    v = V.vote_job(outs, base + "+dots", ledger={})
+    assert v["checks_run"] == ["dots"] and v["bars"]["b"]["agrees"]
+    raises(lambda: V.vote_job(outs, base + "+dots+keyd", ledger={}), "+keyd")
+    raises(lambda: V.rejudge(v, base + "+keyd"), "+keyd")
+    raises(lambda: V.rejudge(v, base + "+hrange"), "+hrange")
+    raises(lambda: V.rejudge(v, base + "+tieg"), "TIE_TRAINED_M")
+    assert V.rejudge(v, base)["bars"]["b"]["agrees"] and V.rejudge(v, base + "+dots")["bars"]["b"]["agrees"]
+    del outs["m9"]["checks_run"]
+    assert "checks_run" not in V.vote_job(outs, base, ledger={})
+    outs["m9"]["bars"]["b"].update(dots_ok=True, key_check="not_checked:no_layout")
+    v = V.vote_job(outs, base + "+dots+keyd", ledger={})
+    # a bar the key check could not look at is not refused, and says so
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["key_check"] == "not_checked:no_layout"
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        del outs["m9"]["bars"]["b"]["dots_ok"]
+        for r, o in outs.items():
+            with open(os.path.join(d, r + ".json"), "w") as f:
+                json.dump(o, f)
+        argv = ["combine", "--rule", base + "+dots", "--out", os.path.join(d, "out.json")] \
+            + [x for r in outs for x in ("--" + r, os.path.join(d, r + ".json"))]
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            raises(lambda: V.main(argv), "2")
+        assert "+dots" in err.getvalue() and not os.path.exists(os.path.join(d, "out.json"))
     # an explicit threshold of the rule is kept
     assert V.parse_rule("homr;2:m9@0.5,v4+cmin")["any"] == [("m9", 0.5), ("v4", V.CONF_MIN)]
     # without the flags the parsed rule is what it was
@@ -413,14 +558,72 @@ def test_key_doubt_and_dots_of_reader_job():
     # one staff, centre line y = 200, staff space 20; the line start: reading one flat, model none
     st = [([0.0, 400.0], [200.0, 200.0], {"key": -1, "read": {"key": 0, "key_p": 0.5}}, 20.0)]
     b = {"notes": [{"step": "B", "octave": 4, "x": 100, "y": 200}, {"step": "G", "octave": 4, "x": 150, "y": 220}]}
-    kd = J.key_doubt(b, st)
-    assert kd == {"key": -1, "read": 0, "p": 0.5, "hit": True, "system": False}
-    assert J.key_doubt({"notes": [{"step": "G", "octave": 4, "x": 150, "y": 220}]}, st)["hit"] is False
-    assert J.key_doubt(b, [(st[0][0], st[0][1], {"key": 0, "read": {"key": 0, "key_p": 1.0}}, 20.0)]) is None
-    assert J.key_doubt(b, None) is None and J.key_doubt({"notes": []}, st) is None
-    assert J.key_steps(3, 4) == {"D"} and J.key_steps(-1, 1) == {"B", "F"} and J.key_steps(2, 2) == set()
+    assert J.key_doubt(b, st) == ({"key": -1, "read": 0, "p": 0.5, "hit": True, "system": False}, "doubt")
+    assert J.key_doubt({"notes": [{"step": "G", "octave": 4, "x": 150, "y": 220}]}, st)[0]["hit"] is False
+    # checked and the keys agree: "ok".  Everything else says why it was not checked: no layout
+    # (the reason layout_starts gave), no placed note, no staff near, no key at the start
+    same = [(st[0][0], st[0][1], {"key": 0, "read": {"key": 0, "key_p": 1.0}}, 20.0)]
+    assert J.key_doubt(b, same) == (None, "ok")
+    assert J.key_doubt(b, None) == (None, "not_checked:no_layout")
+    assert J.key_doubt(b, "no_line_starts") == (None, "not_checked:no_line_starts")
+    assert J.key_doubt({"notes": []}, st) == (None, "not_checked:no_notes")
+    assert J.key_doubt({"notes": [{"step": "B", "rest": True}]}, st) == (None, "not_checked:no_notes")
+    for start in ({"key": None, "read": {"key": 0}}, {"key": -1, "read": {}}, {"key": -1}):
+        assert J.key_doubt(b, [(st[0][0], st[0][1], start, 20.0)]) == (None, "not_checked:no_key")
     # a note far from every staff has no line start
-    assert J.key_doubt({"notes": [{"step": "B", "octave": 4, "x": 100, "y": 900}]}, st) is None
+    far = {"notes": [{"step": "B", "octave": 4, "x": 100, "y": 900}]}
+    assert J.key_doubt(far, st) == (None, "not_checked:no_staff")
+    # layout_starts on homr's own layout files (--line-starts; systems cut from three pages of
+    # the cleared prints, line points thinned): the field names, the reasons
+    data = os.path.join(HERE, "data")
+    staffs, why = J.layout_starts(os.path.join(data, "layout-ver-esc-p-084.json"))
+    assert why is None and len(staffs) == 4 and [s[3] for s in staffs] == [12.75, 13.25, 13.25, 12.75]
+    xs, ys, start, space = staffs[2]
+    assert xs[0] == 214 and xs[-1] == 1390 and 1860 < ys[0] < 1880 and xs == sorted(xs)
+    assert start["key"] == -1 and start["read"]["key"] == 0 and start["read"]["key_p"] == 0.9854 \
+        and start["key_against_system"] is True and start["state"] == "printed"
+    # a bar on the third staff (the model read no flat, the system's other staffs carry one)
+    nb = {"notes": [{"step": "B", "octave": 4, "x": 700, "y": 1871}]}
+    assert J.key_doubt(nb, staffs) == ({"key": -1, "read": 0, "p": 0.9854, "hit": True, "system": True},
+                                       "doubt")
+    nb["notes"][0]["step"] = "A"
+    assert J.key_doubt(nb, staffs)[0]["hit"] is False
+    # ... on the first staff (key -1 read as -1): checked, no doubt; between the staffs the
+    # nearer one counts
+    assert J.key_doubt({"notes": [{"step": "B", "x": 700, "y": 1590}]}, staffs) == (None, "ok")
+    assert J.key_doubt({"notes": [{"step": "B", "x": 700, "y": 1700}]}, staffs) == (None, "ok")
+    assert J.key_doubt({"notes": [{"step": "B", "x": 700, "y": 1830}]}, staffs)[1] == "doubt"
+    # a line homr marked "unsure" with the key it carried (-3) against the model's 0, no system guard
+    staffs, why = J.layout_starts(os.path.join(data, "layout-eli-nov-p-084.json"))
+    assert why is None and len(staffs) == 6 and staffs[3][2]["state"] == "unsure"
+    kd, stat = J.key_doubt({"notes": [{"step": "E", "x": 900, "y": 2553}]}, staffs)
+    assert stat == "doubt" and kd == {"key": -3, "read": 0, "p": 0.473, "hit": True, "system": False}
+    assert J.key_doubt({"notes": [{"step": "C", "x": 900, "y": 2553}]}, staffs)[0]["hit"] is False
+    assert J.key_doubt({"notes": [{"step": "E", "x": 900, "y": 2826}]}, staffs)[0] == {
+        "key": -3, "read": -1, "p": 0.9328, "hit": True, "system": False}
+    # a start without a key (the job begins there without one): not checked, and it says so
+    staffs, why = J.layout_starts(os.path.join(data, "layout-eli-nov-p-098.json"))
+    assert why is None and staffs[0][2]["key"] is None
+    assert J.key_doubt({"notes": [{"step": "B", "x": 900, "y": 960}]}, staffs) == (None, "not_checked:no_key")
+    assert J.key_doubt({"notes": [{"step": "B", "x": 900, "y": 1117}]}, staffs) == (None, "ok")
+    # no layout, an unreadable one, one of a homr without --line-starts, one without staffs
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "x.layout.json")
+        assert J.layout_starts(p) == (None, "no_layout")
+        with open(p, "w") as f:
+            f.write("{")
+        assert J.layout_starts(p) == (None, "no_layout")
+        with open(os.path.join(data, "layout-ver-esc-p-084.json")) as f:
+            lay = json.load(f)
+        del lay["systems"][0]["staffs"][1]["start"]
+        with open(p, "w") as f:
+            json.dump(lay, f)
+        assert J.layout_starts(p) == (None, "no_line_starts") and J.line_starts(p) is False
+        with open(p, "w") as f:
+            json.dump({"systems": []}, f)
+        assert J.layout_starts(p) == (None, "no_staffs")
+    assert J.key_steps(3, 4) == {"D"} and J.key_steps(-1, 1) == {"B", "F"} and J.key_steps(2, 2) == set()
     # dots: durations
     assert [K.homr_dots(d) for d in ("1", "3/2", "3/4", "7/4", "1/3", "2", "6", "3", "7/2", "4", "1/2")] \
         == [0, 1, 1, 2, 0, 0, 1, 1, 2, 0, 0]
@@ -443,6 +646,39 @@ def test_key_doubt_and_dots_of_reader_job():
     bar2 = {"notes": [{"x": 100, "y": 200, "dur": "1"}, {"rest": True, "x": 200, "y": 200, "dur": "1"}]}
     assert K.verdict(K.evidence(bar2, K.dot_blobs(cls2, sp), sp)) == (True, [])
     assert K.verdict([]) == (None, [])
+    # the window ends before homr's next NOTE: a dot right of it belongs to that note ...
+    def one(dots, notes):
+        c = np.zeros((400, 600), np.uint8)
+        for x, y in dots:
+            c[y - 4:y + 4, x - 4:x + 4] = K.DOT
+        return K.evidence({"notes": notes}, K.dot_blobs(c, sp), sp)
+    ev = one([(156, 200)], [{"x": 100, "y": 200, "dur": "1"}, {"x": 140, "y": 200, "dur": "1"}])
+    assert [e["nx"] for e in ev] == [2.0, None] and K.verdict(ev) == (False, ["missed"])
+    assert K.seen_dots(ev[0]["ev"], ev[0]["nx"]) == 0 and K.seen_dots(ev[1]["ev"], ev[1]["nx"]) == 1
+    assert K.seen_dots(ev[0]["ev"], None) == 1        # without the bound the first note took it
+    ev = one([(156, 200)], [{"x": 100, "y": 200, "dur": "1"}, {"x": 140, "y": 200, "dur": "3/2"}])
+    assert K.verdict(ev) == (True, [])
+    # ... but not before its next rest (homr puts a rest where it lost a dot)
+    ev = one([(130, 200)], [{"x": 100, "y": 200, "dur": "1"}, {"rest": True, "x": 135, "y": 200, "dur": "1/2"}])
+    assert ev[0]["nx"] is None and K.verdict(ev) == (False, ["missed"])
+    # a chord (heads within CHORD_DX): the other head is not "the next note", one dot per head
+    # in its own row, and the chord has the dots homr read when its heads show them
+    chord = [{"x": 100, "y": 200, "dur": "3/2"}, {"x": 104, "y": 240, "dur": "3/2"},
+             {"x": 300, "y": 200, "dur": "1/2"}]
+    ev = one([(130, 200), (134, 240)], chord)
+    assert [e["nx"] for e in ev] == [10.0, 9.8, None] and K.verdict(ev) == (True, [])
+    chord[0]["dur"] = chord[1]["dur"] = "1"
+    assert K.verdict(one([(130, 200), (134, 240)], chord)) == (False, ["missed"])
+    # a second dot in the same row: homr's single dot is not the print's two; a dot of another
+    # row is no second dot
+    two = [{"x": 100, "y": 200, "dur": "3/2"}, {"x": 300, "y": 200, "dur": "1/4"}]
+    ev = one([(130, 200), (146, 200)], two)
+    assert K.seen_dots(ev[0]["ev"], ev[0]["nx"]) == 2 and K.verdict(ev) == (False, ["missed"])
+    two[0]["dur"] = "7/4"
+    assert K.verdict(one([(130, 200), (146, 200)], two)) == (True, [])
+    assert K.verdict(one([(130, 200)], two)) == (False, ["extra"])
+    ev = one([(130, 200), (146, 212)], two)
+    assert K.seen_dots(ev[0]["ev"], ev[0]["nx"]) == 1
 
 
 def test_rejudge_keeps_the_align_check_rule():
@@ -461,9 +697,9 @@ def test_rejudge_keeps_the_align_check_rule():
 def test_checked_clef_source():
     """reader_job --checked-clef: homr's checked clef where the line prints its clef and has no
     mark; the doubt rule kept (a marked line and a page without line starts read as before);
-    every choice names its source."""
+    every choice names its source, and a line not read with the checked clef says why."""
     import tempfile
-    from inkmap_omr.reader_job import staff_clef, line_starts
+    from inkmap_omr.reader_job import staff_clef, line_starts, clef_unchecked
     doubt = {"state": "doubt", "why": "the clef model and the reading differ at the line's start",
              "clef": "G2"}
     none = {"state": "none", "why": "the job begins without a clef on this staff"}
@@ -474,35 +710,37 @@ def test_checked_clef_source():
     assert staff_clef(None, None, "bass", "treble", mode="reading") == ("treble", "reading")
     assert staff_clef("alto", carried, "bass", "treble") == ("alto", "told")
     assert staff_clef(None, carried, "treble", "treble") == ("bass", "carried")
-    # with it: an unmarked line takes homr's clef
-    assert staff_clef(None, None, "bass", "treble", checked=True) == ("treble", "homr")
+    # with it: an unmarked line of a page WITH line starts takes homr's clef
     assert staff_clef(None, None, "bass", "treble", checked=True, starts=True) == ("treble", "homr")
+    # no line start = nothing was checked = today's own clef: a page whose layout has no line
+    # starts (False), and a page without a readable layout (None)
+    for starts in (False, None):
+        assert staff_clef(None, None, "bass", "treble", checked=True, starts=starts) == ("bass", "own")
+        assert staff_clef(None, None, None, "treble", checked=True, starts=starts) == ("treble", "reading")
+    assert staff_clef(None, None, "bass", "treble", checked=True) == ("bass", "own")
+    assert clef_unchecked(None, None, "treble", None) == "no_layout"
+    assert clef_unchecked(None, False, "treble", None) == "no_line_starts"
+    assert clef_unchecked(doubt, True, "treble", None) == "mark:doubt"
+    assert clef_unchecked(None, True, None, None) == "no_homr_clef"
+    assert clef_unchecked(None, True, "treble", False) == "unconfirmed"
+    assert clef_unchecked(None, True, "treble", True) is None
     # the doubt rule: a marked line keeps today's clef (its bars are open by the mark)
-    assert staff_clef(None, doubt, "bass", "treble", checked=True) == ("bass", "own")
-    assert staff_clef(None, none, "bass", "treble", checked=True) == ("bass", "own")
-    assert staff_clef(None, doubt, None, "treble", checked=True) == ("treble", "reading")
-    # a page read without line starts was not checked: today's clef
-    assert staff_clef(None, None, "bass", "treble", checked=True, starts=False) == ("bass", "own")
+    assert staff_clef(None, doubt, "bass", "treble", checked=True, starts=True) == ("bass", "own")
+    assert staff_clef(None, none, "bass", "treble", checked=True, starts=True) == ("bass", "own")
+    assert staff_clef(None, doubt, None, "treble", checked=True, starts=True) == ("treble", "reading")
     # told and carried win as before; a clef the reader cannot write falls back to its own
-    assert staff_clef("alto", None, "bass", "treble", checked=True) == ("alto", "told")
-    assert staff_clef(None, carried, "treble", "treble", checked=True) == ("bass", "carried")
-    assert staff_clef(None, None, "bass", None, checked=True) == ("bass", "own")
-    assert staff_clef(None, None, None, None, checked=True) == (None, "reading")
+    assert staff_clef("alto", None, "bass", "treble", checked=True, starts=True) == ("alto", "told")
+    assert staff_clef(None, carried, "treble", "treble", checked=True, starts=True) == ("bass", "carried")
+    assert staff_clef(None, None, "bass", None, checked=True, starts=True) == ("bass", "own")
+    assert staff_clef(None, None, None, None, checked=True, starts=True) == (None, "reading")
     # --clef reading is not changed by the option (the caller turns it off there)
-    assert staff_clef(None, None, "bass", "treble", mode="reading", checked=True) == ("treble", "reading")
-    # --checked-clef confirmed: homr's clef needs a reader that read it on the part
-    from collections import Counter
-    from inkmap_omr.reader_job import clef_confirmed
-    seen = {"m9": {"P1": Counter({"bass": 3, "alto": 1})}, "v4": {"P1": Counter({"bass": 4})},
-            "graph": {"P1": Counter({"treble": 2}), "P2": Counter({"treble_8": 2})}}
-    assert clef_confirmed("bass", "P1", seen) and clef_confirmed("treble", "P1", seen)
-    assert not clef_confirmed("alto", "P1", seen)          # a minority reading is no witness
-    assert clef_confirmed("treble", "P2", seen) and clef_confirmed("treble_8", "P1", seen)
-    assert not clef_confirmed("bass", "P3", seen) and not clef_confirmed("bass", "P1", {})
-    assert staff_clef(None, None, "bass", "alto", checked=True, confirmed=False) == ("bass", "own")
-    assert staff_clef(None, None, "bass", "alto", checked=True, confirmed=True) == ("alto", "homr")
-    assert staff_clef(None, None, None, "alto", checked=True, confirmed=False) == ("alto", "reading")
-    assert staff_clef(None, carried, "treble", "alto", checked=True, confirmed=False) == ("bass", "carried")
+    assert staff_clef(None, None, "bass", "treble", mode="reading", checked=True, starts=True) \
+        == ("treble", "reading")
+    assert staff_clef(None, None, "bass", "alto", checked=True, starts=True, confirmed=False) == ("bass", "own")
+    assert staff_clef(None, None, "bass", "alto", checked=True, starts=True, confirmed=True) == ("alto", "homr")
+    assert staff_clef(None, None, None, "alto", checked=True, starts=True, confirmed=False) == ("alto", "reading")
+    assert staff_clef(None, carried, "treble", "alto", checked=True, starts=True, confirmed=False) \
+        == ("bass", "carried")
     with tempfile.TemporaryDirectory() as d:
         def lay(staffs):
             p = os.path.join(d, "x.layout.json")
@@ -513,14 +751,121 @@ def test_checked_clef_source():
         assert line_starts(lay([{"start": {"state": "printed"}}, {}])) is False
         assert line_starts(lay([])) is False
         assert line_starts(os.path.join(d, "missing.json")) is None
-    # the vote keeps the source of every reader's bar
+    assert line_starts(os.path.join(HERE, "data", "layout-ver-esc-p-084.json")) is True
+
+
+def test_checked_clef_confirmed_two_step_flow():
+    """--checked-clef confirmed as reader_job runs it: every reader reads the staves first and
+    says which clef it read on each staff (read_steps' first yield); the witnesses of all
+    readers (clef_witnesses) go back in, and each reader chooses its clef per staff
+    (checked_ctx); the vote then asks the readers' OWN clefs (+ctx).  One reader must not put
+    all the others on homr's clef."""
+    from collections import Counter
+    from inkmap_omr.reader_job import clef_confirmed, clef_witnesses, checked_ctx
+
+    def step1(line):
+        """what read_steps yields for a reader that read these clefs: {staff id: clef | None}"""
+        part = Counter(c for c in line.values() if c is not None)
+        return {"part": {"P1": part}, "line": line}
+
+    def flow(homr, lines, starts=True, start=None):
+        """both steps for one staff (0, 0): {reader: (clef, source, why unchecked)} and the vote
+        opinions of a bar on it."""
+        seen = clef_witnesses({r: step1(ln) for r, ln in lines.items()})
+        assert "head" not in seen and set(seen) == set(lines) - {"head"}
+        res, ops = {}, {"homr": {}}
+        for r, ln in lines.items():
+            own = ln.get((0, 0))
+            clef, src, clef0, conf, why = checked_ctx(None, start, own, homr, "own", True, starts,
+                                                      seen, (0, 0))
+            res[r] = (clef, src, why)
+            ops[r] = dict(op("A" if clef == homr else r, clef == homr), ctx=f"{clef}/0", ctx_src=src,
+                          ctx_own=f"{clef0}/0", ctx_line=None if own is None else f"{own}/0")
+            if conf is not None:
+                ops[r]["ctx_confirmed"] = conf
+        return res, ops
+
+    s = (0, 0)
+    # the review's scenario (BWV 248 m. 5): homr alto without a mark, M9 reads alto, v4 and the
+    # graph reader read bass on the line.  Not confirmed: every reader keeps its own clef, the
+    # bar stays open as it is today (M9 and the head reader agree, the head reader's clef has
+    # no independent witness)
+    lines = {"m9": {s: "alto"}, "v4": {s: "bass"}, "head": {s: "alto"}, "graph": {s: "bass"}}
+    res, ops = flow("alto", lines)
+    assert res == {"m9": ("alto", "own", "unconfirmed"), "v4": ("bass", "own", "unconfirmed"),
+                   "head": ("alto", "own", "unconfirmed"), "graph": ("bass", "own", "unconfirmed")}
+    d = V.decide(V.parse_rule("r6c+tie+fill"), ops, {})
+    assert not d["accepted"] and d["status"]["head"] == "ctx_unconfirmed" \
+        and d["reason"].startswith("need_2_of")
+    # with `on` no witnesses are asked: every reader stands on homr's clef and the bar is
+    # accepted on M9, v4 and graph (that is what `on` is: homr's ck model is the only check of
+    # the clef); the vote still does not take the shared ctx for a confirmation of the head reader
+    res, ops = {}, {"homr": {}}
+    for r, ln in lines.items():
+        clef, src, clef0, conf, why = checked_ctx(None, None, ln[s], "alto", "own", True, True, None, s)
+        assert (clef, src, conf, why) == ("alto", "homr", None, None)
+        ops[r] = dict(op("A", True), ctx="alto/0", ctx_src=src, ctx_own=f"{clef0}/0", ctx_line=f"{ln[s]}/0")
+    d = V.decide(V.parse_rule("r6c+tie+fill"), ops, {})
+    assert d["accepted"] and d["status"] == {"homr": "agrees", "m9": "agrees", "v4": "agrees",
+                                             "graph": "agrees", "head": "ctx_unconfirmed"}
+    # one witness against one: not confirmed.  One witness, the others without a clef of their
+    # own on the line (the graph reader found none: its "treble" is a default): confirmed
+    assert not clef_confirmed("alto", s, clef_witnesses({"m9": step1({s: "alto"}), "v4": step1({s: "bass"})}))
+    res, ops = flow("treble", {"m9": {s: "treble"}, "v4": {s: None}, "head": {s: "treble"}, "graph": {s: None}})
+    assert all(v == ("treble", "homr", None) for v in res.values())
+    # the head reader is no witness (its clef is M9's)
+    res, _ = flow("alto", {"m9": {s: None}, "v4": {s: None}, "head": {s: "alto"}, "graph": {s: None}})
+    assert res["v4"] == ("alto", "reading", "unconfirmed") and res["head"] == ("alto", "own", "unconfirmed")
+    # a reader's clef on ANOTHER staff of the part is no witness for this one (the part's
+    # majority put a treble line of a bass part on bass, and the reverse)
+    seen = clef_witnesses({"m9": step1({(0, 0): None, (0, 1): "bass", (0, 2): "bass"}),
+                           "v4": step1({(0, 0): None, (0, 1): "bass"})})
+    assert not clef_confirmed("bass", (0, 0), seen) and clef_confirmed("bass", (0, 1), seen)
+    assert not clef_confirmed("bass", (0, 2), {}) and not clef_confirmed("bass", (9, 9), seen)
+    # an octave clef counts as its clef
+    seen = clef_witnesses({"m9": step1({s: "treble_8"}), "graph": step1({s: "treble"})})
+    assert clef_confirmed("treble", s, seen) and clef_confirmed("treble_8", s, seen)
+    # all witnesses read homr's clef: every reader takes it, and says so; a marked line and a
+    # page without line starts keep the own clef whatever the witnesses say
+    lines = {"m9": {s: "bass"}, "v4": {s: "bass"}, "head": {s: "bass"}, "graph": {s: "bass"}}
+    res, ops = flow("bass", lines)
+    assert all(v == ("bass", "homr", None) for v in res.values())
+    assert V.decide(V.parse_rule("r6c+tie+fill"), ops, {})["status"]["head"] == "agrees"
+    res, _ = flow("bass", dict(lines, v4={s: "treble"}), starts=False)
+    assert res["v4"] == ("treble", "own", "no_line_starts") and res["m9"] == ("bass", "own", "no_line_starts")
+    res, _ = flow("bass", dict(lines, v4={s: "treble"}), starts=None)
+    assert res["v4"] == ("treble", "own", "no_layout")
+    res, _ = flow("bass", dict(lines, v4={s: "treble"}), start={"state": "doubt"})
+    assert res["v4"] == ("treble", "own", "mark:doubt")
+    # the vote keeps the source and the own clefs of every reader's bar
     def out(src):
         return {"model": "x", "bars": {"b": {"agrees": True, "reading": "A", "conf": 0.9,
-                                             "ctx": "treble/0", "ctx_src": src, "ctx_own": "bass/0"}}}
+                                             "ctx": "treble/0", "ctx_src": src, "ctx_own": "bass/0",
+                                             "ctx_line": None, "ctx_unchecked": None}}}
     v = V.vote_job({"m9": out("homr"), "v4": out("homr"), "head": out("homr")}, "homr;2:m9,v4,head+ctx",
                    ledger={})
-    assert v["bars"]["b"]["readers"]["m9"]["ctx_src"] == "homr"
-    assert v["bars"]["b"]["readers"]["v4"]["ctx_own"] == "bass/0" and v["bars"]["b"]["ctx_src"] == "homr"
+    rd = v["bars"]["b"]["readers"]
+    assert rd["m9"]["ctx_src"] == "homr" and rd["v4"]["ctx_own"] == "bass/0" \
+        and "ctx_line" in rd["v4"] and rd["v4"]["ctx_line"] is None and v["bars"]["b"]["ctx_src"] == "homr"
+    # the head reader agrees with M9 on homr's clef; v4 read no clef on the line itself: the
+    # shared ctx "treble/0" is no confirmation
+    assert v["bars"]["b"]["vote"]["status"]["head"] == "ctx_unconfirmed"
+
+
+def test_checked_clef_values_are_checked():
+    """an unknown value of --checked-clef / $INKMAP_CHECKED_CLEF is an error (argparse does not
+    check a default against its choices: "", "0", "Confirmed" meant "on")."""
+    import subprocess
+    from inkmap_omr import paths
+    cmd = paths.command("read") + ["--manifest", "none.json", "--out", "none.out.json"]
+    for val in ("", "0", "false", "Confirmed", "confirm", "ON"):
+        r = subprocess.run(cmd, env=dict(os.environ, INKMAP_CHECKED_CLEF=val), capture_output=True, text=True)
+        assert r.returncode == 2 and "is not one of off, on, confirmed" in r.stderr, (val, r.stderr[-300:])
+    r = subprocess.run(cmd + ["--checked-clef", "Confirmed"], capture_output=True, text=True)
+    assert r.returncode == 2 and "invalid choice" in r.stderr
+    for val in ("off", "on", "confirmed"):       # a known value gets past the option (no manifest: another error)
+        r = subprocess.run(cmd, env=dict(os.environ, INKMAP_CHECKED_CLEF=val), capture_output=True, text=True)
+        assert r.returncode != 0 and "is not one of" not in r.stderr, (val, r.stderr[-300:])
 
 
 def test_checks_veto_in_production_order():
