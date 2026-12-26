@@ -69,6 +69,16 @@ low_conf / missing}}, "readers": {reader: {"reading", "conf", "open", "homr"}}, 
 Every reader's bar carries, in vote mode only, "ctx" (clef/key its positions became pitches with),
 "reading_t" (its reading with "~" after a note tied to the next, a bar's last note into the next
 bar included) and "homr_t" (that tie-aware reading equals homr's: reader_vote +tie).
+A rule with check flags makes the read run those checks and say so: top level "checks_run" (of
+dots, hrange, keyd, lfit); per bar "checks" then also has "heads_rng" (+hrange), "ledger_fit" and
+"ledger_off" (+lfit: the verdict without the notes whose head does not fit, and how far those
+stand off), "dots" / "dots_why" (+dots; null = no placed note), "key_check" (+keyd / +keyl: ok /
+doubt / not_checked:WHY with WHY of no_layout, no_line_starts, no_staffs, no_notes, no_staff,
+no_key, no_page) and "key_doubt".  "heads" and "ledger" are the production verdicts always.  A
+check that did not look at a bar says so there and does not refuse it; a rule whose check the
+read did not run is refused by reader_vote (vote_job, combine, rejudge).
+--checked-clef: every reader's bar also carries "ctx_src", "ctx_own", "ctx_line",
+"ctx_confirmed" and "ctx_unchecked" (see the option).
 A bar without an entry has no reader opinion (no staff found near it, a
 clef the reader cannot write, or no partner in the alignment): that is not
 "agrees".
@@ -704,7 +714,8 @@ def ledger_mismatch(bar, cls, found, sp, dbg=None, fit=None, off=None):
             # +lfit: the head does not stand where its pitch is in the bar's clef on this staff
             # (a note nearer to a neighbour staff of a full score, a clef the manifest bar does
             # not name, an octave clef): the rows looked at are not its ledger lines.  No opinion.
-            # off (a list): how far each such head stands off, in staff spaces (reader_vote +lmis)
+            # off (a list): how far each such head stands off, in staff spaces (the bar's
+            # "ledger_off": what the check did not look at, and why)
             if off is not None:
                 off.append(round(abs(y - (c - (p - 4) * sp / 2)) / sp, 2))
             continue
@@ -1133,6 +1144,8 @@ def main():
                     kd, key_chk[b["id"]] = key_doubt(b, lstarts if lstarts else lwhy)
                     if kd:
                         key_dbt[b["id"]] = kd
+                for b in empties.get(page["image"], []):
+                    key_chk[b["id"]] = "not_checked:no_notes"      # a bar the reading has only rests in
             # every bar to the found staff nearest to its notes
             placed = defaultdict(list)            # staff index -> bars
             n_placed = 0
@@ -1485,8 +1498,7 @@ def main():
                     if ev and (kinds or DOTS_EV):
                         outs["m9"]["bars"][k]["dots_ev"] = ev
         if vote_rule.get("keyd") or vote_rule.get("keyl"):
-            # every bar says whether its key was checked: a bar of a page that is not read as a
-            # page of the manifest (an "empty" one) was not
+            # every bar says whether its key was checked (a bar of no page that was read: no_page)
             for k, b in sorted(outs["m9"]["bars"].items()):
                 b["key_check"] = key_chk.get(k, "not_checked:no_page")
                 if k in key_dbt:

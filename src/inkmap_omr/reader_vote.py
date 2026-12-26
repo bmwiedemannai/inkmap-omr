@@ -95,7 +95,7 @@ PRESETS = {
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
-         "dots", "keyd", "keyl", "ufill", "cmin", "mv", "lmis")
+         "dots", "keyd", "keyl", "ufill", "cmin", "mv")
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
 # bars the vote accepted on the gate sets, the held-out Schöpfung numbers and eleven other prints.
 # Each stands on something the print or homr's own models show, not on the readers' agreement:
@@ -116,16 +116,16 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   every reader the rule names (the ALL list and the K of ANY; not homr, which has no
 #   confidence) without a threshold of its own gets CONF_MIN (status low_conf), and so do the
 #   witnesses of +tieg / +tie2.
-# +lmis: with +lfit; a note +lfit leaves out because its head stands off the height of its pitch
-#   by LMIS[0] to LMIS[1] staff spaces (a third to a fifth: the pitch read does not fit the head
-#   on its own staff) opens the bar (ledger_misfit); farther off the head is on another staff.
+# +lfit leaves out a note whose head stands off the height of its pitch; the bar says how far
+#   (checks "ledger_off", staff spaces).  A refusal for such a note was measured and not made
+#   (review of 26 Dec 2026, work/wrongbars/REPORT.md): of the bars accepted on the seven sets 94
+#   have one, all right; the 35 wrong bars with one are open by other checks.
 # +dots, +keyd, +keyl, +ufill, +mv are checks of homr's bar: only for rules anchored on homr.
 # The data of a check comes from reader_job; a vote asked for a check its input does not carry
 # is an error (vote_job), and a bar the check could not look at says so ("key_check":
 # "not_checked:WHY") and is not refused.
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
-LMIS = (0.75, 2.25)
 HOMR_FLAGS = ("dots", "keyd", "keyl", "ufill", "mv")
 # +tieg / +tie2 take M9 as a witness of homr's ties: only an M model whose labels carry the ties
 # over barlines may be one (M9's labels leave them out: it would "confirm" every bar homr gives
@@ -185,8 +185,6 @@ def parse_rule(spec):
         raise ValueError(f"vote rule {spec!r}: +tieg / +tie2 need +tie")
     if {"tieg", "tie2"} <= flags:
         raise ValueError(f"vote rule {spec!r}: +tieg or +tie2, not both")
-    if "lmis" in flags and "lfit" not in flags:
-        raise ValueError(f"vote rule {spec!r}: +lmis needs +lfit")
     spec = body + "".join(f"+{f}" for f in sorted(flags))
     ctx = "ctx" in flags
 
@@ -226,8 +224,7 @@ def parse_rule(spec):
     return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie,
             "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
             "fill_veto": "fill" in flags,
-            **({f: True for f in ("dots", "keyd", "keyl", "ufill", "cmin", "mv", "lmis")
-                if f in flags}),
+            **({f: True for f in ("dots", "keyd", "keyl", "ufill", "cmin", "mv") if f in flags}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
             **({"lfit": True} if "lfit" in flags else {})}
@@ -376,9 +373,6 @@ def decide(rule, ops, checks=None):
             accepted, reasons = False, ["ledger"]
         elif "m9" in agree and heads is False:
             accepted, reasons = False, ["heads"]
-        elif rule.get("lmis") and "homr" in names and any(
-                LMIS[0] < v <= LMIS[1] for v in checks.get("ledger_off") or ()):
-            accepted, reasons = False, ["ledger_misfit"]
     if accepted and rule.get("tie") and "homr" in names:
         # +tie: a tie reader that has homr's notes (pitch level) but other ties (per note, the
         # tie into the next bar included) opens the bar; a reader without a reading, open, or
@@ -498,7 +492,7 @@ def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
     "ledger" are the production verdicts always.  hrange (+hrange): also "heads_rng", the range
     count's verdict (M9's "heads_rng_ok").  ledger_fit (+lfit; {bar id: bool}, the check without
     the notes whose height does not fit): also "ledger_fit", and "ledger_off" (M9's bar: how far
-    the notes left out stand off, staff spaces) for +lmis.  decide() chooses by the rule's flags."""
+    the notes left out stand off, staff spaces).  decide() chooses by the rule's flags."""
     ch = {}
     for k, b in m9out["bars"].items():
         lb = ledger.get(k) if ledger is not None else (b.get("why") == "ledger" or None)

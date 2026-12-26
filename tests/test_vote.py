@@ -419,15 +419,11 @@ def test_hrange_and_lfit_take_the_narrower_checks():
         assert V.rejudge(old, rule)["bars"]["b"].get("why") == want[rule], rule
     assert V.norm_checks(old["bars"]["b"]["checks"]) == {
         "fill": True, "heads": False, "heads_rng": True, "ledger": True, "ledger_fit": False}
-    # +lmis: a note left out because its head is a third to a fifth off its pitch opens the bar;
-    # a head on another staff (farther off) does not, and the flag needs +lfit
-    ch = {"fill": True, "heads": True, "ledger": True, "ledger_fit": False, "ledger_off": [1.0]}
-    rl = V.parse_rule(base + "+lfit+lmis")
-    assert V.decide(V.parse_rule(base + "+lfit"), ops, ch)["accepted"]
-    assert V.decide(rl, ops, ch)["reason"] == "ledger_misfit"
-    assert V.decide(rl, ops, dict(ch, ledger_off=[3.5]))["accepted"]
-    assert V.decide(rl, ops, dict(ch, ledger_off=[V.LMIS[0]]))["accepted"]
-    raises(lambda: V.parse_rule(base + "+lmis"), "+lmis needs +lfit")
+    # the notes +lfit left out are named in the checks ("ledger_off"); they refuse nothing
+    outs["m9"]["bars"]["b"].update(heads_ok=True, heads_rng_ok=True, ledger_off=[1.0, 3.5])
+    v = V.vote_job(outs, base + "+lfit", ledger={"b": True}, ledger_fit={"b": False})
+    assert v["bars"]["b"]["agrees"] and v["bars"]["b"]["checks"]["ledger_off"] == [1.0, 3.5]
+    assert "ledger_off" not in V.vote_job(outs, base, ledger={"b": False})["bars"]["b"]["checks"]
 
 
 def raises(f, part):

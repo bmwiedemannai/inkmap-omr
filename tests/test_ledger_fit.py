@@ -50,7 +50,7 @@ def test_a_head_off_its_height_gives_no_opinion():
 
 
 def test_the_notes_left_out_say_how_far_off_they_stand():
-    """off (reader_vote +lmis): the misfit of every note the height premise leaves out, in staff
+    """off (the bar's "ledger_off"): the misfit of every note the height premise leaves out, in staff
     spaces; a note that fits is not in the list, and the list does not change the verdict."""
     for y, want in ((140, []), (140 - 14, []), (140 - 16, [0.8]), (120, [1.0]), (60, [4.0]), (180, [2.0])):
         off = []
