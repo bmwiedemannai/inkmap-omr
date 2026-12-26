@@ -129,7 +129,8 @@ sha256sum models/synth/e11c/model_*/reader.pt     # compare with models/MODELS.j
 ```
 
 The vote (`read --vote RULE`, 21 Dec 2026: homr, M9, v4 and two more readers per bar; the
-production rule `r6c+tie` is passed by partitur's `e11c_jobread`) also needs the head and
+production rule is passed by partitur's `e11c_jobread`: `r6c+tie`, since 26 Dec 2026
+`r6c+tie+fill`, then `r6c+tie+fill+hrange+lfit+tieg`) also needs the head and
 graph readers; `read --vote` checks the head and graph readers against their sha256 here:
 
 ```sh

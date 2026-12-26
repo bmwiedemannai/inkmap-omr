@@ -864,6 +864,25 @@ def test_checked_clef_values_are_checked():
         assert r.returncode != 0 and "is not one of" not in r.stderr, (val, r.stderr[-300:])
 
 
+def test_tie_flags_need_a_tie_trained_model_before_any_reading():
+    """reader_job --vote with +tieg / +tie2 and an M model that is not in TIE_TRAINED_M stops at
+    the options (no manifest is read); the rule without the flag gets past them."""
+    import subprocess
+    import tempfile
+    from inkmap_omr import paths
+    with tempfile.TemporaryDirectory() as d:
+        model = os.path.join(d, "reader.pt")
+        with open(model, "wb") as f:
+            f.write(b"not a tie-trained model")
+        cmd = paths.command("read") + ["--manifest", os.path.join(d, "none.json"), "--out",
+                                       os.path.join(d, "out.json"), "--model", model]
+        for rule in ("r6c+tie+fill+hrange+lfit+tieg", "r6c+tie+tie2"):
+            r = subprocess.run(cmd + ["--vote", rule], capture_output=True, text=True)
+            assert r.returncode == 2 and "TIE_TRAINED_M" in r.stderr, (rule, r.stderr[-300:])
+        r = subprocess.run(cmd + ["--vote", "r6c+tie+fill+hrange+lfit"], capture_output=True, text=True)
+        assert r.returncode != 0 and "TIE_TRAINED_M" not in r.stderr and "none.json" in r.stderr
+
+
 def test_checks_veto_in_production_order():
     ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
     r0 = V.parse_rule("r0")

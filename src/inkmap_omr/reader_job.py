@@ -986,6 +986,14 @@ def main():
         path = getattr(a, name)
         if path and path != "none":
             D.paths.verify_model(path[6:] if path.startswith("graph:") else path)
+    if a.vote and vote_rule.get("tie_over"):
+        # +tieg / +tie2 take the M model as a witness of homr's ties: one trained with the ties
+        # over barlines (reader_vote.TIE_TRAINED_M).  Said before any reading, not after it
+        from .reader_vote import TIE_TRAINED_M
+        if sha256(a.model) not in TIE_TRAINED_M:
+            ap.error(f"--vote {a.vote}: +tieg / +tie2 need an M model trained with ties over "
+                     f"barlines (reader_vote.TIE_TRAINED_M); {a.model} is not one of them.  "
+                     "Take the rule without the flag for this model")
     # read when torch's libgomp loads (torch is imported below, not before)
     os.environ["OMP_WAIT_POLICY"] = a.omp_wait.upper()
     import time
