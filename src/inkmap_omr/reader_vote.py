@@ -95,7 +95,7 @@ PRESETS = {
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
-         "dots", "keyd", "keyl", "ufill", "cmin", "mv")
+         "dots", "keyd", "keyl", "keyw", "ufill", "cmin", "mv")
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
 # bars the vote accepted on the gate sets, the held-out Schöpfung numbers and eleven other prints.
 # Each stands on something the print or homr's own models show, not on the readers' agreement:
@@ -107,6 +107,13 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   not settle it) and a note of the bar stands on a step the two keys alter differently (reason
 #   key_doubt).  The readers take the key from homr: their agreement says nothing about it.
 #   +keyl: the same for every bar of such a line with notes, whatever their steps.
+# +keyw (round 6, work/round6/REPORT.md): the key witness.  The readers' pitches stand on homr's key,
+#   so their agreement says nothing about it.  A bar is open (reason key_unconfirmed) when no witness
+#   of its own confirms the key of its line (reader_job.key_verdict: homr's clef/key model at
+#   p >= 0.9, the key M9 and v4 read on the line themselves) and a note of the bar stands on a step
+#   the key and another key read there (model, brace partner, readers) alter differently.  Other
+#   than +keyd it also covers a key homr's key guard set against the model by the system's other
+#   staffs, and it lets a reader confirm what the model is unsure of.
 # +ufill: +fill without the condition that the differing reader's own bar has the usual length:
 #   a homr bar shorter than the part's usual bar is open when M9 or v4 reads another bar (reason
 #   homr_short:READERS).  A short bar both sequence readers read as homr does (a pickup, a bar
@@ -120,13 +127,13 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   (checks "ledger_off", staff spaces).  A refusal for such a note was measured and not made
 #   (review of 26 Dec 2026, work/wrongbars/REPORT.md): of the bars accepted on the seven sets 94
 #   have one, all right; the 35 wrong bars with one are open by other checks.
-# +dots, +keyd, +keyl, +ufill, +mv are checks of homr's bar: only for rules anchored on homr.
+# +dots, +keyd, +keyl, +keyw, +ufill, +mv are checks of homr's bar: only for rules anchored on homr.
 # The data of a check comes from reader_job; a vote asked for a check its input does not carry
 # is an error (vote_job), and a bar the check could not look at says so ("key_check":
 # "not_checked:WHY") and is not refused.
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
-HOMR_FLAGS = ("dots", "keyd", "keyl", "ufill", "mv")
+HOMR_FLAGS = ("dots", "keyd", "keyl", "keyw", "ufill", "mv")
 # +tieg / +tie2 take M9 as a witness of homr's ties: only an M model whose labels carry the ties
 # over barlines may be one (M9's labels leave them out: it would "confirm" every bar homr gives
 # no tie).  sha256 of the M models trained with them: M13 (round 3), M15 (m15bs0, round 5).
@@ -224,7 +231,7 @@ def parse_rule(spec):
     return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie,
             "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
             "fill_veto": "fill" in flags,
-            **({f: True for f in ("dots", "keyd", "keyl", "ufill", "cmin", "mv") if f in flags}),
+            **({f: True for f in ("dots", "keyd", "keyl", "keyw", "ufill", "cmin", "mv") if f in flags}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
             **({"lfit": True} if "lfit" in flags else {})}
@@ -441,6 +448,10 @@ def decide(rule, ops, checks=None):
         kd = checks.get("key_doubt")
         if kd and not kd.get("system") and (kd.get("hit") or rule.get("keyl")):
             accepted, reasons = False, ["key_doubt"]
+    if accepted and rule.get("keyw") and anchor == "homr" and checks:
+        kw = checks.get("key_wit")
+        if kw and kw.get("state") == "doubt" and kw.get("hit"):
+            accepted, reasons = False, ["key_unconfirmed"]
     if not accepted:
         overruled = None
     cs = [conf_of(r) for r in used if conf_of(r) is not None]
@@ -475,7 +486,7 @@ def job_opinions(out, homr=True, fill=False):
               "open": b.get("open") or b.get("hr_open") or None}
         # ctx_src / ctx_own: reader_job --checked-clef (the clef source of the bar)
         for key in ("ctx", "ctx_src", "ctx_own", "ctx_line", "ctx_confirmed", "ctx_unchecked",
-                    "reading_t", "homr_t", "align") \
+                    "reading_t", "homr_t", "align", "key_line") \
                 + (("fill_ok",) if fill else ()):
             if key in b:
                 op[key] = b[key]
@@ -515,6 +526,10 @@ def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
             ch[k]["key_check"] = b["key_check"]
         if b.get("key_doubt"):
             ch[k]["key_doubt"] = b["key_doubt"]
+        if "keyw" in b:                       # +keyw / INKMAP_KEY_RECORD (reader_job.key_verdict)
+            ch[k]["keyw"] = b["keyw"]
+        if b.get("key_wit"):
+            ch[k]["key_wit"] = b["key_wit"]
     return ch
 
 
@@ -527,9 +542,11 @@ def checks_run(top, ledger_fit=None, stored=False):
     bars = list(top["bars"].values())
     if stored:
         chs = [norm_checks(b.get("checks")) or {} for b in bars]
-        keys = {"dots": "dots", "keyd": "key_check", "hrange": "heads_rng", "lfit": "ledger_fit"}
+        keys = {"dots": "dots", "keyd": "key_check", "keyw": "keyw", "hrange": "heads_rng",
+                "lfit": "ledger_fit"}
         return {name for name, key in keys.items() if any(key in ch for ch in chs)}
-    run = {name for name, key in (("dots", "dots_ok"), ("keyd", "key_check"), ("hrange", "heads_rng_ok"))
+    run = {name for name, key in (("dots", "dots_ok"), ("keyd", "key_check"), ("keyw", "keyw"),
+                                  ("hrange", "heads_rng_ok"))
            if any(key in b for b in bars)}
     if not any("heads_ok" in b for b in bars):
         run.add("hrange")                     # no bar has a head count at all: nothing is missing
@@ -543,7 +560,7 @@ def check_data(rule, top, ledger_fit=None, stored=False):
     if not top["bars"]:
         return
     run = checks_run(top, ledger_fit, stored)
-    need = {"dots": "dots", "keyd": "keyd", "keyl": "keyd", "lfit": "lfit", "hrange": "hrange"}
+    need = {"dots": "dots", "keyd": "keyd", "keyl": "keyd", "keyw": "keyw", "lfit": "lfit", "hrange": "hrange"}
     miss = sorted({"+" + f for f, c in need.items() if rule.get(f) and c not in run})
     msg = []
     if miss:

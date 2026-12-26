@@ -428,6 +428,101 @@ def key_doubt(bar, staffs):
             "system": bool(start.get("key_against_system"))}, "doubt"
 
 
+def layout_keys(path):
+    """The line starts of a page layout with their place in the system, for the key witnesses:
+    -> ([{"xs", "ys", "space", "start", "system", "grand"}], None) or (None, why) as layout_starts."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lay = json.load(f)
+    except (OSError, ValueError):
+        return None, "no_layout"
+    out = []
+    for si, system in enumerate(lay.get("systems", [])):
+        ti = -1
+        for st in system.get("staffs", []):
+            if st.get("start") is None:
+                return None, "no_line_starts"
+            lines = st.get("lines") or []
+            for g in range(0, len(lines) - 4, 5):
+                ti += 1
+                mid = sorted(lines[g + 2])
+                if len(mid) >= 2:
+                    out.append({"xs": [float(p[0]) for p in mid], "ys": [float(p[1]) for p in mid],
+                                "space": float(st.get("space") or 20.0), "start": st["start"],
+                                "system": si, "staff": ti, "grand": bool(st.get("grand"))})
+    return (out, None) if out else (None, "no_staffs")
+
+
+def key_witness(bar, staffs):
+    """What homr's side knows about the key signature of the bar's line (INKMAP_KEY_RECORD, +keyw):
+    {"key": the key the reading stands on at the line's start, "read" / "p": homr's clef/key model on
+    that line start, "brace": [[key, read, p], ...] the same of the other staves of the line's brace
+    (a piano system prints one key signature on both staves), "system": the keys of the reading on
+    the system's other staves, "at": [system, staff line of the system] in the layout} or None (no
+    layout, no placed note, no staff near the notes)."""
+    if not staffs or isinstance(staffs, str):
+        return None
+    pts = [(float(n["x"]), float(n["y"])) for n in bar.get("notes", [])
+           if n.get("x") is not None and n.get("y") is not None]
+    if not pts:
+        return None
+    mx = sum(p[0] for p in pts) / len(pts)
+    best = None
+    for i, st in enumerate(staffs):
+        xs, ys, space = st["xs"], st["ys"], st["space"]
+        if not xs[0] - 3 * space <= mx <= xs[-1] + 3 * space:
+            continue
+        d = abs(sum(p[1] - float(np.interp(p[0], xs, ys)) for p in pts) / len(pts))
+        if best is None or d < best[0]:
+            best = (d, i)
+    if best is None or best[0] > 6 * staffs[best[1]]["space"]:
+        return None
+    me = staffs[best[1]]
+
+    def trio(st):
+        rd = st["start"].get("read") or {}
+        p = rd.get("key_p")
+        return [st["start"].get("key"), rd.get("key"), None if p is None else round(float(p), 4)]
+    k, r, p = trio(me)
+    others = [st for j, st in enumerate(staffs) if j != best[1] and st["system"] == me["system"]]
+    return {"key": k, "read": r, "p": p, "at": [me["system"], me["staff"]],
+            "brace": [trio(st) for st in others if st["grand"]] if me["grand"] else [],
+            "system": sorted({st["start"].get("key") for st in others
+                              if st["start"].get("key") is not None})}
+
+
+KEYW_P = 0.9        # +keyw: the clef/key model counts as a witness of a key from this probability
+
+
+def key_verdict(kw, lines, steps):
+    """+keyw: is the key the bar's reading stands on confirmed by a witness of its own?  kw: key_witness(),
+    lines: {"m9": key, "v4": key} the keys the two sequence readers read on the line themselves (their
+    pitches stand on homr's key, their own reading of the signature is not used otherwise), steps: the
+    steps of homr's notes in the bar.  Measured on 1,238 line starts with a verified key (work/round6):
+    the model at p >= 0.9 is right on 1,205 of 1,212, below on 18 of 26; M alone on 89 %, v4 on 90 %.
+    Confirmed: the model reads the key at p >= KEYW_P; or both readers read it; or one reader reads it
+    and the model does not read another key at p >= KEYW_P.
+    -> kw with "lines", "confirmed" (the witnesses that read the key), "state" ok / doubt, and for
+    doubt "cand" (the other keys read: model, brace partner's model and key, the readers) and "hit" (a
+    note of the bar stands on a step the key and a candidate alter differently; without a candidate:
+    the bar has a note)."""
+    k, p = kw.get("key"), kw.get("p") or 0.0
+    model = kw.get("read") == k and p >= KEYW_P
+    against = kw.get("read") is not None and kw.get("read") != k and p >= KEYW_P
+    rd = sorted(n for n in ("m9", "v4") if n in lines and lines[n] == k)
+    ok = k is not None and (model or len(rd) == 2 or (bool(rd) and not against))
+    out = dict(kw, lines={n: lines.get(n) for n in ("m9", "v4")},
+               confirmed=(["model"] if model else []) + rd, state="ok" if ok else "doubt")
+    if not ok:
+        cand = {kw.get("read"), lines.get("m9"), lines.get("v4")}
+        for bk, br, _bp in kw.get("brace") or []:
+            cand |= {bk, br}
+        cand = sorted(c for c in cand if c is not None and c != k)
+        out["cand"] = cand
+        out["hit"] = any(s in key_steps(k or 0, c) for c in cand for s in steps) if cand else bool(steps)
+    return out
+
+
 def no_start(out):
     """Bars of lines without clef and without a carried one, and of lines whose clef is in
     doubt, are open: not "agrees"."""
@@ -437,6 +532,9 @@ def no_start(out):
             b["agrees"] = False
             b["why"] = why
     return out
+# INKMAP_KEY_RECORD=1: every reader's bar says the key the reader read on its line ("key_line"), for
+# the key witness measurements (round 6); off: the output is unchanged
+KEY_RECORD = os.environ.get("INKMAP_KEY_RECORD", "") not in ("", "0", "off")
 NEAR = 5.0                 # a bar's notes within this many staff spaces of a staff
 MATCH = 4.0                # a found staff and a homr staff: centres this close (spaces);
                            # staffs of a system lie 7 or more spaces apart, centre to centre
@@ -994,6 +1092,7 @@ def main():
     if a.vote:
         from .reader_vote import parse_rule
         vote_rule = parse_rule(a.vote)          # a bad rule fails before any reading
+        key_record = KEY_RECORD or bool(vote_rule.get("keyw"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
                      "not with --headread, --model graph: or --shift-check")
@@ -1066,6 +1165,9 @@ def main():
     dots_ev = {}                        # +dots: bar id -> ink_dots.evidence of homr's bar
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
+    key_wit = {}                        # INKMAP_KEY_RECORD / +keyw: bar id -> key_witness()
+    key_steps_of = {}                   # ... -> the steps of homr's notes
+    key_why = {}                        # ... -> why a bar has no key witness (layout_keys' reason)
     ledger_off = {}                     # +lfit: bar id -> misfits (staff spaces) of the notes left out
     info = {}
 
@@ -1186,6 +1288,16 @@ def main():
                 blobs = ink_dots.dot_blobs(cls, sp)
                 for b in page["bars"]:
                     dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
+            if a.vote and key_record:
+                kstaffs, kwhy = layout_keys(os.path.splitext(img)[0] + ".layout.json")
+                for b in page["bars"]:
+                    kw = key_witness(b, kstaffs)
+                    if kw is not None:
+                        key_wit[b["id"]] = kw
+                        key_steps_of[b["id"]] = sorted({n["step"] for n in b.get("notes", [])
+                                                        if not n.get("rest") and n.get("step")})
+                    else:
+                        key_why[b["id"]] = kwhy or "no_staff"
             if a.vote and (vote_rule.get("keyd") or vote_rule.get("keyl")):
                 lstarts, lwhy = layout_starts(os.path.splitext(img)[0] + ".layout.json")
                 for b in page["bars"]:
@@ -1422,6 +1534,9 @@ def main():
                     # the clef and key the staff's positions became pitches with (the head
                     # reader's are M9's): reader_vote's +ctx asks an independent reader for them
                     result[mine[n]["id"]]["ctx"] = f"{clef}/{key}"
+                    if key_record:
+                        # the key signature this reader read on this line itself (None: none read)
+                        result[mine[n]["id"]]["key_line"] = st["own_key"]
                     j_ = numbers.index(n)
                     result[mine[n]["id"]]["reading_t"] = text_ties(rkeys_t[i])
                     result[mine[n]["id"]]["homr_t"] = rkeys_t[i] == template_t[j_]
@@ -1532,8 +1647,11 @@ def main():
                     outs["m9"]["bars"][k]["homr_fill"] = v
         # the checks of the rule's flags this read ran (reader_vote.check_data: a rule must not
         # be judged on readings that lack its check); without such a flag the key is absent
-        run = sorted({"dots": "dots", "keyd": "keyd", "keyl": "keyd", "lfit": "lfit", "hrange": "hrange"}[f]
-                     for f in ("dots", "keyd", "keyl", "lfit", "hrange") if vote_rule.get(f))
+        run = sorted({"dots": "dots", "keyd": "keyd", "keyl": "keyd", "keyw": "keyw", "lfit": "lfit",
+                      "hrange": "hrange"}[f]
+                     for f in ("dots", "keyd", "keyl", "keyw", "lfit", "hrange") if vote_rule.get(f))
+        if key_record and "keyw" not in run:
+            run = sorted(run + ["keyw"])        # INKMAP_KEY_RECORD: the check ran, a later +keyw vote may use it
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
         if vote_rule.get("dots"):
@@ -1555,6 +1673,18 @@ def main():
                 b["key_check"] = key_chk.get(k, "not_checked:no_page")
                 if k in key_dbt:
                     b["key_doubt"] = key_dbt[k]
+        if key_record:
+            # +keyw: every bar says whether its key was checked (not_checked:WHY: no layout, no line
+            # starts, a bar without a placed note, a bar of no page that was read)
+            for k, b in sorted(outs["m9"]["bars"].items()):
+                kw = key_wit.get(k)
+                if kw is None:
+                    b["keyw"] = "not_checked:" + key_why.get(k, "no_page")
+                    continue
+                lines = {n: outs[n]["bars"][k]["key_line"] for n in ("m9", "v4")
+                         if n in outs and "key_line" in outs[n]["bars"].get(k, {})}
+                b["key_wit"] = key_verdict(kw, lines, key_steps_of.get(k, []))
+                b["keyw"] = b["key_wit"]["state"]
         if vote_rule.get("lfit"):
             for k, lo in sorted(ledger_off.items()):
                 if k in outs["m9"]["bars"]:

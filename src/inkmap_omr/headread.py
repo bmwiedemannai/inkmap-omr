@@ -667,6 +667,8 @@ def _units_of(toks, cols=None):
     (reader_cv), per onset the indices of its events."""
     if any(t in T.FLAG_TOKENS for t in toks):
         return None, "flag"
+    if "..." in toks:                   # vocabulary v7: the dots head has the classes 0-2
+        return None, "dots3"
     bars = T.parse(["<bos>"] + list(toks))[3]
     events = bars[0] if bars else []
     if not events:
