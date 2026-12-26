@@ -354,6 +354,71 @@ def test_rejudge_keeps_the_align_check_rule():
     assert not r["bars"]["b"]["agrees"] and r["bars"]["b"]["why"] == "fill_bad"
 
 
+def test_checked_clef_source():
+    """reader_job --checked-clef: homr's checked clef where the line prints its clef and has no
+    mark; the doubt rule kept (a marked line and a page without line starts read as before);
+    every choice names its source."""
+    import tempfile
+    from inkmap_omr.reader_job import staff_clef, line_starts
+    doubt = {"state": "doubt", "why": "the clef model and the reading differ at the line's start",
+             "clef": "G2"}
+    none = {"state": "none", "why": "the job begins without a clef on this staff"}
+    carried = {"state": "carried", "clef": "F4", "key": 2, "conf": 1.0}
+    # without the option: as it always was (own, the reading's where the reader read no clef)
+    assert staff_clef(None, None, "bass", "treble") == ("bass", "own")
+    assert staff_clef(None, None, None, "treble") == ("treble", "reading")
+    assert staff_clef(None, None, "bass", "treble", mode="reading") == ("treble", "reading")
+    assert staff_clef("alto", carried, "bass", "treble") == ("alto", "told")
+    assert staff_clef(None, carried, "treble", "treble") == ("bass", "carried")
+    # with it: an unmarked line takes homr's clef
+    assert staff_clef(None, None, "bass", "treble", checked=True) == ("treble", "homr")
+    assert staff_clef(None, None, "bass", "treble", checked=True, starts=True) == ("treble", "homr")
+    # the doubt rule: a marked line keeps today's clef (its bars are open by the mark)
+    assert staff_clef(None, doubt, "bass", "treble", checked=True) == ("bass", "own")
+    assert staff_clef(None, none, "bass", "treble", checked=True) == ("bass", "own")
+    assert staff_clef(None, doubt, None, "treble", checked=True) == ("treble", "reading")
+    # a page read without line starts was not checked: today's clef
+    assert staff_clef(None, None, "bass", "treble", checked=True, starts=False) == ("bass", "own")
+    # told and carried win as before; a clef the reader cannot write falls back to its own
+    assert staff_clef("alto", None, "bass", "treble", checked=True) == ("alto", "told")
+    assert staff_clef(None, carried, "treble", "treble", checked=True) == ("bass", "carried")
+    assert staff_clef(None, None, "bass", None, checked=True) == ("bass", "own")
+    assert staff_clef(None, None, None, None, checked=True) == (None, "reading")
+    # --clef reading is not changed by the option (the caller turns it off there)
+    assert staff_clef(None, None, "bass", "treble", mode="reading", checked=True) == ("treble", "reading")
+    # --checked-clef confirmed: homr's clef needs a reader that read it on the part
+    from collections import Counter
+    from inkmap_omr.reader_job import clef_confirmed
+    seen = {"m9": {"P1": Counter({"bass": 3, "alto": 1})}, "v4": {"P1": Counter({"bass": 4})},
+            "graph": {"P1": Counter({"treble": 2}), "P2": Counter({"treble_8": 2})}}
+    assert clef_confirmed("bass", "P1", seen) and clef_confirmed("treble", "P1", seen)
+    assert not clef_confirmed("alto", "P1", seen)          # a minority reading is no witness
+    assert clef_confirmed("treble", "P2", seen) and clef_confirmed("treble_8", "P1", seen)
+    assert not clef_confirmed("bass", "P3", seen) and not clef_confirmed("bass", "P1", {})
+    assert staff_clef(None, None, "bass", "alto", checked=True, confirmed=False) == ("bass", "own")
+    assert staff_clef(None, None, "bass", "alto", checked=True, confirmed=True) == ("alto", "homr")
+    assert staff_clef(None, None, None, "alto", checked=True, confirmed=False) == ("alto", "reading")
+    assert staff_clef(None, carried, "treble", "alto", checked=True, confirmed=False) == ("bass", "carried")
+    with tempfile.TemporaryDirectory() as d:
+        def lay(staffs):
+            p = os.path.join(d, "x.layout.json")
+            with open(p, "w") as f:
+                json.dump({"systems": [{"staffs": staffs}]}, f)
+            return p
+        assert line_starts(lay([{"start": {"state": "printed"}}, {"start": {"state": "none"}}])) is True
+        assert line_starts(lay([{"start": {"state": "printed"}}, {}])) is False
+        assert line_starts(lay([])) is False
+        assert line_starts(os.path.join(d, "missing.json")) is None
+    # the vote keeps the source of every reader's bar
+    def out(src):
+        return {"model": "x", "bars": {"b": {"agrees": True, "reading": "A", "conf": 0.9,
+                                             "ctx": "treble/0", "ctx_src": src, "ctx_own": "bass/0"}}}
+    v = V.vote_job({"m9": out("homr"), "v4": out("homr"), "head": out("homr")}, "homr;2:m9,v4,head+ctx",
+                   ledger={})
+    assert v["bars"]["b"]["readers"]["m9"]["ctx_src"] == "homr"
+    assert v["bars"]["b"]["readers"]["v4"]["ctx_own"] == "bass/0" and v["bars"]["b"]["ctx_src"] == "homr"
+
+
 def test_checks_veto_in_production_order():
     ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
     r0 = V.parse_rule("r0")

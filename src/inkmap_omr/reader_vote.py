@@ -360,7 +360,9 @@ def job_opinions(out, homr=True, fill=False):
         raw = bool(b["agrees"]) or b.get("why") in VETO_WHY
         op = {"reading": b.get("reading"), "conf": b.get("conf"),
               "open": b.get("open") or b.get("hr_open") or None}
-        for key in ("ctx", "reading_t", "homr_t", "align") + (("fill_ok",) if fill else ()):
+        # ctx_src / ctx_own: reader_job --checked-clef (the clef source of the bar)
+        for key in ("ctx", "ctx_src", "ctx_own", "ctx_confirmed", "reading_t", "homr_t", "align") \
+                + (("fill_ok",) if fill else ()):
             if key in b:
                 op[key] = b[key]
         if homr:
