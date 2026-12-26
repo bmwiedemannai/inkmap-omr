@@ -267,6 +267,30 @@ def homr_bar(notes):
     return (tuple(sorted(set(out))) or ("R",)), length
 
 
+def part_lengths(man):
+    """{part: Counter of homr's bar lengths in quarters} of a manifest; the most common one is
+    the part's usual bar length (the valid fill)."""
+    lengths = defaultdict(Counter)
+    for page in man["pages"]:
+        for b in page["bars"]:
+            lengths[b["id"].split("/")[0]][homr_bar(b["notes"])[1]] += 1
+    return lengths
+
+
+def homr_fills(man):
+    """reader_vote +fill: {bar id: "ok" / "under" / "over" / None} of homr's own bars against
+    their part's usual bar length; None for a bar without notes (its rest has the bar's length
+    by convention, no opinion)."""
+    from .reader_vote import homr_fill
+    usual = {p: c.most_common(1)[0][0] for p, c in part_lengths(man).items()}
+    out = {}
+    for page in man["pages"]:
+        for b in page["bars"]:
+            key, length = homr_bar(b["notes"])
+            out[b["id"]] = homr_fill(None if key == ("R",) else length, usual.get(b["id"].split("/")[0]))
+    return out
+
+
 def reader_keys(mm, shift=0):
     k = tuple(sorted({(Fraction(e[0]), e[1] + shift, Fraction(e[2])) for e in mm
                       if e[1] is not None}))
@@ -802,11 +826,7 @@ def main():
         det_key = det_sha[:12] + ("-onnx" if runtime == "onnx" and det_run != a.det else "")
         info["det_run"] = det_run
         # the usual bar length of every part (the reading's own): the valid fill
-        lengths = defaultdict(Counter)
-        for page in man["pages"]:
-            for b in page["bars"]:
-                part = b["id"].split("/")[0]
-                lengths[part][homr_bar(b["notes"])[1]] += 1
+        lengths = part_lengths(man)
         usual = {p: c.most_common(1)[0][0] for p, c in lengths.items()}
         # the repairs' bar length: the usual one where it clearly is the part's metre
         usual_q = {p: c.most_common(1)[0][0] for p, c in lengths.items()
@@ -1115,6 +1135,11 @@ def main():
             outs["head"], t0 = read_with(a.model, t0, hr_path=a.vote_head, prod=False)
         if a.vote_graph:
             outs["graph"], t0 = read_with("graph:" + a.vote_graph, t0, prod=False)
+        if vote_rule["fill"]:
+            # +fill: homr's own bar length against the part's usual one, a check of the bar
+            for k, v in sorted(homr_fills(man).items()):
+                if k in outs["m9"]["bars"]:
+                    outs["m9"]["bars"][k]["homr_fill"] = v
         # the checks are the rule's vetoes: ledger (homr's notes), heads and fill (M9's bar)
         out = vote_job(outs, vote_rule, ledger=ledger_bad if a.ledger_check == "on" else {})
         if a.ledger_check == "on":

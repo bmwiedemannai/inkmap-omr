@@ -169,6 +169,98 @@ def test_rejudge_keeps_tie_opinions():
     assert nt < n0
 
 
+def fop(reading, homr, fill_ok, conf=0.99, open_=None):
+    return dict(op(reading, homr, conf, open_), fill_ok=fill_ok)
+
+
+def test_fill_rule_refuses_a_short_homr_bar_a_differing_reader_fills():
+    """+fill (round 5): homr lost an augmentation dot, v4 / head / graph share it, the M reader
+    reads the dot: without the flag the bar is accepted (M9's fill veto looks at M9's bar only
+    where M9 agrees), with it the bar is open and says why."""
+    ops = {"homr": {}, "m9": fop("B", False, True), "v4": fop("A", True, False),
+           "head": fop("A", True, None, 0.95), "graph": fop("A", True, None, 0.9)}
+    short = {"fill": True, "heads": None, "ledger": False, "homr_fill": "under"}
+    assert V.decide(V.parse_rule("r6c"), ops, short)["accepted"]
+    d = V.decide(V.parse_rule("r6c+fill"), ops, short)
+    assert not d["accepted"] and d["reason"] == "homr_fill:m9" and d["conf"] is not None
+    # both sequence readers differ and fill: both are named, in reader order
+    ops2 = dict(ops, v4=fop("B", False, True))
+    assert V.decide(V.parse_rule("r6c+fill"), ops2, short)["reason"] == "homr_fill:m9,v4"
+    # a pickup bar: the differing reader's bar is short too -> no veto
+    assert V.decide(V.parse_rule("r6c+fill"), dict(ops, m9=fop("B", False, False)), short)["accepted"]
+    # homr's bar has the usual length, is longer, or has no verdict -> no veto
+    for hf in ("ok", "over", None):
+        assert V.decide(V.parse_rule("r6c+fill"), ops, dict(short, homr_fill=hf))["accepted"], hf
+    # a differing reader that is open, or has no fill verdict, is no opinion
+    assert V.decide(V.parse_rule("r6c+fill"), dict(ops, m9=fop("B", False, True, open_="unplaced")),
+                    short)["accepted"]
+    assert V.decide(V.parse_rule("r6c+fill"), dict(ops, m9=op("B", False)), short)["accepted"]
+    # the head and graph readers' fill is not asked (FILL_READERS)
+    ops3 = {"homr": {}, "m9": fop("A", True, True), "v4": fop("A", True, True),
+            "head": fop("B", False, True), "graph": fop("B", False, True)}
+    assert V.decide(V.parse_rule("r6c+fill"), ops3, short)["accepted"]
+    # a bar that is not accepted keeps its own reason
+    ops4 = {"homr": {}, "m9": fop("B", False, True), "v4": fop("B", False, True),
+            "head": fop("A", True, None), "graph": fop("C", False, None)}
+    assert V.decide(V.parse_rule("r6c+fill"), ops4, short)["reason"].startswith("need_2_of:")
+
+
+def test_fillc_is_the_fill_veto_for_v4():
+    ops = {"homr": {}, "m9": fop("B", False, True), "v4": fop("A", True, False),
+           "head": fop("A", True, None, 0.95), "graph": fop("A", True, None, 0.9)}
+    ch = {"fill": True, "heads": None, "ledger": False}
+    assert V.decide(V.parse_rule("r6c"), ops, ch)["accepted"]
+    d = V.decide(V.parse_rule("r6c+fillc"), ops, ch)
+    assert not d["accepted"] and d["reason"] == "fill_bad:v4"
+    assert V.decide(V.parse_rule("r6c+fillc"), dict(ops, v4=fop("A", True, True)), ch)["accepted"]
+    # v4 differs: its bar is not the accepted one, no veto from it
+    ops2 = dict(ops, v4=fop("B", False, False))
+    assert V.decide(V.parse_rule("r6c+fillc"), ops2, ch)["accepted"]
+    # M9's own veto keeps its name and its place in the order
+    ops3 = dict(ops, m9=fop("A", True, False))
+    assert V.decide(V.parse_rule("r6c+fillc"), ops3, dict(ch, fill=False))["reason"] == "fill_bad"
+
+
+def test_fill_flags_parse_and_leave_other_rules_alone():
+    r = V.parse_rule("r6c+tie+fill")
+    assert r["fill"] and not r["fillc"] and r["spec"] == "homr;2:m9,v4,head,graph+ctx+fill+tie"
+    assert V.parse_rule("r6c+tie+fill+fillc")["fillc"] and not V.parse_rule("r6c+tie")["fill"]
+    assert V.homr_fill(3, 4) == "under" and V.homr_fill(4, 4) == "ok" and V.homr_fill(5, 4) == "over"
+    assert V.homr_fill(None, 4) is None and V.homr_fill(3, None) is None and V.homr_fill(0, 4) is None
+    # a job vote: the opinions and checks carry the fill fields only under the flags
+    def out(agrees, fill_ok, **kw):
+        return {"model": "x", "bars": {"P1/s1/b1": dict({"agrees": agrees, "reading": "A" if agrees else "B",
+                                                        "conf": 0.9, "fill_ok": fill_ok}, **kw)}}
+    outs = {"m9": out(False, True, homr_fill="under"), "v4": out(True, False), "head": out(True, True),
+            "graph": out(True, True)}
+    plain = V.vote_job(outs, "homr;2:m9,v4,head,graph", ledger={})
+    b = plain["bars"]["P1/s1/b1"]
+    assert b["agrees"] and "fill_ok" not in b["readers"]["m9"] and "homr_fill" not in b["checks"]
+    f = V.vote_job(outs, "homr;2:m9,v4,head,graph+fill", ledger={})["bars"]["P1/s1/b1"]
+    assert not f["agrees"] and f["why"] == "homr_fill:m9" and f["vote"]["reason"] == "homr_fill:m9"
+    assert f["readers"]["m9"]["fill_ok"] is True and f["checks"]["homr_fill"] == "under"
+    # rejudge of an output made without the flag: no fill opinions stored, no veto (and no crash)
+    assert V.rejudge(plain, "homr;2:m9,v4,head,graph+fill+fillc")["bars"]["P1/s1/b1"]["agrees"]
+    # rejudge of the flagged output under the plain rule accepts again; deterministic
+    full = V.vote_job(outs, "homr;2:m9,v4,head,graph+fill", ledger={})
+    assert V.rejudge(full, "homr;2:m9,v4,head,graph")["bars"]["P1/s1/b1"]["agrees"]
+    assert json.dumps(V.rejudge(full, "homr;2:m9,v4,head,graph+fill"), sort_keys=True) == \
+        json.dumps(V.rejudge(full, "homr;2:m9,v4,head,graph+fill"), sort_keys=True)
+
+
+def test_rejudge_keeps_the_align_check_rule():
+    """rejudge decides as vote_job: a word the align check withdrew must not open the way."""
+    was = {"align": {"was": {"agrees": True, "open": None}}}
+    outs = {"m9": {"model": "x", "bars": {"b": dict({"agrees": False, "reading": "A", "conf": 0.9,
+                                                    "fill_ok": False, "open": "unplaced"}, **was)}},
+            "v4": {"model": "y", "bars": {"b": {"agrees": True, "reading": "A", "conf": 0.9, "fill_ok": True}}},
+            "head": {"model": "z", "bars": {"b": {"agrees": True, "reading": "A", "conf": 0.9}}}}
+    v = V.vote_job(outs, "homr;2:m9,v4,head", ledger={})
+    assert not v["bars"]["b"]["agrees"] and v["bars"]["b"]["why"] == "fill_bad"
+    r = V.rejudge(v, "homr;2:m9,v4,head")
+    assert not r["bars"]["b"]["agrees"] and r["bars"]["b"]["why"] == "fill_bad"
+
+
 def test_checks_veto_in_production_order():
     ops = {"homr": {}, "m9": op("A", True), "v4": op("A", True)}
     r0 = V.parse_rule("r0")

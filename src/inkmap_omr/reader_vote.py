@@ -19,6 +19,13 @@ M9 / v4, passes) and its reading equals the anchor's.  Equality with homr is the
 reader_job "agrees"; between two readers it is equality of their readings.  Readers named in a
 rule but absent from a bar (no staff found, a homr-less set) do not agree ("missing").
 
+"+fill" (round 5, 26 Dec 2026): a homr bar shorter than the part's usual bar is open when M9 or v4
+reads the bar differently and its own bar has the usual length (reason homr_fill:READERS).  The
+fill veto below looks at M9's bar only where M9 agrees; a better M reader that disagrees with a
+homr bar that lost an augmentation dot took the veto away while two other readers shared homr's
+error (Elijah, Novello: five accepted wrong bars).  "+fillc": the fill veto for v4 as for M9
+(reason fill_bad:v4).  Both need reader_job's "fill_ok" per reader and "homr_fill" per bar; a
+vote output made without them has no opinion there (no veto).
 "+ctx": the head reader takes M9's clef and key (reader_job --headread), so it shares M9's clef and
 key errors (BWV 248 m. 5 bga alto: homr, M9 and the head reader a seventh low, the graph reader
 right); with +ctx its agreement counts only where v4 or the graph reader turned the staff into
@@ -87,7 +94,11 @@ PRESETS = {
     "r4t": "m9;2:v4,head@0.98,graph",
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
-FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall")
+FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc")
+# +fill / +fillc (round 5, 26 Dec 2026): the readers whose own fill check (reader_job "fill_ok": the
+# reader's bar has the part's usual length) is an opinion on homr's bar: the two sequence readers,
+# whose fill checks are the production ones (M9's fill_bad, v4's confirm_fill_ok).
+FILL_READERS = ("m9", "v4")
 # +tie / +tie1: the readers whose ties are compared with homr's: the head and graph readers,
 # trained with the BWV 248 text's ties (round 2).  M9 and v4 were trained on labels that leave out
 # most ties over a barline (graph-r2.md 1.4): their ties are no opinion there.  +tieall: all four.
@@ -139,7 +150,8 @@ def parse_rule(spec):
     if len(set(names)) != len(names):
         raise ValueError(f"vote rule {spec!r}: a reader named twice")
     tie = next((f for f in ("tie", "tie1", "tiem", "tieall") if f in flags), None)
-    return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie}
+    return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie,
+            "fill": "fill" in flags, "fillc": "fillc" in flags}
 
 
 def own_status(op, thr):
@@ -265,6 +277,23 @@ def decide(rule, ops, checks=None):
             accepted, reasons = False, ["tie:" + ",".join(bad)]
         elif rule["tie"] == "tie1" and not tr:
             accepted, reasons = False, ["tie_unconfirmed"]
+    if accepted and rule.get("fillc") and "homr" in names:
+        # +fillc: M9's fill veto for v4 too: an agreeing fill reader whose own bar does not fill the
+        # metre (M9 is covered by fill_bad above)
+        bad = [r for r in FILL_READERS if r != "m9" and r in agree
+               and (ops.get(r) or {}).get("fill_ok") is False]
+        if bad:
+            accepted, reasons = False, ["fill_bad:" + ",".join(bad)]
+    if accepted and rule.get("fill") and anchor == "homr" and checks \
+            and checks.get("homr_fill") == "under":
+        # +fill: homr's bar is shorter than the part's usual bar and a fill reader that reads
+        # the bar differently has a bar of the usual length: homr most likely lost length (a
+        # missed augmentation dot), whatever the other readers share with it.  A short bar that
+        # the differing reader reads short too (a pickup, a bar split at the line end) stays.
+        diff = [r for r in FILL_READERS if own_status(ops.get(r), None) == "answers"
+                and ops[r].get("homr") is False and ops[r].get("fill_ok") is True]
+        if diff:
+            accepted, reasons = False, ["homr_fill:" + ",".join(diff)]
     cs = [conf_of(r) for r in used if conf_of(r) is not None]
     return {"accepted": accepted, "agree": agree,
             "reason": "accepted" if accepted else ";".join(reasons),
@@ -277,15 +306,24 @@ def decide(rule, ops, checks=None):
 VETO_WHY = ("heads", "ledger", "shift")
 
 
-def job_opinions(out, homr=True):
+def homr_fill(length, usual):
+    """homr's bar against the part's usual bar length (both in quarters): "ok" / "under" / "over";
+    None without a usual length or for a bar without length (no opinion)."""
+    if usual is None or length is None or not length:
+        return None
+    return "ok" if length == usual else ("under" if length < usual else "over")
+
+
+def job_opinions(out, homr=True, fill=False):
     """a reader_job output (--confirm none; checks may have been applied) -> {bar id: opinion}.
-    The raw agreement with homr: agrees, or vetoed by a check (why heads / ledger / shift)."""
+    The raw agreement with homr: agrees, or vetoed by a check (why heads / ledger / shift).
+    fill (+fill / +fillc rules): the opinion keeps the reader's own fill check."""
     ops = {}
     for k, b in out["bars"].items():
         raw = bool(b["agrees"]) or b.get("why") in VETO_WHY
         op = {"reading": b.get("reading"), "conf": b.get("conf"),
               "open": b.get("open") or b.get("hr_open") or None}
-        for key in ("ctx", "reading_t", "homr_t", "align"):
+        for key in ("ctx", "reading_t", "homr_t", "align") + (("fill_ok",) if fill else ()):
             if key in b:
                 op[key] = b[key]
         if homr:
@@ -294,15 +332,36 @@ def job_opinions(out, homr=True):
     return ops
 
 
-def job_checks(m9out, ledger=None):
+def job_checks(m9out, ledger=None, fill=False):
     """per bar of M9's reader_job output: {"fill", "heads", "ledger"}; ledger: {bar id: bool}
-    (reader_job's ledger_bad), else recovered from M9's why "ledger"."""
+    (reader_job's ledger_bad), else recovered from M9's why "ledger".  fill (+fill rules): also
+    "homr_fill", reader_job's verdict on homr's own bar length (homr_fill())."""
     ch = {}
     for k, b in m9out["bars"].items():
         lb = ledger.get(k) if ledger is not None else (b.get("why") == "ledger" or None)
         ch[k] = {"fill": b.get("fill_ok"), "heads": b.get("heads_ok"),
                  "ledger": bool(lb) if lb is not None else None}
+        if fill:
+            ch[k]["homr_fill"] = b.get("homr_fill")
     return ch
+
+
+def decide_bar(rule, bops, checks, bar):
+    """decide() for a bar of a job, with the two job-level rules: a word reader_job --align-check
+    withdrew must not open the way for a bar the words as aligned left open, and a line without
+    a trusted clef at its start stays open (no_start)."""
+    d = decide(rule, bops, checks)
+    if d["accepted"] and any((op.get("align") or {}).get("was") for op in bops.values()):
+        # reader_job --align-check withdrew a word (open "unplaced"): that must not open the
+        # way for a bar the words as aligned left open (an unplaced M9 bar takes its fill and
+        # head vetoes with it, an unplaced reader its tie veto): both decisions must accept
+        was = {name: (dict(op, open=op["align"]["was"]["open"], homr=op["align"]["was"]["agrees"])
+                      if (op.get("align") or {}).get("was") else op)
+               for name, op in bops.items()}
+        d0 = decide(rule, was, checks)
+        if not d0["accepted"]:
+            d = dict(d, accepted=False, reason=d0["reason"])
+    return no_start(d, bar)
 
 
 NO_START = "no clef/key at system start"
@@ -329,25 +388,15 @@ def vote_job(outs, rule, ledger=None, homr=True):
     if isinstance(rule, str):
         rule = parse_rule(rule)
     m9 = outs["m9"]
-    ops = {name: job_opinions(o, homr=homr) for name, o in outs.items()}
-    checks = job_checks(m9, ledger)
+    fill = rule["fill"] or rule["fillc"]
+    ops = {name: job_opinions(o, homr=homr, fill=fill) for name, o in outs.items()}
+    checks = job_checks(m9, ledger, fill=rule["fill"])
     bars = {}
     for k, b in m9["bars"].items():
         bops = {name: ops[name][k] for name in sorted(ops) if k in ops[name]}
         if homr:
             bops["homr"] = {}
-        d = decide(rule, bops, checks.get(k))
-        if d["accepted"] and any((op.get("align") or {}).get("was") for op in bops.values()):
-            # reader_job --align-check withdrew a word (open "unplaced"): that must not open the
-            # way for a bar the words as aligned left open (an unplaced M9 bar takes its fill and
-            # head vetoes with it, an unplaced reader its tie veto): both decisions must accept
-            was = {name: (dict(op, open=op["align"]["was"]["open"], homr=op["align"]["was"]["agrees"])
-                          if (op.get("align") or {}).get("was") else op)
-                   for name, op in bops.items()}
-            d0 = decide(rule, was, checks.get(k))
-            if not d0["accepted"]:
-                d = dict(d, accepted=False, reason=d0["reason"])
-        d = no_start(d, b)
+        d = decide_bar(rule, bops, checks.get(k), b)
         nb = {key: v for key, v in b.items() if key not in ("why", "agrees")}
         nb["agrees"] = d["accepted"]
         if not d["accepted"]:
@@ -390,7 +439,7 @@ def rejudge(vote_out, rule):
         bops = {name: op for name, op in b["readers"].items()}
         if any(op.get("homr") is not None for op in bops.values()):
             bops["homr"] = {}
-        d = no_start(decide(rule, bops, b.get("checks")), b)
+        d = decide_bar(rule, bops, b.get("checks"), b)
         nb = {key: v for key, v in b.items() if key not in ("why", "agrees", "vote")}
         nb["agrees"] = d["accepted"]
         if not d["accepted"]:
