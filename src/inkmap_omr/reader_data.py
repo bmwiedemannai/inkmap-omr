@@ -176,6 +176,19 @@ def pick(rng, table, dens):
                        [w[dens] for _p, w in table])[0]
 
 
+# --dots S (round 6): staves with double- and triple-dotted values (DOTTY is set per staff by
+# random_staff; with S = 0 no random number is drawn for it: pages and labels as before)
+DOTS_SHARE = 0.0
+DOTTY = False
+DOT_SPAN4 = [[(2, 2, 0), (8, 0, 0)], [(2, 2, 0), (8, 0, 0)], [(2, 3, 0), (16, 0, 0)], [(8, 0, 0), (2, 2, 0)]]
+DOT_SPAN2 = [[(4, 2, 0), (16, 0, 0)], [(4, 2, 0), (16, 0, 0)], [(4, 3, 0), (32, 0, 0)], [(4, 3, 0), (32, 0, 0)],
+             [(16, 0, 0), (4, 2, 0)], [(4, 2, 0), (32, 0, 0), (32, 0, 0)]]
+DOT_SPAN1 = [[(8, 2, 0), (32, 0, 0)], [(8, 2, 0), (32, 0, 0)], [(8, 3, 0), (64, 0, 0)], [(32, 0, 0), (8, 2, 0)]]
+# --breve-alt S (round 6): share of the staves with breves that draw them as a whole note between double
+# strokes (LilyPond's altdefault head style), the form of the Taizé print; else LilyPond's default breve
+BREVE_ALT = 0.0
+
+
 def rhythm_bar(rng, time, bar_q, dens, free):
     """[(value, dots, tup), ...] filling one bar."""
     if free:
@@ -216,6 +229,15 @@ def rhythm_bar(rng, time, bar_q, dens, free):
                 rng.random() < (0.45, 0.35, 0.25)[dens]:
             out.append((T.BREVE, 0, 0))
             i += 8
+        elif DOTTY and left >= 4 and i % 4 == 0 and rng.random() < 0.12:
+            out += rng.choice(DOT_SPAN4)           # double / triple dotted half + its short note
+            i += 4
+        elif DOTTY and left >= 2 and i % 2 == 0 and rng.random() < 0.3:
+            out += rng.choice(DOT_SPAN2)           # double / triple dotted quarter
+            i += 2
+        elif DOTTY and rng.random() < 0.12:
+            out += rng.choice(DOT_SPAN1)           # double / triple dotted eighth
+            i += 1
         elif left >= 4 and i == 0 and r < slow * 0.4:
             out.append((1, 0, 0))
             i += 4
@@ -240,6 +262,8 @@ def random_staff(rng):
     time, bar_q = rng.choices(TIMES, TIME_W)[0]
     if BREVE_SHARE and rng.random() < BREVE_SHARE:
         time, bar_q = "4/2", 8
+    global DOTTY
+    DOTTY = bool(DOTS_SHARE) and rng.random() < DOTS_SHARE
     key = rng.randint(-7, 7) if rng.random() < 0.35 else rng.randint(-4, 4)
     minor = rng.random() < 0.4
     clef = rng.choices(list(CLEF_W), list(CLEF_W.values()))[0]
@@ -1857,6 +1881,8 @@ def old19(ev, rng):
 
 def build_staff(rng, k, size):
     """One staff: (ly score text, label dict)."""
+    global DOTTY
+    DOTTY = False                          # set by random_staff for a one-voice staff (--dots)
     if rng.random() < TWO_VOICE_SHARE:
         return build_staff2(rng, k, size)
     src = "random"
@@ -1929,6 +1955,8 @@ def build_staff(rng, k, size):
         head.insert(2, "\\numericTimeSignature")
     if beams != "auto":
         head.append("\\autoBeamOff")
+    if BREVE_ALT and time == "4/2" and rng.random() < BREVE_ALT:
+        head.append("\\override NoteHead.style = #'altdefault")
     voice = '\\new Voice = "v%d" { %s %s }' % (k, " ".join(head),
                                                ly_music(ev, bar_q))
     if lyrics:
@@ -2630,6 +2658,8 @@ def cmd_gen(a):
     CLONE_SHARE, CLONE_DIR = a.clone_share, a.clone
     BTR_SHARE, FERM_PLACE, WORDS_SHARE = a.baroque_trills, a.ferm_place, a.words
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
+    global DOTS_SHARE, BREVE_ALT
+    DOTS_SHARE, BREVE_ALT = a.dots, a.breve_alt
     FLAGS_SHARE = a.flags
     REP_SHARE = a.rep_runs
     LEDGER_SHARE = a.ledger_runs
@@ -2799,6 +2829,10 @@ def main():
                     help="gen: only the validation pages (index %% 20 == 0)")
     ap.add_argument("--breve", type=float, default=0.0,
                     help="gen: share of staves in 4/2 with breves")
+    ap.add_argument("--dots", type=float, default=0.0,
+                    help="gen: share of staves with double- and triple-dotted notes (round 6)")
+    ap.add_argument("--breve-alt", type=float, default=0.0,
+                    help="gen: share of the 4/2 staves whose breves are whole notes between double strokes")
     ap.add_argument("--wide", type=float, default=0.0,
                     help="gen: share of staves with vocal-score spacing")
     ap.add_argument("--marks", action="store_true",

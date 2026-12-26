@@ -91,6 +91,9 @@ N_VOCAB_V5 = len(VOCAB)                    # 116: marks rounds M1-M4
 FLAGS = ["clef", "key", "mr", "rep", "tup"]
 FLAG_TOKENS = [f"?{x}" for x in FLAGS]
 VOCAB += FLAG_TOKENS
+N_VOCAB_V6 = len(VOCAB)                    # 121: flags (M5 .. M15)
+# v7 (round 6, 26 Dec 2026): "..." a triple-dotted value (Verdi, Escudier print: triple-dotted quarters)
+VOCAB += ["..."]
 BREVE = 0                                  # the value of a breve in events
 TOK = {t: i for i, t in enumerate(VOCAB)}
 PAD, BOS, EOS = 0, 1, 2
@@ -121,7 +124,7 @@ def name_of(d, alter):
 
 def quarters(value, dots=0, tup=0):
     q = Fraction(4, value) if value else Fraction(8)       # 0: breve
-    q = q * {0: Fraction(1), 1: Fraction(3, 2), 2: Fraction(7, 4)}[dots]
+    q = q * {0: Fraction(1), 1: Fraction(3, 2), 2: Fraction(7, 4), 3: Fraction(15, 8)}[dots]
     return q * Fraction(2, 3) if tup else q
 
 
@@ -159,7 +162,7 @@ def event_tokens(e):
             out.append("p%d" % max(POS_MIN, min(POS_MAX, pos)))
     out.append("d%d" % e["value"])
     if e.get("dots"):
-        out.append("." if e["dots"] == 1 else "..")
+        out.append({1: ".", 2: "..", 3: "..."}[e["dots"]])
     if e.get("tup") and not e.get("xtup"):
         out.append("t3")
     if e["kind"] == "note":
@@ -288,6 +291,8 @@ def parse(tokens):
                 ev["dots"] = 1
             elif t == "..":
                 ev["dots"] = 2
+            elif t == "...":
+                ev["dots"] = 3
             elif t == "t3":
                 ev["tup"] = 3
             elif t == "~":
