@@ -110,6 +110,8 @@ from . import reader_tokens as T  # noqa: E402
 from . import reader_data as D  # noqa: E402
 from .reader_confirm import confirm  # noqa: E402
 VETO_DEBUG = os.environ.get("INKMAP_VETO_DEBUG") == "on"   # strand vetoes: out["veto_debug"]
+DOTS_EV = os.environ.get("INKMAP_DOTS_EV") == "on"         # strand wrongbars: keep every bar's dot evidence
+from . import ink_dots  # noqa: E402
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
 
@@ -253,6 +255,75 @@ def line_starts(path):
         return None
     staffs = [st for system in lay.get("systems", []) for st in system.get("staffs", [])]
     return bool(staffs) and all(st.get("start") is not None for st in staffs)
+
+
+def layout_starts(path):
+    """homr's staffs of a page with their line starts (--line-starts): [(xs, ys of the centre line,
+    start, staff space)]; None without a readable layout or without a start on every staff."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lay = json.load(f)
+    except (OSError, ValueError):
+        return None
+    out = []
+    for system in lay.get("systems", []):
+        for st in system.get("staffs", []):
+            if st.get("start") is None:
+                return None
+            lines = st.get("lines") or []
+            for g in range(0, len(lines) - 4, 5):
+                mid = sorted(lines[g + 2])
+                if len(mid) >= 2:
+                    out.append(([float(p[0]) for p in mid], [float(p[1]) for p in mid], st["start"],
+                                float(st.get("space") or 20.0)))
+    return out or None
+
+
+KEY_SHARPS = "FCGDAEB"
+
+
+def key_steps(k1, k2):
+    """the steps two key signatures (fifths) alter differently."""
+    def alt(k):
+        return {s: 1 for s in KEY_SHARPS[:k]} if k > 0 else \
+            {s: -1 for s in KEY_SHARPS[::-1][:-k]} if k < 0 else {}
+    a, b = alt(k1), alt(k2)
+    return {s for s in "CDEFGAB" if a.get(s, 0) != b.get(s, 0)}
+
+
+def key_doubt(bar, staffs):
+    """+keyd: the key of the bar's line is in doubt when homr's clef/key model reads another key
+    signature at the line's start than the reading stands on (layout "start": "key" against
+    "read"."key").  The readers take the key from homr, so they share a wrong one and confirm the
+    bar (Taizé m133: reading one flat, model none; the B's a semitone low, accepted by three
+    readers).  The line start of a bar: the layout staff nearest to its notes.  -> None (no
+    layout with starts, a bar without placed notes, the keys agree) or {"key", "read", "p",
+    "hit": a note of the bar stands on a step the two keys alter differently, "system": the
+    reading's key was set against the model by the system's other staffs (homr's key guard)}."""
+    if not staffs:
+        return None
+    pts = [(float(n["x"]), float(n["y"])) for n in bar.get("notes", [])
+           if n.get("x") is not None and n.get("y") is not None]
+    if not pts:
+        return None
+    mx = sum(p[0] for p in pts) / len(pts)
+    best = None
+    for xs, ys, start, space in staffs:
+        if not xs[0] - 3 * space <= mx <= xs[-1] + 3 * space:
+            continue
+        d = abs(sum(p[1] - float(np.interp(p[0], xs, ys)) for p in pts) / len(pts))
+        if best is None or d < best[0]:
+            best = (d, start, space)
+    if best is None or best[0] > 6 * best[2]:
+        return None
+    start = best[1]
+    read = start.get("read") or {}
+    if read.get("key") is None or start.get("key") is None or read["key"] == start["key"]:
+        return None
+    steps = key_steps(read["key"], start["key"])
+    return {"key": start["key"], "read": read["key"], "p": read.get("key_p"),
+            "hit": any(n.get("step") in steps for n in bar.get("notes", []) if not n.get("rest")),
+            "system": bool(start.get("key_against_system"))}
 
 
 def no_start(out):
@@ -864,6 +935,8 @@ def main():
     ledger_bad = {}                     # bar id -> a ledger-line mismatch (--ledger-check)
     ledger_fit = {}                     # +lfit: the same without the notes whose height does not fit
     veto_dbg = {"ledger": {}, "heads": {}}   # INKMAP_VETO_DEBUG=on: what the checks saw
+    dots_ev = {}                        # +dots: bar id -> ink_dots.evidence of homr's bar
+    key_dbt = {}                        # +keyd: bar id -> key_doubt()
     info = {}
 
     hr_models = {}                      # head reader models by path
@@ -975,6 +1048,16 @@ def main():
                         ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp)
                     if a.vote and vote_rule.get("lfit"):
                         ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, sp, fit=LEDGER_FIT)
+            if a.vote and vote_rule.get("dots"):
+                blobs = ink_dots.dot_blobs(cls, sp)
+                for b in page["bars"]:
+                    dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
+            if a.vote and (vote_rule.get("keyd") or vote_rule.get("keyl")):
+                lstarts = layout_starts(os.path.splitext(img)[0] + ".layout.json")
+                for b in page["bars"]:
+                    kd = key_doubt(b, lstarts)
+                    if kd:
+                        key_dbt[b["id"]] = kd
             # every bar to the found staff nearest to its notes
             placed = defaultdict(list)            # staff index -> bars
             n_placed = 0
@@ -1300,6 +1383,20 @@ def main():
             for k, v in sorted(homr_fills(man).items()):
                 if k in outs["m9"]["bars"]:
                     outs["m9"]["bars"][k]["homr_fill"] = v
+        if vote_rule.get("dots"):
+            # +dots: the detector's augmentation dots against homr's durations, a check of the bar
+            for k, ev in sorted(dots_ev.items()):
+                if k in outs["m9"]["bars"]:
+                    ok, kinds = ink_dots.verdict(ev)
+                    outs["m9"]["bars"][k]["dots_ok"] = ok
+                    if kinds:
+                        outs["m9"]["bars"][k]["dots_why"] = kinds
+                    if ev and (kinds or DOTS_EV):
+                        outs["m9"]["bars"][k]["dots_ev"] = ev
+        if vote_rule.get("keyd") or vote_rule.get("keyl"):
+            for k, kd in sorted(key_dbt.items()):
+                if k in outs["m9"]["bars"]:
+                    outs["m9"]["bars"][k]["key_doubt"] = kd
         # the checks are the rule's vetoes: ledger (homr's notes), heads and fill (M9's bar)
         out = vote_job(outs, vote_rule, ledger=ledger_bad if a.ledger_check == "on" else {},
                        ledger_fit=ledger_fit if a.ledger_check == "on" else {})

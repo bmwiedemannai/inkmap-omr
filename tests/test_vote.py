@@ -341,6 +341,110 @@ def test_hrange_and_lfit_take_the_narrower_checks():
     assert V.rejudge(v, base + "+lfit+hrange")["bars"]["b"]["agrees"]
 
 
+def test_wrongbars_flags():
+    """+dots, +keyd / +keyl, +ufill, +mv, +cmin (strand wrongbars): each opens an accepted bar with its
+    own reason and leaves every other rule alone."""
+    ops = {"homr": {}, "m9": fop("B", False, False), "v4": fop("A", True, False),
+           "head": fop("A", True, None, 0.95), "graph": fop("A", True, None, 0.9)}
+    ch = {"fill": True, "heads": None, "ledger": False, "homr_fill": "ok"}
+    base = "r6c+tie+fill"
+    assert V.decide(V.parse_rule(base), ops, ch)["accepted"]
+    # +dots: the detector shows a dot homr did not read
+    miss = dict(ch, dots=False, dots_why=["missed"])
+    assert V.decide(V.parse_rule(base), ops, miss)["accepted"]
+    d = V.decide(V.parse_rule(base + "+dots"), ops, miss)
+    assert not d["accepted"] and d["reason"] == "dots:missed" and d["conf"] is not None
+    # a dot homr read and the detector does not show is no veto (DOTS_KINDS), nor is no verdict
+    assert V.decide(V.parse_rule(base + "+dots"), ops, dict(ch, dots=False, dots_why=["extra"]))["accepted"]
+    assert V.decide(V.parse_rule(base + "+dots"), ops, dict(ch, dots=True))["accepted"]
+    assert V.decide(V.parse_rule(base + "+dots"), ops, dict(ch, dots=None))["accepted"]
+    # +keyd: the line's key in doubt and a note on a step the two keys alter differently
+    kd = {"key": -1, "read": 0, "p": 0.51, "hit": True, "system": False}
+    assert V.decide(V.parse_rule(base), ops, dict(ch, key_doubt=kd))["accepted"]
+    d = V.decide(V.parse_rule(base + "+keyd"), ops, dict(ch, key_doubt=kd))
+    assert not d["accepted"] and d["reason"] == "key_doubt"
+    # no note on such a step: +keyd leaves the bar, +keyl opens every bar of the line
+    nohit = dict(ch, key_doubt=dict(kd, hit=False))
+    assert V.decide(V.parse_rule(base + "+keyd"), ops, nohit)["accepted"]
+    assert V.decide(V.parse_rule(base + "+keyl"), ops, nohit)["reason"] == "key_doubt"
+    # the reading's key was set by the system's other staffs: no doubt
+    for f in ("+keyd", "+keyl"):
+        assert V.decide(V.parse_rule(base + f), ops, dict(ch, key_doubt=dict(kd, system=True)))["accepted"]
+    # +ufill: homr's bar is short and M9 reads another bar, short too (+fill leaves it)
+    short = dict(ch, homr_fill="under")
+    assert V.decide(V.parse_rule(base), ops, short)["accepted"]
+    d = V.decide(V.parse_rule(base + "+ufill"), ops, short)
+    assert not d["accepted"] and d["reason"] == "homr_short:m9"
+    # +ufill alone asks for the fill fields too, and is not the +fill veto
+    r = V.parse_rule("r6c+ufill")
+    assert r["fill"] and not r["fill_veto"]
+    assert V.decide(r, dict(ops, m9=fop("B", False, True)), short)["reason"] == "homr_short:m9"
+    # both sequence readers read homr's short bar (a pickup): it stays
+    ops2 = {"homr": {}, "m9": fop("A", True, True), "v4": fop("A", True, True),
+            "head": fop("B", False, None), "graph": fop("B", False, None)}
+    assert V.decide(V.parse_rule(base + "+ufill"), ops2, short)["accepted"]
+    # +mv: M9 and v4 read the same other bar; one alone, or two different bars, leave homr's
+    two = dict(ops, m9=fop("B", False, True), v4=fop("B", False, True))
+    assert V.decide(V.parse_rule(base), two, ch)["accepted"]
+    d = V.decide(V.parse_rule(base + "+mv"), two, ch)
+    assert not d["accepted"] and d["reason"] == "m9_v4_agree"
+    assert V.decide(V.parse_rule(base + "+mv"), ops, ch)["accepted"]
+    assert V.decide(V.parse_rule(base + "+mv"), dict(two, v4=fop("C", False, True)), ch)["accepted"]
+    # a reader that differs from homr in the ties only has homr's text: no second reading
+    assert V.decide(V.parse_rule(base + "+mv"), dict(two, m9=fop("A", False, True), v4=fop("A", False, True)), ch)["accepted"]
+    # +cmin: a reader below CONF_MIN does not count; with two others the bar stays
+    low = dict(ops, v4=fop("A", True, False, conf=0.05), head=fop("A", True, None, 0.95),
+               graph=fop("B", False, None, 0.9))
+    assert V.decide(V.parse_rule(base), low, ch)["accepted"]
+    d = V.decide(V.parse_rule(base + "+cmin"), low, ch)
+    assert not d["accepted"] and d["status"]["v4"] == "low_conf"
+    assert V.decide(V.parse_rule(base + "+cmin"), dict(low, graph=fop("A", True, None, 0.9)), ch)["accepted"]
+    assert V.parse_rule("r6c+cmin")["any"][0] == ("m9", V.CONF_MIN)
+    # an explicit threshold of the rule is kept
+    assert V.parse_rule("homr;2:m9@0.5,v4+cmin")["any"] == [("m9", 0.5), ("v4", V.CONF_MIN)]
+    # without the flags the parsed rule is what it was
+    r0, r1 = V.parse_rule("r6c+tie+fill"), V.parse_rule("r6c+tie+fill+dots")
+    assert r0["spec"] == "homr;2:m9,v4,head,graph+ctx+fill+tie" and "dots" not in r0
+    assert r1["dots"] and r1["any"] == r0["any"]
+
+
+def test_key_doubt_and_dots_of_reader_job():
+    from inkmap_omr import reader_job as J, ink_dots as K
+    # one staff, centre line y = 200, staff space 20; the line start: reading one flat, model none
+    st = [([0.0, 400.0], [200.0, 200.0], {"key": -1, "read": {"key": 0, "key_p": 0.5}}, 20.0)]
+    b = {"notes": [{"step": "B", "octave": 4, "x": 100, "y": 200}, {"step": "G", "octave": 4, "x": 150, "y": 220}]}
+    kd = J.key_doubt(b, st)
+    assert kd == {"key": -1, "read": 0, "p": 0.5, "hit": True, "system": False}
+    assert J.key_doubt({"notes": [{"step": "G", "octave": 4, "x": 150, "y": 220}]}, st)["hit"] is False
+    assert J.key_doubt(b, [(st[0][0], st[0][1], {"key": 0, "read": {"key": 0, "key_p": 1.0}}, 20.0)]) is None
+    assert J.key_doubt(b, None) is None and J.key_doubt({"notes": []}, st) is None
+    assert J.key_steps(3, 4) == {"D"} and J.key_steps(-1, 1) == {"B", "F"} and J.key_steps(2, 2) == set()
+    # a note far from every staff has no line start
+    assert J.key_doubt({"notes": [{"step": "B", "octave": 4, "x": 100, "y": 900}]}, st) is None
+    # dots: durations
+    assert [K.homr_dots(d) for d in ("1", "3/2", "3/4", "7/4", "1/3", "2", "6", "3", "7/2", "4", "1/2")] \
+        == [0, 1, 1, 2, 0, 0, 1, 1, 2, 0, 0]
+    import numpy as np
+    sp = 20
+    cls = np.zeros((400, 400), np.uint8)
+    cls[196:204, 126:134] = K.DOT                     # one dot 1.5 spaces right of the head at x = 100
+    blobs = K.dot_blobs(cls, sp)
+    assert len(blobs) == 1
+    bar = {"notes": [{"x": 100, "y": 200, "dur": "1"}, {"x": 250, "y": 200, "dur": "1"}]}
+    ok, kinds = K.verdict(K.evidence(bar, blobs, sp))
+    assert ok is False and kinds == ["missed"]
+    bar["notes"][0]["dur"] = "3/2"
+    assert K.verdict(K.evidence(bar, blobs, sp)) == (True, [])
+    bar["notes"][1]["dur"] = "3/2"
+    assert K.verdict(K.evidence(bar, blobs, sp)) == (False, ["extra"])
+    # a staccato dot above the head is no augmentation dot; a rest has no opinion
+    cls2 = np.zeros((400, 400), np.uint8)
+    cls2[166:174, 96:104] = K.DOT
+    bar2 = {"notes": [{"x": 100, "y": 200, "dur": "1"}, {"rest": True, "x": 200, "y": 200, "dur": "1"}]}
+    assert K.verdict(K.evidence(bar2, K.dot_blobs(cls2, sp), sp)) == (True, [])
+    assert K.verdict([]) == (None, [])
+
+
 def test_rejudge_keeps_the_align_check_rule():
     """rejudge decides as vote_job: a word the align check withdrew must not open the way."""
     was = {"align": {"was": {"agrees": True, "open": None}}}

@@ -94,7 +94,27 @@ PRESETS = {
     "r4t": "m9;2:v4,head@0.98,graph",
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
-FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit")
+FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
+         "dots", "keyd", "keyl", "ufill", "cmin", "mv")
+# Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
+# bars the vote accepted on the gate sets, the held-out Schöpfung numbers and eleven other prints.
+# Each stands on something the print or homr's own models show, not on the readers' agreement:
+# +dots: homr's bar is open when the detector shows another number of augmentation dots beside a
+#   note than homr's duration has (reader_job "dots_ok" False, ink_dots; reason dots:missed /
+#   dots:extra).  DOTS_KINDS: the kinds that open a bar.
+# +keyd: open when the key signature of the bar's line is in doubt (homr's clef/key model reads
+#   another key at the line start than the reading stands on, and the system's other staffs did
+#   not settle it) and a note of the bar stands on a step the two keys alter differently (reason
+#   key_doubt).  The readers take the key from homr: their agreement says nothing about it.
+#   +keyl: the same for every bar of such a line with notes, whatever their steps.
+# +ufill: +fill without the condition that the differing reader's own bar has the usual length:
+#   a homr bar shorter than the part's usual bar is open when M9 or v4 reads another bar (reason
+#   homr_short:READERS).  A short bar both sequence readers read as homr does (a pickup, a bar
+#   split at the line end) stays.
+# +cmin: a reader whose confidence in its own reading is below CONF_MIN does not count as agreeing
+#   (the K of ANY readers without a threshold of their own get CONF_MIN; status low_conf).
+CONF_MIN = 0.1
+DOTS_KINDS = ("missed",)
 # +hrange (strand vetoes, 26 Dec 2026): the head count veto counts only the detector's heads within
 # ink_heads.RANGE staff spaces of the reading's lowest and highest head (reader_job "heads_rng_ok"),
 # not every head of the strip: a reader strip is 16 staff spaces high and shows the heads of the
@@ -173,8 +193,12 @@ def parse_rule(spec):
         raise ValueError(f"vote rule {spec!r}: a reader named twice")
     tie = next((f for f in ("tie", "tie1", "tiem", "tieall") if f in flags), None)
     over = next((TIE_OVER[f] for f in ("tieg", "tie2") if f in flags), None)
+    if "cmin" in flags:
+        an = [(r, CONF_MIN if t is None else t) for r, t in an]
     return {"name": name, "spec": spec, "all": al, "k": k, "any": an, "ctx": ctx, "tie": tie,
-            "fill": "fill" in flags, "fillc": "fillc" in flags,
+            "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
+            "fill_veto": "fill" in flags,
+            **({f: True for f in ("dots", "keyd", "keyl", "ufill", "cmin", "mv") if f in flags}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
             **({"lfit": True} if "lfit" in flags else {})}
@@ -320,7 +344,7 @@ def decide(rule, ops, checks=None):
                and (ops.get(r) or {}).get("fill_ok") is False]
         if bad:
             accepted, reasons = False, ["fill_bad:" + ",".join(bad)]
-    if accepted and rule.get("fill") and anchor == "homr" and checks \
+    if accepted and rule.get("fill_veto", rule.get("fill")) and anchor == "homr" and checks \
             and checks.get("homr_fill") == "under":
         # +fill: homr's bar is shorter than the part's usual bar and a fill reader that reads
         # the bar differently has a bar of the usual length: homr most likely lost length (a
@@ -330,6 +354,34 @@ def decide(rule, ops, checks=None):
                 and ops[r].get("homr") is False and ops[r].get("fill_ok") is True]
         if diff:
             accepted, reasons = False, ["homr_fill:" + ",".join(diff)]
+    if accepted and rule.get("ufill") and anchor == "homr" and checks \
+            and checks.get("homr_fill") == "under":
+        # +ufill: homr's bar is short and a sequence reader reads another bar, of whatever length
+        diff = [r for r in FILL_READERS if own_status(ops.get(r), None) == "answers"
+                and ops[r].get("homr") is False]
+        if diff:
+            accepted, reasons = False, ["homr_short:" + ",".join(diff)]
+    if accepted and rule.get("mv") and anchor == "homr":
+        # +mv: the two sequence readers (M9 / M13 and v4, trained apart) both answer and read the
+        # same bar, which is not homr's: two against the head and graph readers that share homr's
+        # heads and durations (a dot homr lost and made up for with a rest)
+        m, v = ops.get("m9"), ops.get("v4")
+        if own_status(m, None) == "answers" and own_status(v, None) == "answers" \
+                and m.get("homr") is False and v.get("homr") is False \
+                and m.get("reading") and m.get("reading") == v.get("reading") \
+                and all(m["reading"] != (ops.get(r) or {}).get("reading") for r in agree):
+            accepted, reasons = False, ["m9_v4_agree"]
+    if accepted and rule.get("dots") and anchor == "homr" and checks \
+            and checks.get("dots") is False:
+        kinds = [k for k in (checks.get("dots_why") or []) if k in DOTS_KINDS]
+        if kinds:
+            accepted, reasons = False, ["dots:" + ",".join(kinds)]
+    if accepted and (rule.get("keyd") or rule.get("keyl")) and anchor == "homr" and checks:
+        kd = checks.get("key_doubt")
+        if kd and not kd.get("system") and (kd.get("hit") or rule.get("keyl")):
+            accepted, reasons = False, ["key_doubt"]
+    if not accepted:
+        overruled = None
     cs = [conf_of(r) for r in used if conf_of(r) is not None]
     return {"accepted": accepted, "agree": agree,
             "reason": "accepted" if accepted else ";".join(reasons),
@@ -392,6 +444,12 @@ def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
             ch[k]["ledger_all"] = ch[k]["ledger"]
             lf = ledger_fit.get(k)
             ch[k]["ledger"] = bool(lf) if lf is not None else None
+        if "dots_ok" in b:                    # +dots (reader_job)
+            ch[k]["dots"] = b["dots_ok"]
+            if b.get("dots_why"):
+                ch[k]["dots_why"] = b["dots_why"]
+        if b.get("key_doubt"):                # +keyd / +keyl (reader_job)
+            ch[k]["key_doubt"] = b["key_doubt"]
     return ch
 
 
