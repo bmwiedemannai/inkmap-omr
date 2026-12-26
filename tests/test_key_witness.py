@@ -37,11 +37,15 @@ def test_brace_and_system():
         assert why is None and [(s["system"], s["staff"]) for s in st] == [(0, 0), (0, 1), (1, 0), (1, 1)]
         low = {"notes": [{"x": 300, "y": 225}, {"x": 340, "y": 215}]}
         assert key_witness(low, st) == {"key": 3, "read": 2, "p": 0.88, "at": [0, 1],
-                                        "brace": [[3, 4, 0.66]], "system": [3]}
+                                        "brace": [[3, 4, 0.66]], "near": [[4, 4, 0.98]], "system": [3]}
         # staves of a score are no brace: the other staff is no witness for the printed signature
         up = {"notes": [{"x": 300, "y": 420}]}
         assert key_witness(up, st) == {"key": 4, "read": 4, "p": 0.99, "at": [1, 0], "brace": [],
-                                       "system": [4]}
+                                       "near": [[3, 4, 0.66]], "system": [4]}
+        # a system of another size is no neighbour
+        g = layout(tmp, [[staff(100, 3, 3, 0.5, False)], [staff(400, 3, 3, 0.99, False), staff(500, 3, 3, 0.99, False)]])
+        st2, _why = layout_keys(g)
+        assert key_witness({"notes": [{"x": 300, "y": 120}]}, st2)["near"] == []
 
 
 def test_nothing_to_say():
@@ -79,6 +83,14 @@ def test_verdict():
     assert key_verdict(horn, {"m9": 1, "v4": 0}, ["F"])["hit"] is True
     # ... both readers are
     assert key_verdict(horn, {"m9": 1, "v4": 1}, ["F"])["state"] == "ok"
+    # the brace partner / the same staff's line next to it stands on the key and the model is sure of
+    # it there: confirmed, unless the model reads another key here at p >= 0.9
+    part = {"key": -3, "read": -3, "p": 0.55, "brace": [[-3, -3, 0.92]], "near": []}
+    assert key_verdict(part, {"m9": 2, "v4": 0}, ["A"])["confirmed"] == ["brace"]
+    assert key_verdict(dict(part, brace=[], near=[[-3, -3, 0.95]]), {}, ["A"])["confirmed"] == ["near"]
+    assert key_verdict(dict(part, brace=[[-3, -3, 0.7]]), {"m9": 2, "v4": 0}, ["A"])["state"] == "doubt"
+    assert key_verdict(dict(part, brace=[[-2, -3, 0.99]]), {"m9": 2, "v4": 0}, ["A"])["state"] == "doubt"
+    assert key_verdict(dict(part, read=-1, p=0.97), {"m9": 2, "v4": 0}, ["A"])["state"] == "doubt"
     # no witness at all (no reader answered, the model has no reading): doubt, every bar with a note
     none = key_verdict({"key": 2, "read": None, "p": None, "brace": []}, {}, ["C"])
     assert (none["state"], none["cand"], none["hit"]) == ("doubt", [], True)

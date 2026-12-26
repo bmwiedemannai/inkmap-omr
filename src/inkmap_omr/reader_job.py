@@ -457,7 +457,8 @@ def key_witness(bar, staffs):
     """What homr's side knows about the key signature of the bar's line (INKMAP_KEY_RECORD, +keyw):
     {"key": the key the reading stands on at the line's start, "read" / "p": homr's clef/key model on
     that line start, "brace": [[key, read, p], ...] the same of the other staves of the line's brace
-    (a piano system prints one key signature on both staves), "system": the keys of the reading on
+    (a piano system prints one key signature on both staves), "near": the same of this staff's line
+    in the system before and after on the page (systems of the same size), "system": the keys of the reading on
     the system's other staves, "at": [system, staff line of the system] in the layout} or None (no
     layout, no placed note, no staff near the notes)."""
     if not staffs or isinstance(staffs, str):
@@ -485,8 +486,12 @@ def key_witness(bar, staffs):
         return [st["start"].get("key"), rd.get("key"), None if p is None else round(float(p), 4)]
     k, r, p = trio(me)
     others = [st for j, st in enumerate(staffs) if j != best[1] and st["system"] == me["system"]]
+    size = Counter(st["system"] for st in staffs)
+    near = [st for st in staffs if abs(st["system"] - me["system"]) == 1 and st["staff"] == me["staff"]
+            and size[st["system"]] == size[me["system"]]]
     return {"key": k, "read": r, "p": p, "at": [me["system"], me["staff"]],
             "brace": [trio(st) for st in others if st["grand"]] if me["grand"] else [],
+            "near": [trio(st) for st in near],
             "system": sorted({st["start"].get("key") for st in others
                               if st["start"].get("key") is not None})}
 
@@ -500,8 +505,11 @@ def key_verdict(kw, lines, steps):
     pitches stand on homr's key, their own reading of the signature is not used otherwise), steps: the
     steps of homr's notes in the bar.  Measured on 1,238 line starts with a verified key (work/round6):
     the model at p >= 0.9 is right on 1,205 of 1,212, below on 18 of 26; M alone on 89 %, v4 on 90 %.
-    Confirmed: the model reads the key at p >= KEYW_P; or both readers read it; or one reader reads it
-    and the model does not read another key at p >= KEYW_P.
+    Confirmed: the model reads the key at p >= KEYW_P; or both readers read it; or, where the model
+    does not read another key at p >= KEYW_P: one reader reads it, or the line stands on the same key
+    as its brace partner ("brace") or as its own line in the system before or after ("near") and the
+    model reads that key there at p >= KEYW_P (one signature for a brace; a part keeps its signature
+    from line to line).
     -> kw with "lines", "confirmed" (the witnesses that read the key), "state" ok / doubt, and for
     doubt "cand" (the other keys read: model, brace partner's model and key, the readers) and "hit" (a
     note of the bar stands on a step the key and a candidate alter differently; without a candidate:
@@ -510,9 +518,11 @@ def key_verdict(kw, lines, steps):
     model = kw.get("read") == k and p >= KEYW_P
     against = kw.get("read") is not None and kw.get("read") != k and p >= KEYW_P
     rd = sorted(n for n in ("m9", "v4") if n in lines and lines[n] == k)
-    ok = k is not None and (model or len(rd) == 2 or (bool(rd) and not against))
+    more = [w for w in ("brace", "near")
+            if any(bk == k and br == k and (bp or 0.0) >= KEYW_P for bk, br, bp in kw.get(w) or [])]
+    ok = k is not None and (model or len(rd) == 2 or (bool(rd or more) and not against))
     out = dict(kw, lines={n: lines.get(n) for n in ("m9", "v4")},
-               confirmed=(["model"] if model else []) + rd, state="ok" if ok else "doubt")
+               confirmed=(["model"] if model else []) + rd + more, state="ok" if ok else "doubt")
     if not ok:
         cand = {kw.get("read"), lines.get("m9"), lines.get("v4")}
         for bk, br, _bp in kw.get("brace") or []:
