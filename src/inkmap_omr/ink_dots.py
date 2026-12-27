@@ -46,6 +46,11 @@ WIDE = (0.2, 6.0, 1.6)  # the evidence window kept in the output: x0, x1, |dy| (
 # and no further wrong one - the ink there stands behind the last note of the bar, at or beyond the
 # barline.  (5.5 was the first frozen value; gated, it opened 36 right bars where 4.0 opens 16.)  The
 # barlines right of a note are kept in the evidence ("bl") for a later bar-end limit.
+# The balance: homr's places of the notes are not always the heads' (two voices, a crowded bar), and then
+# the dot homr read for one note is seen beside its neighbour: one chord with a dot too many, one with a
+# dot too few.  "missed" needs more surplus dots in the bar than dots homr read and the check did not
+# see.  On the 294 training pages this halves the right bars the check opens (20 -> 10) and keeps the
+# wrong one.
 # The guard: a wider window also reaches ink that is not the note's.  The detector marks parts of an
 # old-style quarter rest as hollow head + stem + dot.  A dot is not counted for a note when head-class
 # ink (classes 2 / 16, a component of >= GUARD_MIN sp²) at which no note of homr's page stands
@@ -192,13 +197,15 @@ def seen_dots(ev, nx=None, x0=X0, x1=X1, dy=DY, amin=MIN_AREA, amax=MAX_AREA, x2
     return 2 if second else 1
 
 
-KW2 = {"x1": X1_2, "x2": X2_2, "far2": True}     # +dots2: verdict(ev, guard=True, **KW2)
+KW2 = {"x1": X1_2, "x2": X2_2, "far2": True}     # +dots2's windows (seen_dots)
+VERDICT2 = dict(KW2, guard=True, balance=True)   # +dots2: verdict(ev, **VERDICT2)
 
 
-def verdict(notes, guard=False, **kw):
+def verdict(notes, guard=False, balance=False, **kw):
     """evidence() of a bar -> (ok, kinds): ok None without a note, True when every chord shows the
     dots homr read, else False with kinds = sorted subset of {"missed", "extra"}.
-    guard (+dots2): with the notes' foreign heads ("fh")."""
+    guard (+dots2): with the notes' foreign heads ("fh").  balance (+dots2): "missed" only when the
+    bar's chords show more dots too many than dots too few."""
     if not notes:
         return None, []
     groups = []
@@ -208,11 +215,16 @@ def verdict(notes, guard=False, **kw):
         else:
             groups.append([n])
     kinds = set()
+    more = less = 0
     for g in groups:
         d = max(n["d"] for n in g)
         s = max(seen_dots(n["ev"], n.get("nx"), fh=n.get("fh") if guard else None, **kw) for n in g)
         if s > d:
             kinds.add("missed")
+            more += s - d
         elif s < d:
             kinds.add("extra")
+            less += d - s
+    if balance and more <= less:
+        kinds.discard("missed")
     return not kinds, sorted(kinds)

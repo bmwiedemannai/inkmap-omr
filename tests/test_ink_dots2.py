@@ -19,7 +19,7 @@ def note(d, ev, nx=None, fh=None, x=10.0):
 
 
 def v2(notes):
-    return I.verdict(notes, guard=True, **I.KW2)
+    return I.verdict(notes, **I.VERDICT2)
 
 
 def test_far_first_dot():
@@ -74,12 +74,23 @@ def test_evidence():
     ev = I.evidence(bars[0], dots, sp, wide=I.WIDE2, foreign=fh)
     assert [n["fh"] for n in ev] == [[], [[2.6, 0.0, 1.21]]]
     # first note: the far dot is missed by homr; second note: the dot 3.8 sp right is the rest's
-    assert I.verdict(ev[:1], guard=True, **I.KW2) == (False, ["missed"])
-    assert I.verdict(ev[1:], guard=True, **I.KW2) == (True, [])
+    assert v2(ev[:1]) == (False, ["missed"])
+    assert v2(ev[1:]) == (True, [])
     assert I.verdict(ev[1:], **I.KW2) == (False, ["missed"])            # in reach without the guard
     cls[60:141, 180:183] = 26       # a barline between the two notes
     bl = I.evidence(bars[0], dots, sp, wide=I.WIDE2, foreign=fh, barmask=np.isin(cls, I.BARLINE))
     assert bl[0]["bl"] == [8.1] and bl[1]["bl"] == [] and bl[0]["ev"] == ev[0]["ev"]
+
+
+def test_balance():
+    """homr's dotted note stands left of its head, so that its dot is seen beside the next note
+    (Requiem AMA p. 32): one dot too few, one too many - homr's own dot, not a missed one."""
+    a, b = note(1, [], nx=2.3, x=10.0), note(0, [[1.2, -0.1, 0.28]], nx=3.7, x=12.3)
+    assert I.verdict([a, b], guard=True, **I.KW2) == (False, ["extra", "missed"])
+    assert v2([a, b]) == (False, ["extra"])
+    c = note(0, [[1.3, 0.0, 0.28]], x=20.0)            # a second dot too many is not balanced
+    assert v2([a, b, c]) == (False, ["extra", "missed"])
+    assert v2([b]) == (False, ["missed"])
 
 
 def test_vote_flag():
@@ -105,5 +116,6 @@ if __name__ == "__main__":
     test_far_second_dot()
     test_guard()
     test_evidence()
+    test_balance()
     test_vote_flag()
     print("ok")

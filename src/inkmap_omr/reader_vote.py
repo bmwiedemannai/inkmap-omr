@@ -105,8 +105,9 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 # +dots2 (round 6, work/round6/REPORT.md): +dots with a wider second-dot window (up to 2.0 staff
 #   spaces behind the first dot, +dots: 1.0) and a guard: a dot behind
 #   head-class ink at which no note of homr's stands (an old-style quarter rest, marked by the
-#   detector as hollow head + stem + dot) is not the note's (ink_dots; reader_job "dots2_ok" False;
-#   reason dots2:missed).
+#   detector as hollow head + stem + dot) is not the note's, and a dot too many at one chord that
+#   a dot too few at another chord of the bar balances is homr's own dot at a misplaced note
+#   (ink_dots; reader_job "dots2_ok" False; reason dots2:missed).
 # +keyd: open when the key signature of the bar's line is in doubt (homr's clef/key model reads
 #   another key at the line start than the reading stands on, and the system's other staffs did
 #   not settle it) and a note of the bar stands on a step the two keys alter differently (reason

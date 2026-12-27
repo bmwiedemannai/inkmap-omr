@@ -1692,12 +1692,13 @@ def main():
                     if ev and (kinds or DOTS_EV):
                         outs["m9"]["bars"][k]["dots_ev"] = ev
         if dots2:
-            # +dots2: +dots with the wider windows and the foreign-head guard (ink_dots.KW2)
+            # +dots2: +dots with the wider second-dot window, the foreign-head guard and the balance
+            # (ink_dots.VERDICT2)
             for b in outs["m9"]["bars"].values():
                 b["dots2_ok"] = None
             for k, ev in sorted(dots2_ev.items()):
                 if k in outs["m9"]["bars"]:
-                    ok, kinds = ink_dots.verdict(ev, guard=True, **ink_dots.KW2)
+                    ok, kinds = ink_dots.verdict(ev, **ink_dots.VERDICT2)
                     outs["m9"]["bars"][k]["dots2_ok"] = ok
                     if kinds:
                         outs["m9"]["bars"][k]["dots2_why"] = kinds
