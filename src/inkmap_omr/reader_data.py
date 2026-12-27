@@ -187,6 +187,21 @@ DOT_SPAN1 = [[(8, 2, 0), (32, 0, 0)], [(8, 2, 0), (32, 0, 0)], [(8, 3, 0), (64, 
 # --breve-alt S (round 6): share of the staves with breves that draw them as a whole note between double
 # strokes (LilyPond's altdefault head style), the form of the Taizé print; else LilyPond's default breve
 BREVE_ALT = 0.0
+# --breve-square S (round 6): share of the remaining staves with breves that draw the square breve of the
+# 19th-century prints (LilyPond's baroque head style: only breve and longa differ from the default heads)
+BREVE_SQUARE = 0.0
+
+
+def breve_style(rng, time):
+    """The LilyPond head style of a staff's breves, None = the default breve.  With both shares 0 no random
+    number is drawn."""
+    if time != "4/2":
+        return None
+    if BREVE_ALT and rng.random() < BREVE_ALT:
+        return "altdefault"
+    if BREVE_SQUARE and rng.random() < BREVE_SQUARE:
+        return "baroque"
+    return None
 
 
 def rhythm_bar(rng, time, bar_q, dens, free):
@@ -1955,8 +1970,9 @@ def build_staff(rng, k, size):
         head.insert(2, "\\numericTimeSignature")
     if beams != "auto":
         head.append("\\autoBeamOff")
-    if BREVE_ALT and time == "4/2" and rng.random() < BREVE_ALT:
-        head.append("\\override NoteHead.style = #'altdefault")
+    style = breve_style(rng, time)
+    if style:
+        head.append("\\override NoteHead.style = #'%s" % style)
     voice = '\\new Voice = "v%d" { %s %s }' % (k, " ".join(head),
                                                ly_music(ev, bar_q))
     if lyrics:
@@ -2658,8 +2674,8 @@ def cmd_gen(a):
     CLONE_SHARE, CLONE_DIR = a.clone_share, a.clone
     BTR_SHARE, FERM_PLACE, WORDS_SHARE = a.baroque_trills, a.ferm_place, a.words
     WIDE_SHARE, BREVE_SHARE, OLD19_SHARE = a.wide, a.breve, a.old19
-    global DOTS_SHARE, BREVE_ALT
-    DOTS_SHARE, BREVE_ALT = a.dots, a.breve_alt
+    global DOTS_SHARE, BREVE_ALT, BREVE_SQUARE
+    DOTS_SHARE, BREVE_ALT, BREVE_SQUARE = a.dots, a.breve_alt, a.breve_square
     FLAGS_SHARE = a.flags
     REP_SHARE = a.rep_runs
     LEDGER_SHARE = a.ledger_runs
@@ -2833,6 +2849,8 @@ def main():
                     help="gen: share of staves with double- and triple-dotted notes (round 6)")
     ap.add_argument("--breve-alt", type=float, default=0.0,
                     help="gen: share of the 4/2 staves whose breves are whole notes between double strokes")
+    ap.add_argument("--breve-square", type=float, default=0.0,
+                    help="gen: share of the other 4/2 staves whose breves are square (19th-century prints)")
     ap.add_argument("--wide", type=float, default=0.0,
                     help="gen: share of staves with vocal-score spacing")
     ap.add_argument("--marks", action="store_true",

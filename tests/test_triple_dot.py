@@ -53,7 +53,25 @@ def test_generator_options():
         assert sum(T.quarters(v, d, t) for v, d, t in b) == 4, b
 
 
+def test_breve_shapes():
+    from inkmap_omr import reader_data as D
+    def styles(alt, square, n=200):
+        D.BREVE_ALT, D.BREVE_SQUARE = alt, square
+        rng = random.Random(3)
+        out = [D.breve_style(rng, "4/2") for _ in range(n)] + [D.breve_style(rng, "4/4")]
+        D.BREVE_ALT, D.BREVE_SQUARE = 0.0, 0.0
+        return out, rng.random()
+    off, r = styles(0.0, 0.0)
+    assert set(off) == {None} and r == random.Random(3).random()     # off: no random number drawn
+    assert set(styles(1.0, 1.0)[0][:-1]) == {"altdefault"}
+    sq = styles(0.0, 1.0)[0]
+    assert set(sq[:-1]) == {"baroque"} and sq[-1] is None            # other metres keep the default heads
+    mix = styles(0.4, 0.5)[0][:-1]
+    assert {None, "altdefault", "baroque"} == set(mix)
+
+
 if __name__ == "__main__":
     test_tokens()
     test_generator_options()
+    test_breve_shapes()
     print("ok")
