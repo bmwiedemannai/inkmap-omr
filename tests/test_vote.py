@@ -452,6 +452,14 @@ def test_wrongbars_flags():
     assert V.decide(V.parse_rule(base + "+dots"), ops, dict(ch, dots=False, dots_why=["extra"]))["accepted"]
     assert V.decide(V.parse_rule(base + "+dots"), ops, dict(ch, dots=True))["accepted"]
     assert V.decide(V.parse_rule(base + "+dots"), ops, dict(ch, dots=None))["accepted"]
+    # +dots2 (round 6): the same refusal from the wider check, under its own name
+    miss2 = dict(ch, dots2=False, dots2_why=["missed"])
+    assert V.decide(V.parse_rule(base), ops, miss2)["accepted"]
+    assert V.decide(V.parse_rule(base + "+dots"), ops, miss2)["accepted"]
+    d = V.decide(V.parse_rule(base + "+dots2"), ops, miss2)
+    assert not d["accepted"] and d["reason"] == "dots2:missed" and d["conf"] is not None
+    assert V.decide(V.parse_rule(base + "+dots2"), ops, dict(ch, dots2=False, dots2_why=["extra"]))["accepted"]
+    assert V.decide(V.parse_rule(base + "+dots2"), ops, dict(ch, dots2=None))["accepted"]
     # +keyd: the line's key in doubt and a note on a step the two keys alter differently
     kd = {"key": -1, "read": 0, "p": 0.51, "hit": True, "system": False}
     assert V.decide(V.parse_rule(base), ops, dict(ch, key_doubt=kd))["accepted"]

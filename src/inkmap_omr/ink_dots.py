@@ -34,6 +34,28 @@ DY = 0.8               # dot centre above / below the head centre (sp): its own 
 CHORD_DX = 0.8
 WIDE = (0.2, 6.0, 1.6)  # the evidence window kept in the output: x0, x1, |dy| (sp)
 
+# +dots2 (round 6, 27 Dec 2026; work/round6/REPORT.md): the same check with wider windows and a guard.
+# The detector marks a far first dot (Novello's Elijah p. 76: 3.65 sp) and a second dot 1.6 sp behind the
+# first (Escudier's Verdi p. 35), but X1 / X2 above do not reach them.  On the verified bars of the
+# training prints outside the gate pages (65,798 bars of 15 prints; detector heads and dots of the
+# reader strips): first dots within 4.0 sp 7,883 of 8,058 (97.8 %), within 5.5 sp 8,041 (99.8 %);
+# second dots of double-dotted notes within 1.0 sp of the first 162 of 235 (69 %), within 2.0 sp 232
+# (99 %).  Frozen from these: X1_2 = 5.5, X2_2 = 2.0 (the second dot may then lie up to X1_2 + X2_2
+# right of the head).
+# The guard: a wider window also reaches ink that is not the note's.  The detector marks parts of an
+# old-style quarter rest as hollow head + stem + dot.  A dot is not counted for a note when head-class
+# ink (classes 2 / 16, a component of >= GUARD_MIN sp²) at which no note of homr's page stands
+# ("foreign": no placed note within NEAR sp in x and y) lies between the note and the dot or up to
+# GUARD_DX right of the dot, within GUARD_DY of the dot's height: such a dot belongs to that other
+# symbol, or is a part of it.
+HEADS = (2, 16)
+X1_2, X2_2 = 5.5, 2.0
+WIDE2 = (0.2, 8.0, 1.6)
+HEAD_KEEP = 0.12       # sp²: the smallest head-class component kept as evidence
+GUARD_MIN = 0.2        # sp²: the smallest foreign head component that takes a dot from a note
+NEAR = 0.9             # sp: a head component this near a placed note of homr's (x and y) is that note
+GUARD_DX, GUARD_DY = 1.0, 1.2
+
 
 def dot_blobs(cls, sp):
     """the dot components of a page's class map: [(x centre, y centre, area in sp²)]."""
@@ -45,6 +67,33 @@ def dot_blobs(cls, sp):
         if BLOB_MIN <= a <= 2 * MAX_AREA:
             out.append((float(cen[i][0]), float(cen[i][1]), float(a)))
     out.sort()
+    return out
+
+
+def head_blobs(cls, sp):
+    """the head-class components (filled or hollow) of a page's class map: [(x, y, area in sp²)]."""
+    import cv2
+    n, _, st, cen = cv2.connectedComponentsWithStats(np.isin(cls, HEADS).astype(np.uint8), connectivity=8)
+    out = []
+    for i in range(1, n):
+        a = st[i][4] / (sp * sp)
+        if a >= HEAD_KEEP:
+            out.append((float(cen[i][0]), float(cen[i][1]), float(a)))
+    out.sort()
+    return out
+
+
+def foreign_heads(heads, bars, sp):
+    """the head components at which no note of homr's page stands (bars: the page's bars; rests and
+    notes without a place left out), sorted by x."""
+    pts = sorted((float(n["x"]), float(n["y"])) for b in bars for n in b.get("notes", [])
+                 if not n.get("rest") and n.get("x") is not None and n.get("y") is not None)
+    xs = np.array([p[0] for p in pts]) if pts else np.zeros(0)
+    out = []
+    for h in heads:
+        lo, hi = np.searchsorted(xs, h[0] - NEAR * sp), np.searchsorted(xs, h[0] + NEAR * sp, "right")
+        if not any(abs(p[1] - h[1]) <= NEAR * sp for p in pts[lo:hi]):
+            out.append(h)
     return out
 
 
@@ -60,10 +109,12 @@ def homr_dots(dur):
     return {3: 1, 7: 2, 15: 3}.get(n, 0)
 
 
-def evidence(bar, blobs, sp):
+def evidence(bar, blobs, sp, wide=WIDE, foreign=None):
     """per note of homr's bar with a place (rests left out): {"x", "d": homr's dots, "nx": the
     distance to homr's next note further right (None: the last note of the bar),
-    "ev": [[dx, dy, area]] the dot components in the wide window}, all in staff spaces."""
+    "ev": [[dx, dy, area]] the dot components in the wide window}, all in staff spaces.
+    foreign (+dots2: foreign_heads() of the page): also "fh": [[dx, dy, area]], the foreign head
+    components right of the note as far as the window and GUARD_DX reach."""
     out = []
     if not blobs:
         blobs = []
@@ -75,31 +126,50 @@ def evidence(bar, blobs, sp):
         if n.get("rest") or n.get("x") is None or n.get("y") is None or n.get("dur") is None:
             continue
         x, y = float(n["x"]), float(n["y"])
-        lo, hi = np.searchsorted(xs, x + WIDE[0] * sp), np.searchsorted(xs, x + WIDE[1] * sp)
+        lo, hi = np.searchsorted(xs, x + wide[0] * sp), np.searchsorted(xs, x + wide[1] * sp)
         ev = [[round((b[0] - x) / sp, 2), round((b[1] - y) / sp, 2), round(b[2], 3)]
-              for b in blobs[lo:hi] if abs(b[1] - y) <= WIDE[2] * sp]
+              for b in blobs[lo:hi] if abs(b[1] - y) <= wide[2] * sp]
         nxt = [p for p in places if p > x + CHORD_DX * sp]
         out.append({"x": round(x / sp, 2), "d": homr_dots(n["dur"]), "ev": ev,
                     "nx": round((nxt[0] - x) / sp, 2) if nxt else None})
+        if foreign is not None:
+            out[-1]["fh"] = [[round((h[0] - x) / sp, 2), round((h[1] - y) / sp, 2), round(h[2], 3)]
+                             for h in foreign
+                             if wide[0] * sp <= h[0] - x <= (wide[1] + GUARD_DX) * sp
+                             and abs(h[1] - y) <= (wide[2] + GUARD_DY) * sp]
     return out
 
 
-def seen_dots(ev, nx=None, x0=X0, x1=X1, dy=DY, amin=MIN_AREA, amax=MAX_AREA, x2=X2, nxt=NEXT):
+def guarded(e, fh, gmin=GUARD_MIN):
+    """+dots2: the dot e = [dx, dy, area] of a note is another symbol's: a foreign head component
+    (fh: evidence()'s list) stands between the note and the dot or just behind the dot, at its height."""
+    return any(f[2] >= gmin and f[0] <= e[0] + GUARD_DX and abs(f[1] - e[1]) <= GUARD_DY for f in fh)
+
+
+def seen_dots(ev, nx=None, x0=X0, x1=X1, dy=DY, amin=MIN_AREA, amax=MAX_AREA, x2=X2, nxt=NEXT, fh=None,
+              far2=False):
     """dots of one note in the strict window: 0, 1, or 2 (a second dot within x2 right of the
     first, in the same row).  nx: the distance to homr's next symbol; the window ends nxt
-    before it."""
+    before it.  fh (+dots2): the note's foreign heads; a dot they take (guarded) is not counted.
+    far2 (+dots2): the second dot may lie beyond x1 (the first dot not)."""
     hi = x1 if nx is None else min(x1, nx - nxt)
-    c = sorted(e for e in ev if x0 <= e[0] <= hi and abs(e[1]) <= dy and amin <= e[2] <= amax)
-    if not c:
+    hi2 = hi if not far2 else x1 + x2 if nx is None else min(x1 + x2, nx - nxt)
+    c = sorted(e for e in ev if x0 <= e[0] <= hi2 and abs(e[1]) <= dy and amin <= e[2] <= amax
+               and not (fh and guarded(e, fh)))
+    if not c or c[0][0] > hi:
         return 0
     first = c[0]
     second = any(0.3 <= e[0] - first[0] <= x2 and abs(e[1] - first[1]) <= 0.35 for e in c[1:])
     return 2 if second else 1
 
 
-def verdict(notes, **kw):
+KW2 = {"x1": X1_2, "x2": X2_2, "far2": True}     # +dots2: verdict(ev, guard=True, **KW2)
+
+
+def verdict(notes, guard=False, **kw):
     """evidence() of a bar -> (ok, kinds): ok None without a note, True when every chord shows the
-    dots homr read, else False with kinds = sorted subset of {"missed", "extra"}."""
+    dots homr read, else False with kinds = sorted subset of {"missed", "extra"}.
+    guard (+dots2): with the notes' foreign heads ("fh")."""
     if not notes:
         return None, []
     groups = []
@@ -111,7 +181,7 @@ def verdict(notes, **kw):
     kinds = set()
     for g in groups:
         d = max(n["d"] for n in g)
-        s = max(seen_dots(n["ev"], n.get("nx"), **kw) for n in g)
+        s = max(seen_dots(n["ev"], n.get("nx"), fh=n.get("fh") if guard else None, **kw) for n in g)
         if s > d:
             kinds.add("missed")
         elif s < d:

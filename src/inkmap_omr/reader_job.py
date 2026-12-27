@@ -121,6 +121,9 @@ from . import reader_data as D  # noqa: E402
 from .reader_confirm import confirm  # noqa: E402
 VETO_DEBUG = os.environ.get("INKMAP_VETO_DEBUG") == "on"   # strand vetoes: out["veto_debug"]
 DOTS_EV = os.environ.get("INKMAP_DOTS_EV") == "on"         # strand wrongbars: keep every bar's dot evidence
+# INKMAP_DOTS2_RECORD=1 (round 6): run the +dots2 check whatever the rule ("dots2_ok" / "dots2_why" per bar,
+# "dots2" in checks_run), so that one reading can be voted with and without +dots2
+DOTS2_RECORD = os.environ.get("INKMAP_DOTS2_RECORD", "") not in ("", "0", "off")
 from . import ink_dots  # noqa: E402
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
@@ -1103,6 +1106,7 @@ def main():
         from .reader_vote import parse_rule
         vote_rule = parse_rule(a.vote)          # a bad rule fails before any reading
         key_record = KEY_RECORD or bool(vote_rule.get("keyw"))
+        dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
                      "not with --headread, --model graph: or --shift-check")
@@ -1173,6 +1177,7 @@ def main():
     ledger_fit = {}                     # +lfit: the same without the notes whose height does not fit
     veto_dbg = {"ledger": {}, "heads": {}}   # INKMAP_VETO_DEBUG=on: what the checks saw
     dots_ev = {}                        # +dots: bar id -> ink_dots.evidence of homr's bar
+    dots2_ev = {}                       # +dots2 / INKMAP_DOTS2_RECORD: the same in the wider window, with "fh"
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
     key_wit = {}                        # INKMAP_KEY_RECORD / +keyw: bar id -> key_witness()
@@ -1294,10 +1299,15 @@ def main():
                         ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, sp, fit=LEDGER_FIT, off=lo)
                         if lo:
                             ledger_off[b["id"]] = sorted(lo)
-            if a.vote and vote_rule.get("dots"):
+            if a.vote and (vote_rule.get("dots") or dots2):
                 blobs = ink_dots.dot_blobs(cls, sp)
-                for b in page["bars"]:
-                    dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
+                if vote_rule.get("dots"):
+                    for b in page["bars"]:
+                        dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
+                if dots2:
+                    fh = ink_dots.foreign_heads(ink_dots.head_blobs(cls, sp), page["bars"], sp)
+                    for b in page["bars"]:
+                        dots2_ev[b["id"]] = ink_dots.evidence(b, blobs, sp, wide=ink_dots.WIDE2, foreign=fh)
             if a.vote and key_record:
                 kstaffs, kwhy = layout_keys(os.path.splitext(img)[0] + ".layout.json")
                 for b in page["bars"]:
@@ -1662,6 +1672,8 @@ def main():
                      for f in ("dots", "keyd", "keyl", "keyw", "lfit", "hrange") if vote_rule.get(f))
         if key_record and "keyw" not in run:
             run = sorted(run + ["keyw"])        # INKMAP_KEY_RECORD: the check ran, a later +keyw vote may use it
+        if dots2:
+            run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
         if vote_rule.get("dots"):
@@ -1677,6 +1689,18 @@ def main():
                         outs["m9"]["bars"][k]["dots_why"] = kinds
                     if ev and (kinds or DOTS_EV):
                         outs["m9"]["bars"][k]["dots_ev"] = ev
+        if dots2:
+            # +dots2: +dots with the wider windows and the foreign-head guard (ink_dots.KW2)
+            for b in outs["m9"]["bars"].values():
+                b["dots2_ok"] = None
+            for k, ev in sorted(dots2_ev.items()):
+                if k in outs["m9"]["bars"]:
+                    ok, kinds = ink_dots.verdict(ev, guard=True, **ink_dots.KW2)
+                    outs["m9"]["bars"][k]["dots2_ok"] = ok
+                    if kinds:
+                        outs["m9"]["bars"][k]["dots2_why"] = kinds
+                    if ev and (kinds or DOTS_EV):
+                        outs["m9"]["bars"][k]["dots2_ev"] = ev
         if vote_rule.get("keyd") or vote_rule.get("keyl"):
             # every bar says whether its key was checked (a bar of no page that was read: no_page)
             for k, b in sorted(outs["m9"]["bars"].items()):
