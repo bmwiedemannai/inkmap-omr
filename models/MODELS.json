@@ -97,6 +97,16 @@
    "trained_on": "M9's recipe (reader M7 fine-tuned 4,000 steps, seed 0) with the real staves relabelled (-r5 labels, 21 Dec 2026: ties over a barline as printed, rest forms, fermatas, checked corrections; bars of unknown truth left out of the loss): Bach, Weihnachtsoratorium BWV 248, from scans of several printed editions (Neue Bach-Ausgabe, Bach-Gesellschaft and others), held-out movements 1, 5, 12, 23 left out; Haydn, Die Schoepfung (Peters full score, Breitkopf & Haertel score and parts without the pages kept for testing); LilyPond clones of public-domain pages; Vivaldi, Gloria RV 589, and Mozart, Requiem, and the synthetic staves as M9. The checkpoint holds the weights and the fine-tuning statistics, no image."
   },
   {
+   "path": "synth/e11c/model_m16/reader.pt",
+   "kind": "reader",
+   "in_git": false,
+   "bytes": 62821603,
+   "sha256": "c0d96d1f786c834366d7b12798aa17f01df44ba40c34a0a5829b7e44d85650de",
+   "what": "Map reader M16, seed 0 (15.7 M parameters, vocabulary v7: v6 and the triple dot), reads the maps of unet_det_N_v9gen2. Round 6 (27 Dec 2026): a candidate for the M reader of the read vote (reader_job --vote ... --model; listed in reader_vote.TIE_TRAINED_M). Not the default. Not in git (62.8 MB): download it from url and put it at this path.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m16/reader.pt",
+   "trained_on": "M15's recipe (reader M7 fine-tuned 4,000 steps, seed 0, the -r5 label sets of M13 with the verified Peters full-score bars of Haydn, Die Schoepfung) with the checked bars of 14 other prints as real staves (24,741 bars on 6,818 staves, ties as printed; pages kept for testing and the three Brahms prints left out): Dvorak, Stabat mater (Novello and Simrock vocal scores); Mendelssohn, Elias (Novello and Peters vocal scores); Faure, Requiem (vocal score); Haydn, Die Schoepfung (Breitkopf & Haertel chorus parts); Handel, Messiah (Litolff and Peters vocal scores); Mozart, Requiem (Alte Mozart-Ausgabe and Breitkopf & Haertel full scores); Verdi, Requiem (Escudier vocal score). Without the homr-labelled Requiem rows of M13 / M15. Synthetic LilyPond staves as M15 plus double- and triple-dotted values, breves between double strokes (msyn9) and square breves (msyn9q). The checkpoint holds the weights and the fine-tuning statistics, no image."
+  },
+  {
    "path": "synth/e11c/model_head_r3s1/model.pt",
    "kind": "reader",
    "in_git": false,
