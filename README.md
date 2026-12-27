@@ -158,6 +158,11 @@ of two typeset full scores, labels from a hand-checked text) and 260 bars of Moz
 Requiem (scan of the old Breitkopf & Härtel score, labels from bars two readers agreed
 on). The detectors have seen no scan at all.
 
+Credit: one of the two Gloria scores (IMSLP 12032) is by the Kreuznacher Diakonie Kantorei,
+Bad Kreuznach (http://www.kantoreiarchiv.de), licensed CC BY 3.0
+(https://creativecommons.org/licenses/by/3.0/). The M readers fine-tuned from v4 (M7 to M16)
+use the same Gloria staves.
+
 Reader M7 (16 Dec 2026) is reader v4 fine-tuned in eight more rounds on staves of
 several printed editions of BWV 248, of the Peters and Breitkopf scores of Haydn's
 Schöpfung and on LilyPond renders with marks, dynamics and flags; it reads more bars
