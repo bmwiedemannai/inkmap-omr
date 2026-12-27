@@ -142,9 +142,11 @@ DOTS_KINDS = ("missed",)
 HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv")
 # +tieg / +tie2 take M9 as a witness of homr's ties: only an M model whose labels carry the ties
 # over barlines may be one (M9's labels leave them out: it would "confirm" every bar homr gives
-# no tie).  sha256 of the M models trained with them: M13 (round 3), M15 (m15bs0, round 5).
+# no tie).  sha256 of the M models trained with them: M13 (round 3), M15 (m15bs0, round 5),
+# M16 seed 0 (round 6: M15's label sets and the verified words of 14 other prints, ties as printed).
 TIE_TRAINED_M = ("b993ec42ba028c6e60e34d057b7fac71fa7a95bc20a0142e15ed1c7a01f9d82f",
-                 "c817244f0753c9687c7d7ca6bc6fdf544ceb4f43d00a3aa94c33d14f21f9403f")
+                 "c817244f0753c9687c7d7ca6bc6fdf544ceb4f43d00a3aa94c33d14f21f9403f",
+                 "c0d96d1f786c834366d7b12798aa17f01df44ba40c34a0a5829b7e44d85650de")
 # +hrange (strand vetoes, 26 Dec 2026): the head count veto counts only the detector's heads within
 # ink_heads.RANGE staff spaces of the reading's lowest and highest head (reader_job "heads_rng_ok"),
 # not every head of the strip: a reader strip is 16 staff spaces high and shows the heads of the
