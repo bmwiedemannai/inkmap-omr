@@ -34,14 +34,18 @@ DY = 0.8               # dot centre above / below the head centre (sp): its own 
 CHORD_DX = 0.8
 WIDE = (0.2, 6.0, 1.6)  # the evidence window kept in the output: x0, x1, |dy| (sp)
 
-# +dots2 (round 6, 27 Dec 2026; work/round6/REPORT.md): the same check with wider windows and a guard.
-# The detector marks a far first dot (Novello's Elijah p. 76: 3.65 sp) and a second dot 1.6 sp behind the
-# first (Escudier's Verdi p. 35), but X1 / X2 above do not reach them.  On the verified bars of the
-# training prints outside the gate pages (65,798 bars of 15 prints; detector heads and dots of the
-# reader strips): first dots within 4.0 sp 7,883 of 8,058 (97.8 %), within 5.5 sp 8,041 (99.8 %);
-# second dots of double-dotted notes within 1.0 sp of the first 162 of 235 (69 %), within 2.0 sp 232
-# (99 %).  Frozen from these: X1_2 = 5.5, X2_2 = 2.0 (the second dot may then lie up to X1_2 + X2_2
-# right of the head).
+# +dots2 (round 6, 27 Dec 2026; work/round6/REPORT.md): the same check with a wider second-dot window
+# and a guard.  The detector marks a second dot 1.6 sp behind the first (Escudier's Verdi p. 35), X2
+# above does not reach it.  On the verified bars of the training prints outside the gate pages (65,798
+# bars of 15 prints; detector heads and dots of the reader strips) the second dot of a double-dotted
+# note lies within 1.0 sp of the first at 162 of 235 (69 %), within 2.0 sp at 232 (99 %): X2_2 = 2.0;
+# the second dot may then lie up to X1_2 + X2_2 right of the head.
+# The first-dot window stays at 4.0: 97.8 % of 8,058 first dots lie within it and 99.8 % within 5.5, but
+# reads of 294 non-gate pages of the training prints (4,012 accepted bars with a verified word) show
+# what a wider one reaches: with 4.5 / 5.0 / 5.5 the check opens 23 / 27 / 39 right bars instead of 20
+# and no further wrong one - the ink there stands behind the last note of the bar, at or beyond the
+# barline.  (5.5 was the first frozen value; gated, it opened 36 right bars where 4.0 opens 16.)  The
+# barlines right of a note are kept in the evidence ("bl") for a later bar-end limit.
 # The guard: a wider window also reaches ink that is not the note's.  The detector marks parts of an
 # old-style quarter rest as hollow head + stem + dot.  A dot is not counted for a note when head-class
 # ink (classes 2 / 16, a component of >= GUARD_MIN sp²) at which no note of homr's page stands
@@ -49,12 +53,14 @@ WIDE = (0.2, 6.0, 1.6)  # the evidence window kept in the output: x0, x1, |dy| (
 # GUARD_DX right of the dot, within GUARD_DY of the dot's height: such a dot belongs to that other
 # symbol, or is a part of it.
 HEADS = (2, 16)
-X1_2, X2_2 = 5.5, 2.0
+X1_2, X2_2 = X1, 2.0
 WIDE2 = (0.2, 8.0, 1.6)
 HEAD_KEEP = 0.12       # sp²: the smallest head-class component kept as evidence
 GUARD_MIN = 0.2        # sp²: the smallest foreign head component that takes a dot from a note
 NEAR = 0.9             # sp: a head component this near a placed note of homr's (x and y) is that note
 GUARD_DX, GUARD_DY = 1.0, 1.2
+BARLINE = (26, 27, 28)  # barline, barline_double, barline_repeat
+BAR_DY, BAR_MIN = 1.5, 0.5   # a barline column: this share of the rows within BAR_DY of the note's height
 
 
 def dot_blobs(cls, sp):
@@ -97,6 +103,26 @@ def foreign_heads(heads, bars, sp):
     return out
 
 
+def barlines_right(mask, x, y, sp, x1):
+    """the barlines right of a place (mask: the page's pixels of the BARLINE classes; x, y page px):
+    [dx in staff spaces] of the column runs with barline ink in at least BAR_MIN of the rows within
+    BAR_DY of y, from 0.2 to x1 staff spaces right of x."""
+    h, w = mask.shape
+    r0, r1 = max(0, int(round(y - BAR_DY * sp))), min(h, int(round(y + BAR_DY * sp)) + 1)
+    c0, c1 = max(0, int(round(x + 0.2 * sp))), min(w, int(round(x + x1 * sp)) + 1)
+    if r1 <= r0 or c1 <= c0:
+        return []
+    col = list(mask[r0:r1, c0:c1].mean(0) >= BAR_MIN) + [False]
+    out, start = [], None
+    for i, v in enumerate(col):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            out.append(round(((start + i - 1) / 2 + c0 - x) / sp, 2))
+            start = None
+    return out
+
+
 def homr_dots(dur):
     """augmentation dots of a duration in quarters: 3 * 2^k -> 1 (3/4, 3/2, 3, 6), 7 * 2^k -> 2,
     15 * 2^k -> 3, else 0 (a triplet value has no power of two below the line)."""
@@ -109,12 +135,13 @@ def homr_dots(dur):
     return {3: 1, 7: 2, 15: 3}.get(n, 0)
 
 
-def evidence(bar, blobs, sp, wide=WIDE, foreign=None):
+def evidence(bar, blobs, sp, wide=WIDE, foreign=None, barmask=None):
     """per note of homr's bar with a place (rests left out): {"x", "d": homr's dots, "nx": the
     distance to homr's next note further right (None: the last note of the bar),
     "ev": [[dx, dy, area]] the dot components in the wide window}, all in staff spaces.
     foreign (+dots2: foreign_heads() of the page): also "fh": [[dx, dy, area]], the foreign head
-    components right of the note as far as the window and GUARD_DX reach."""
+    components right of the note as far as the window and GUARD_DX reach.
+    barmask (np.isin(cls, BARLINE)): also "bl": barlines_right() of the note, as far."""
     out = []
     if not blobs:
         blobs = []
@@ -137,6 +164,8 @@ def evidence(bar, blobs, sp, wide=WIDE, foreign=None):
                              for h in foreign
                              if wide[0] * sp <= h[0] - x <= (wide[1] + GUARD_DX) * sp
                              and abs(h[1] - y) <= (wide[2] + GUARD_DY) * sp]
+        if barmask is not None:
+            out[-1]["bl"] = barlines_right(barmask, x, y, sp, wide[1] + GUARD_DX)
     return out
 
 

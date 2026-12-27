@@ -1306,8 +1306,10 @@ def main():
                         dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
                 if dots2:
                     fh = ink_dots.foreign_heads(ink_dots.head_blobs(cls, sp), page["bars"], sp)
+                    bm = np.isin(cls, ink_dots.BARLINE)
                     for b in page["bars"]:
-                        dots2_ev[b["id"]] = ink_dots.evidence(b, blobs, sp, wide=ink_dots.WIDE2, foreign=fh)
+                        dots2_ev[b["id"]] = ink_dots.evidence(b, blobs, sp, wide=ink_dots.WIDE2, foreign=fh,
+                                                              barmask=bm)
             if a.vote and key_record:
                 kstaffs, kwhy = layout_keys(os.path.splitext(img)[0] + ".layout.json")
                 for b in page["bars"]:

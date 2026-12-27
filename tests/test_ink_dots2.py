@@ -1,4 +1,5 @@
-"""Round 6: +dots2 = the dot check with wider windows (a far first dot, a far second dot) and the guard
+"""Round 6: +dots2 = the dot check with a wider second-dot window (a far second dot; a far first dot within
++dots' own 4.0 staff spaces, as in Novello's Elijah p. 76, counts in both) and the guard
 against dots of other symbols (an old-style quarter rest that the detector marks as hollow head + stem + dot)."""
 import os
 import sys
@@ -22,13 +23,12 @@ def v2(notes):
 
 
 def test_far_first_dot():
-    far = [note(0, [[4.8, 0.4, 0.2]], fh=[])]
-    assert I.verdict(far) == (True, [])                    # +dots: beyond its 4.0
-    assert v2(far) == (False, ["missed"])
-    assert v2([note(0, [[5.8, 0.4, 0.2]], fh=[])]) == (True, [])        # beyond X1_2
-    assert v2([note(1, [[4.8, 0.4, 0.2]], fh=[])]) == (True, [])        # homr read the dot
+    far = [note(0, [[3.64, -0.48, 0.274]], fh=[[8.27, -0.46, 0.392]])]      # eli-nov p. 76 P2 b13
+    assert I.verdict(far) == (False, ["missed"]) and v2(far) == (False, ["missed"])
+    assert v2([note(0, [[4.8, 0.4, 0.2]], fh=[])]) == (True, [])        # beyond X1_2: the bar's end, not a dot
+    assert v2([note(1, [[3.64, 0.4, 0.2]], fh=[])]) == (True, [])       # homr read the dot
     # the window ends before homr's next note (a staccato dot there is not this note's)
-    assert v2([note(0, [[4.8, 0.4, 0.2]], nx=5.0, fh=[])]) == (True, [])
+    assert v2([note(0, [[3.64, 0.4, 0.2]], nx=4.0, fh=[])]) == (True, [])
 
 
 def test_far_second_dot():
@@ -39,18 +39,18 @@ def test_far_second_dot():
     assert v2([note(1, [[1.2, 0.0, 0.2], [3.4, 0.0, 0.2]], fh=[])]) == (True, [])     # 2.2 apart: not a pair
     assert v2([note(1, [[1.2, 0.0, 0.2], [2.8, 0.6, 0.2]], fh=[])]) == (True, [])     # another height
     # the second dot may lie beyond X1_2, the first not
-    assert I.seen_dots([[4.5, 0, 0.2], [6.2, 0, 0.2]], **I.KW2) == 2
-    assert I.seen_dots([[5.8, 0, 0.2], [6.6, 0, 0.2]], **I.KW2) == 0
+    assert I.seen_dots([[3.5, 0, 0.2], [5.2, 0, 0.2]], **I.KW2) == 2
+    assert I.seen_dots([[4.3, 0, 0.2], [5.1, 0, 0.2]], **I.KW2) == 0
 
 
 def test_guard():
-    ev = [[4.8, 0.3, 0.2]]
-    assert v2([note(0, ev, fh=[[4.1, 0.6, 0.5]])]) == (True, [])       # foreign head ink before the dot
-    assert v2([note(0, ev, fh=[[5.5, -0.5, 0.5]])]) == (True, [])      # ... or just behind it
-    assert v2([note(0, ev, fh=[[4.1, 0.6, 0.15]])]) == (False, ["missed"])   # too small
-    assert v2([note(0, ev, fh=[[4.1, 2.5, 0.5]])]) == (False, ["missed"])    # another height
-    assert v2([note(0, ev, fh=[[6.2, 0.3, 0.5]])]) == (False, ["missed"])    # further right
-    assert I.verdict([note(0, ev, fh=[[4.1, 0.6, 0.5]])], **I.KW2) == (False, ["missed"])   # guard off
+    ev = [[3.8, 0.3, 0.2]]
+    assert v2([note(0, ev, fh=[[3.1, 0.6, 0.5]])]) == (True, [])       # foreign head ink before the dot
+    assert v2([note(0, ev, fh=[[4.5, -0.5, 0.5]])]) == (True, [])      # ... or just behind it
+    assert v2([note(0, ev, fh=[[3.1, 0.6, 0.15]])]) == (False, ["missed"])   # too small
+    assert v2([note(0, ev, fh=[[3.1, 2.5, 0.5]])]) == (False, ["missed"])    # another height
+    assert v2([note(0, ev, fh=[[5.2, 0.3, 0.5]])]) == (False, ["missed"])    # further right
+    assert I.verdict([note(0, ev, fh=[[3.1, 0.6, 0.5]])], **I.KW2) == (False, ["missed"])   # guard off
 
 
 def test_evidence():
@@ -59,26 +59,27 @@ def test_evidence():
     def blob(x, y, r, c):
         cls[y - r:y + r + 1, x - r:x + r + 1] = c
     blob(100, 100, 5, 2)            # the note's head
-    blob(148, 100, 2, I.DOT)        # its dot, 4.8 sp right
-    blob(250, 100, 5, 16)           # a hollow "head" where homr has no note ...
-    blob(262, 104, 2, I.DOT)        # ... and a "dot" behind it: an old-style quarter rest
+    blob(136, 100, 2, I.DOT)        # its dot, 3.6 sp right
+    blob(226, 100, 5, 16)           # a hollow "head" where homr has no note ...
+    blob(238, 104, 2, I.DOT)        # ... and a "dot" behind it: an old-style quarter rest
     bars = [{"id": "b", "notes": [{"x": 100, "y": 100, "dur": 1}, {"x": 200, "y": 100, "dur": 1},
                                   {"x": 150, "y": 100, "dur": 1, "rest": True}]}]
     dots, heads = I.dot_blobs(cls, sp), I.head_blobs(cls, sp)
     assert len(dots) == 2 and len(heads) == 2
     fh = I.foreign_heads(heads, bars, sp)
-    assert [round(h[0]) for h in fh] == [250]
+    assert [round(h[0]) for h in fh] == [226]
     old = I.evidence(bars[0], dots, sp)
-    assert all("fh" not in n for n in old) and I.verdict(old) == (True, [])
+    assert all("fh" not in n for n in old) and I.verdict(old) == (False, ["missed"])
+    assert I.verdict(old[1:]) == (False, ["missed"])                    # +dots takes the rest's dot for the note's
     ev = I.evidence(bars[0], dots, sp, wide=I.WIDE2, foreign=fh)
-    assert [n["fh"] for n in ev] == [[], [[5.0, 0.0, 1.21]]]
-    # first note: the far dot is missed by homr; second note: the dot 6.2 sp right is the rest's
+    assert [n["fh"] for n in ev] == [[], [[2.6, 0.0, 1.21]]]
+    # first note: the far dot is missed by homr; second note: the dot 3.8 sp right is the rest's
     assert I.verdict(ev[:1], guard=True, **I.KW2) == (False, ["missed"])
     assert I.verdict(ev[1:], guard=True, **I.KW2) == (True, [])
-    near = I.evidence({"notes": [{"x": 212, "y": 100, "dur": 1}]}, dots, sp, wide=I.WIDE2,
-                      foreign=I.foreign_heads(heads, [{"notes": [{"x": 212, "y": 100, "dur": 1}]}], sp))
-    assert I.verdict(near, **I.KW2) == (False, ["missed"])              # in reach without the guard
-    assert I.verdict(near, guard=True, **I.KW2) == (True, [])
+    assert I.verdict(ev[1:], **I.KW2) == (False, ["missed"])            # in reach without the guard
+    cls[60:141, 180:183] = 26       # a barline between the two notes
+    bl = I.evidence(bars[0], dots, sp, wide=I.WIDE2, foreign=fh, barmask=np.isin(cls, I.BARLINE))
+    assert bl[0]["bl"] == [8.1] and bl[1]["bl"] == [] and bl[0]["ev"] == ev[0]["ev"]
 
 
 def test_vote_flag():

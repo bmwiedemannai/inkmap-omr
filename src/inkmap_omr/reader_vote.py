@@ -102,8 +102,8 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 # +dots: homr's bar is open when the detector shows another number of augmentation dots beside a
 #   note than homr's duration has (reader_job "dots_ok" False, ink_dots; reason dots:missed /
 #   dots:extra).  DOTS_KINDS: the kinds that open a bar.
-# +dots2 (round 6, work/round6/REPORT.md): +dots with wider windows (a first dot up to 5.5 staff
-#   spaces right of the head, a second dot up to 2.0 behind the first) and a guard: a dot behind
+# +dots2 (round 6, work/round6/REPORT.md): +dots with a wider second-dot window (up to 2.0 staff
+#   spaces behind the first dot, +dots: 1.0) and a guard: a dot behind
 #   head-class ink at which no note of homr's stands (an old-style quarter rest, marked by the
 #   detector as hollow head + stem + dot) is not the note's (ink_dots; reader_job "dots2_ok" False;
 #   reason dots2:missed).
