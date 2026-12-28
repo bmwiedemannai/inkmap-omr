@@ -51,6 +51,7 @@ def test_check():
     # only homr changes
     g = [bar(k, 100 + 300 * k, "G2" if k > 3 else "F4") for k in range(1, 6)]
     assert run(g, [first])[0] == {"4": "only_homr", "5": "only_homr"}
+    assert C.check(g, ST, SP, [], [first], True, only=False) == ({}, [])
     # a bar of rests has nothing to get wrong; a weak look does not count
     assert "4" not in run([b if b["id"][-1] != "4" else bar(4, 1300, "F4", rest=True) for b in f], [first, sign(960, "C4")])[0]
     assert run(f, [first, sign(960, "C4", 0.55)])[0] == {}

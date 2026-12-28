@@ -226,14 +226,14 @@ def fits(notes, st, sp, clef, other):
     return d <= 1.0 and (other not in BOTTOM or d < abs(b - BOTTOM[other]))
 
 
-def check(bars, st, sp, row, seen=(), resume=False):
+def check(bars, st, sp, row, seen=(), resume=False, only=True):
     """One line.  bars: homr's bars on the found staff `st` ({"id", "clef", "notes"} of the manifest), row: signs(), seen: looks() of the staff.
     -> ({bar id: {"why", "ink", "homr", "x", "conf"}}: the bars that must not be accepted, [events]).
     why: missed    the ink shows a clef homr's bars after it do not stand in (from the sign's bar on)
          only_homr homr changes the clef where the ink shows none (from that bar on)
          last      a sign inside the last bar with notes after it, homr's clef there not known (that bar only)
     From the first such place to the end of the line; resume: only up to the bar where a new sign, or a new clef of
-    homr's, brings the two together again."""
+    homr's, brings the two together again; only: False = no only_homr, a change only homr has is believed."""
     bs = []
     for b in bars:
         xs = [float(n["x"]) for n in b.get("notes", []) if n.get("x") is not None]
@@ -263,9 +263,12 @@ def check(bars, st, sp, row, seen=(), resume=False):
         elif doubt is None:
             if new is not None or homr == homr_before:
                 doubt = {"why": "missed", "ink": ink, "homr": homr, "x": round(new[0], 1) if new else None, "conf": c_ink, "by": by}
+            elif not only:                                  # homr's change is believed
+                ink, c_ink, by = homr, None, None
             else:
                 doubt = {"why": "only_homr", "ink": ink, "homr": homr, "x": None, "conf": c_ink, "by": by}
-            events.append(dict(doubt, bar=b["id"]))
+            if doubt is not None:
+                events.append(dict(doubt, bar=b["id"]))
         homr_before = homr
         if doubt is not None:
             out[b["id"]] = doubt
@@ -315,13 +318,13 @@ def on_staves(bars, found, sp):
     return out
 
 
-def page_check(bars, gray, cls, found, sp, cuts=None, resume=True):
+def page_check(bars, gray, cls, found, sp, cuts=None, resume=True, only=False):
     """-> {bar id: None (no doubt) | check's record} for the bars that stand on a found staff; a bar that is not here was
     not looked at"""
     cuts = load_cuts() if cuts is None else cuts
     out, row = {}, None
     for k, bs in sorted(on_staves(bars, found, sp).items()):
         row = signs(cls, found, sp) if row is None else row
-        bad, _events = check(bs, found[k], sp, row[k], looks(gray, found[k], sp, cuts), resume)
+        bad, _events = check(bs, found[k], sp, row[k], looks(gray, found[k], sp, cuts), resume, only)
         out.update({b["id"]: bad.get(b["id"]) for b in bs})
     return out

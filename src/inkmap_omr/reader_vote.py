@@ -155,8 +155,8 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   A bar is open (reason breve2:body) when at a note homr reads as a whole note the ink shows a body between two
 #   upright strokes that touch it and stand out over it (ink_breve.body; reader_job "breve2_ok" False, "breve2_ev").
 # +clefin (strand clefline; work/clefline/REPORT.md), off by default: a clef printed inside the line.  All readers take
-#   homr's clef; where homr misses the change they agree on wrong pitches.  A bar is open (reason clefin:missed,
-#   clefin:only_homr or clefin:last) from the place where the ink's clef and the clef homr's notes stand in part, to
+#   homr's clef; where homr misses the change they agree on wrong pitches.  A bar is open (reason clefin:missed or
+#   clefin:last) from the place where the ink's clef and the clef homr's notes stand in part, to
 #   where a later clef brings them together again (ink_clef.page_check; reader_job "clefin_ok" False, "clefin_ev").
 # +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +clefin are checks of homr's bar: only for
 # rules anchored on homr.

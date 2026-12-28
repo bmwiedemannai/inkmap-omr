@@ -1838,8 +1838,8 @@ def main():
                 if b["breve2_ok"] is False:
                     b["breve2_ev"] = ev
         if clefin:
-            # +clefin: a clef printed inside the line that homr's bars from there on do not stand in, or one only homr
-            # has (None: the bar stands on no found staff, not looked at)
+            # +clefin: a clef printed inside the line that homr's bars from there on do not stand in
+            # (None: the bar stands on no found staff, not looked at)
             for k, b in outs["m9"]["bars"].items():
                 b["clefin_ok"] = clefin_ev[k] is None if k in clefin_ev else None
                 if b["clefin_ok"] is False:
