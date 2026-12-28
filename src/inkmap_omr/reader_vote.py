@@ -179,7 +179,11 @@ MPICK_MARGIN = 1.0
 # M16 seed 0 (round 6: M15's label sets and the verified words of 14 other prints, ties as printed).
 TIE_TRAINED_M = ("b993ec42ba028c6e60e34d057b7fac71fa7a95bc20a0142e15ed1c7a01f9d82f",
                  "c817244f0753c9687c7d7ca6bc6fdf544ceb4f43d00a3aa94c33d14f21f9403f",
-                 "c0d96d1f786c834366d7b12798aa17f01df44ba40c34a0a5829b7e44d85650de")
+                 "c0d96d1f786c834366d7b12798aa17f01df44ba40c34a0a5829b7e44d85650de",
+                 # M19W seed 0, M20 seed 0 (round 10)
+                 "5dbd294e667c1d05481ce8ba3d4a3927ac41fc07aed9328ee95a7d508ddb1793",
+                 "7f3c0b9c52e5bceba5d39fe9ea9454bff463c713ae1e0b79f9f623e96b406d9b",
+                 "bc00354404c8c454eda137f6392d660eed5a5b4a7a5e238759ea9bf9fb1aef17")
 # +hrange (strand vetoes, 26 Dec 2026): the head count veto counts only the detector's heads within
 # ink_heads.RANGE staff spaces of the reading's lowest and highest head (reader_job "heads_rng_ok"),
 # not every head of the strip: a reader strip is 16 staff spaces high and shows the heads of the
