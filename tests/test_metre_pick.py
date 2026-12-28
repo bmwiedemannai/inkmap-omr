@@ -109,6 +109,7 @@ def ops(m9, v4=GOOD, graph="0:60/4", homr=GOOD, pick=None):
     if pick:
         out["m9"]["mpick"] = dict({"state": "pick", "reading": pick, "reading_t": pick, "agrees": pick == homr,
                                    "homr_t": pick == homr, "homr_len": homr.endswith("/4"),
+                                   "homr_full": homr.endswith("/4"),
                                    "margin": 2.0, "tie_margin": None, "cost": 1.0, "conf": 0.5}, q="4", by="system")
     return out
 
@@ -141,6 +142,23 @@ def test_same_short_bar_with_a_rest_is_no_witness():
     assert o["m9"]["mpick"]["agrees"] and not o["m9"]["mpick"]["homr_len"]
     d = run(RULE + "+mpick", o)
     assert not d["accepted"] and d["reason"] == "fill_bad" and "mpick" not in d
+
+
+def test_one_short_voice():
+    # a dot lost in one of two voices: homr's bar is as long as its longest voice
+    two = [dict(note(2, "D"), onset="0"), dict(note(3, "G", "2"), onset="0")]
+    assert J.homr_bar(two)[1] == 3 and not J.voices_end(two, F(3))
+    assert J.voices_end([dict(note(3), onset="0"), two[1]], F(3))
+    o = ops(BAD, v4=BAD, graph=BAD, homr=BAD, pick=BAD)
+    o["m9"]["mpick"].update(homr_len=True)
+    assert run(RULE + "+mpick", o)["reason"] == "fill_bad"
+
+
+def test_old_picks_are_refused():
+    o = ops(BAD, pick=GOOD)
+    del o["m9"]["mpick"]["homr_len"]
+    with pytest.raises(ValueError):
+        run(RULE + "+mpick", o)
 
 
 def test_rest_pick_needs_a_margin():

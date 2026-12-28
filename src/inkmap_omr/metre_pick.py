@@ -84,7 +84,7 @@ def bar_lengths(man, homr_bar):
         others = [rows[o][2] for o in groups[image, n] if o != bid]
         if not q or share < PART_SHARE:
             out[bid] = (None, "no_usual_length")
-        elif every[pid.split("/")[0]].most_common(1)[0][0] != q:
+        elif [x for x, _k in every[pid.split("/")[0]].most_common(1)] != [q]:
             out[bid] = (None, "usual_differs")
         elif others:
             ok = 2 * sum(x == q for x in others) > len(others)

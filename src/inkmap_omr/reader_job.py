@@ -673,6 +673,15 @@ def homr_bar(notes):
     return (tuple(sorted(set(out))) or ("R",)), length
 
 
+def voices_end(notes, q):
+    """does every voice of a manifest bar end at q (homr_bar's length is that of the longest one)?"""
+    end = {}
+    for on, n in _timed(notes)[0]:
+        v = str(n.get("voice") or "1")
+        end[v] = max(end.get(v, 0), on + Fraction(n["dur"]))
+    return bool(end) and all(x == q for x in end.values())
+
+
 def part_lengths(man):
     """{part: Counter of homr's bar lengths in quarters} of a manifest; the most common one is
     the part's usual bar length (the valid fill)."""
@@ -1725,7 +1734,8 @@ def main():
                             kt_ = reader_keys_ties(m_, oct_shift)
                             pk.update(reading=text(reader_keys(m_, oct_shift)), reading_t=text_ties(kt_),
                                       agrees=reader_keys(m_, oct_shift) == tk, homr_t=kt_ == template_t[j_],
-                                      homr_len=tk == ("R",) or homr_bar(mine[n]["notes"])[1] == Fraction(pk["q"]))
+                                      homr_len=tk == ("R",) or homr_bar(mine[n]["notes"])[1] == Fraction(pk["q"]),
+                                      homr_full=tk == ("R",) or voices_end(mine[n]["notes"], Fraction(pk["q"])))
                             if st.get("heads") is not None and run_length(ev_) >= RUN_MIN:
                                 pk["heads_ok"] = st["heads"][st["place"][i]] == reading_heads(ev_)
                             if st.get("hrng") is not None and run_length(ev_) >= RUN_MIN:
