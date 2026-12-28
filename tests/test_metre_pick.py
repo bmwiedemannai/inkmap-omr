@@ -154,6 +154,14 @@ def test_one_short_voice():
     assert run(RULE + "+mpick", o)["reason"] == "fill_bad"
 
 
+def test_short_voice_gets_no_second_witness():
+    # v4 has homr's bar with one short voice, M9 read another short bar and its pick is homr's bar with a rest
+    o = ops(BAD, v4=GOOD, graph="0:60/4", homr=GOOD, pick=GOOD)
+    assert run(RULE + "+mpick", o)["accepted"]
+    o["m9"]["mpick"]["homr_full"] = False
+    assert not run(RULE + "+mpick", o)["accepted"]
+
+
 def test_old_picks_are_refused():
     o = ops(BAD, pick=GOOD)
     del o["m9"]["mpick"]["homr_len"]
@@ -163,7 +171,7 @@ def test_old_picks_are_refused():
 
 def test_rest_pick_needs_a_margin():
     o = ops(BAD, v4="R", graph="R", homr="R", pick="R")
-    o["m9"]["mpick"].update(homr_len=True, margin=None)
+    o["m9"]["mpick"].update(homr_len=True, homr_full=True, margin=None)
     assert "mpick" not in run(RULE + "+mpick", o)
     o["m9"]["mpick"]["margin"] = 1.0
     assert run(RULE + "+mpick", o)["mpick"] == "used"

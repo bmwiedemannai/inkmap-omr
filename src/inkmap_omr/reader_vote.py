@@ -701,11 +701,11 @@ def picked(op):
     pk = op.get("mpick")
     if not pk or op.get("open") or op.get("reading") is None or not pick_sure(pk, op["reading"]):
         return op, None
-    if pk["agrees"] and not pk["homr_len"]:
-        return op, None
-    if op.get("homr") and not (pk["agrees"] and pk["homr_full"]):
-        return op, None                       # M9's own word was homr's bar and did not fill it: that veto stays, also
-        #                                       where one of two voices is short (homr_len is the longest voice's)
+    if pk["agrees"]:
+        if not (pk["homr_len"] and pk["homr_full"]):
+            return op, None                   # homr's bar, or one of its two voices, is short: no witness for it
+    elif op.get("homr"):
+        return op, None                       # M9's own word was homr's bar and did not fill it: that veto stays
     new = {k: v for k, v in op.items() if k not in ("homr_tc", "heads_ok", "heads_rng_ok")}
     new.update(reading=pk["reading"], reading_t=pk["reading_t"], homr_t=pk["homr_t"], conf=pk["conf"],
                **({"homr": pk["agrees"]} if "homr" in op else {}),
