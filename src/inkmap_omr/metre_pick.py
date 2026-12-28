@@ -4,7 +4,7 @@ bar does not fill the bar in every voice, its most probable reading of THIS bar 
 reader_eval.repair_fill already tries the runner-up token at the four least certain steps and decodes on from
 there; the two voices of a bar need more than one token changed.  Here a beam (BEAM) runs over one bar only, after
 the tokens M read before it, up to the barline; of the finished readings the most probable one whose voices all
-fill the bar without a gap (reader_verified.voices_full) is the pick.
+fill the bar without a gap (voices_full) is the pick.
 
 The bar's length is what a job knows without any label (bar_lengths): homr's usual length of the part, confirmed
 for this bar by the other staves of the system or, where none of them has notes, by the bars on both sides.
@@ -24,12 +24,24 @@ from fractions import Fraction
 import torch
 
 from . import reader_tokens as T
-from .reader_verified import voices_full
 
 BEAM = 16
 MAX_BAR = 96               # tokens of one bar at most
 PART_SHARE = 0.5           # the part's usual length: at least this share of homr's bars of the part
 ALONE_SHARE = 0.9          # ... where no other staff confirms the bar (reader_job.USUAL_SHARE)
+
+
+def voices_full(bar, bar_q):
+    """Does every voice of a parsed bar fill it without a gap (an event of both voices starts where
+    both stand)?  (the same function is in reader_verified of the training branches)"""
+    on = {1: Fraction(0), 2: Fraction(0)}
+    for e in bar:
+        vs = (e["voice"],) if e.get("voice") else (1, 2)
+        if len({on[x] for x in vs}) > 1:
+            return False
+        for x in vs:
+            on[x] += T.quarters(e["value"], e["dots"], e["tup"])
+    return on[1] == on[2] == bar_q
 
 
 # --- the length of a bar, from homr's reading of the job
