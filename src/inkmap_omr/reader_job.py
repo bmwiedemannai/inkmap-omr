@@ -110,6 +110,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from fractions import Fraction
 
@@ -514,11 +515,13 @@ def bar_start(bar, staffs):
 
 
 def save_maps(cf, cls):
-    """write a page's class maps to the cache in one step: another job on the same page sees the whole file or none"""
-    tmp = f"{cf}.{os.getpid()}.tmp"
+    """write a page's class maps to the cache in one step: another job on the same page sees the whole file or none
+    (mkstemp: jobs in containers can have the same process id)"""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cf) or ".", prefix=os.path.basename(cf) + ".", suffix=".tmp")
     try:
-        with open(tmp, "wb") as f:
+        with os.fdopen(fd, "wb") as f:
             np.savez_compressed(f, cls=cls)
+        os.chmod(tmp, 0o644)
         os.replace(tmp, cf)
     finally:
         if os.path.exists(tmp):
@@ -611,7 +614,7 @@ KEY_RECORD = os.environ.get("INKMAP_KEY_RECORD", "") not in ("", "0", "off")
 # one reading can be voted with and without them; off and without the flags: the output is unchanged
 OPEN_RECORD = os.environ.get("INKMAP_OPEN_RECORD", "") not in ("", "0", "off")
 # INKMAP_MPICK_RECORD=1 (strand metrepick): M's metre pick ("mpick" per bar, metre_pick) whatever the rule, so that
-# one reading can be voted with and without +mpick / +mpickd, or the pick shown as a suggestion on open bars
+# one reading can be voted with and without +mpick, or the pick shown as a suggestion on open bars
 MPICK_RECORD = os.environ.get("INKMAP_MPICK_RECORD", "") not in ("", "0", "off")
 NEAR = 5.0                 # a bar's notes within this many staff spaces of a staff
 MATCH = 4.0                # a found staff and a homr staff: centres this close (spaces);
@@ -1721,7 +1724,8 @@ def main():
                             m_ = T.to_voices([x[0] for x in rb[:i]] + [ev_], clef, key)[0][i]
                             kt_ = reader_keys_ties(m_, oct_shift)
                             pk.update(reading=text(reader_keys(m_, oct_shift)), reading_t=text_ties(kt_),
-                                      agrees=reader_keys(m_, oct_shift) == tk, homr_t=kt_ == template_t[j_])
+                                      agrees=reader_keys(m_, oct_shift) == tk, homr_t=kt_ == template_t[j_],
+                                      homr_len=tk == ("R",) or homr_bar(mine[n]["notes"])[1] == Fraction(pk["q"]))
                             if st.get("heads") is not None and run_length(ev_) >= RUN_MIN:
                                 pk["heads_ok"] = st["heads"][st["place"][i]] == reading_heads(ev_)
                             if st.get("hrng") is not None and run_length(ev_) >= RUN_MIN:

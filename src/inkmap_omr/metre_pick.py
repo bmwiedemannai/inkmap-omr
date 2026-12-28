@@ -49,8 +49,11 @@ def voices_full(bar, bar_q):
 def bar_lengths(man, homr_bar):
     """{bar id: (length in quarters or None, why)} of a manifest; homr_bar: reader_job's (notes -> key, length).
     why: "system" (more than half of the other staves with notes in this bar have the part's usual length),
-    "neighbours" (no other staff has notes there; homr's bars before and after have it), else why not."""
+    "neighbours" (no other staff has notes there; homr's bars before and after have notes and that length), else
+    why not.  "usual_differs": with its bars of rest the part has another usual length (the one the vote's fill
+    checks use, reader_job.part_lengths): two answers, no pick."""
     rows, rest, by, groups = {}, set(), defaultdict(dict), defaultdict(list)
+    every = defaultdict(Counter)
     for part in ("pages", "empty"):
         for pg in man.get(part) or []:
             for b in pg["bars"]:
@@ -59,7 +62,9 @@ def bar_lengths(man, homr_bar):
                 pid, _, n = bid.rpartition("/")
                 n = int(n.lstrip("b"))
                 rows[bid] = (pid, n, length, pg.get("image"))
-                by[pid][n] = length
+                by[pid][n] = None if key == ("R",) else length
+                if part == "pages":
+                    every[pid.split("/")[0]][length] += 1
                 if key == ("R",):
                     rest.add(bid)            # a bar of rest: its length is a convention
                 else:
@@ -79,6 +84,8 @@ def bar_lengths(man, homr_bar):
         others = [rows[o][2] for o in groups[image, n] if o != bid]
         if not q or share < PART_SHARE:
             out[bid] = (None, "no_usual_length")
+        elif every[pid.split("/")[0]].most_common(1)[0][0] != q:
+            out[bid] = (None, "usual_differs")
         elif others:
             ok = 2 * sum(x == q for x in others) > len(others)
             out[bid] = (q, "system") if ok else (None, "system_differs")
@@ -170,9 +177,16 @@ def notes_of(bar, q):
     return frozenset((e[0], e[1], e[2]) for e in T.to_voices([bar], "treble", 0, q)[0][0] if e[1] is not None)
 
 
+def ties_of(bar, q):
+    """notes_of with the tie of every note"""
+    return frozenset((e[0], e[1], e[2], bool(e[3])) for e in T.to_voices([bar], "treble", 0, q)[0][0]
+                     if e[1] is not None)
+
+
 def choose(readings, q):
     """the pick among readings (BarBeam.readings) for a bar of length q: {"events", "toks", "margin", "cost",
-    "conf", "full": how many of the readings fill the bar}, or None"""
+    "conf", "full": how many of the readings fill the bar}, or None.  "margin": to the next one with other notes;
+    "tie_margin": to the next one with the same notes and other ties (None: there is none in the beam)"""
     full = []
     for toks, lp, low in readings:
         ev = events(toks)
@@ -183,5 +197,8 @@ def choose(readings, q):
     ev, toks, lp, low = full[0]
     own = notes_of(ev, q)
     other = next((x[2] for x in full[1:] if notes_of(x[0], q) != own), None)
+    ties = ties_of(ev, q)
+    tie = next((x[2] for x in full[1:] if notes_of(x[0], q) == own and ties_of(x[0], q) != ties), None)
     return {"events": ev, "toks": " ".join(toks), "margin": None if other is None else round(lp - other, 3),
+            "tie_margin": None if tie is None else round(lp - tie, 3),
             "cost": round(readings[0][1] - lp, 3), "conf": round(low, 4), "full": len(full)}

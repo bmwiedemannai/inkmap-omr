@@ -98,7 +98,7 @@ PRESETS = {
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
          "dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv", "breve", "fdot", "vfill", "breve2",
-         "mpick", "mpickd") + L.LIFTS
+         "mpick") + L.LIFTS
 # +sysfill, +ctie, +gconf, +clefw: narrow lifts of the checks for chord bars (vote_lifts).  They only add
 # accepted bars; such a bar says so ("vote": "lifted").
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
@@ -160,17 +160,14 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   of its word, with that reading's confidence and its own fill and head checks.  Only a sure pick
 #   (MPICK_MARGIN); a word that agrees with homr is replaced only by a pick that agrees too
 #   (else M9's fill veto of homr's bar would be lost with the word).  The decision says so ("mpick").
-# +mpickd (with +mpick): where the pick is not sure or no reading fills the bar, M9 has no word at all (open
-#   "mpick_unsure"), again only where the word is not homr's.  Measured: no decision differs from +mpick alone.
-# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +mpick, +mpickd are checks of homr's bar: only for
+# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +mpick are checks of homr's bar: only for
 # rules anchored on homr.
 # The data of a check comes from reader_job; a vote asked for a check its input does not carry
 # is an error (vote_job), and a bar the check could not look at says so ("key_check":
 # "not_checked:WHY") and is not refused.
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
-HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2", "mpick",
-              "mpickd") + L.LIFTS
+HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2", "mpick") + L.LIFTS
 # +mpick: the least margin (log probability) over the next reading that fills the bar with other notes.  Gate pages,
 # three M models together, half A / half B, how often a pick is right: margin below 1 25 of 89 / 31 of 110, 1 to 3
 # 38 of 80 / 42 of 78, above 3 31 of 36 / 29 of 35, no other full reading 155 of 238 / 137 of 221.  "cost" and
@@ -236,8 +233,9 @@ def parse_rule(spec):
         raise ValueError(f"vote rule {spec!r}: +tieg / +tie2 need +tie")
     if {"tieg", "tie2"} <= flags:
         raise ValueError(f"vote rule {spec!r}: +tieg or +tie2, not both")
-    if "mpickd" in flags and "mpick" not in flags:
-        raise ValueError(f"vote rule {spec!r}: +mpickd needs +mpick")
+    if "mpick" in flags and {"mv", "ufill"} & set(flags):
+        raise ValueError(f"vote rule {spec!r}: +mpick with +mv or +ufill is not supported (they object with M9's "
+                         "own word, which the pick replaces)")
     spec = body + "".join(f"+{f}" for f in sorted(flags))
     ctx = "ctx" in flags
 
@@ -278,7 +276,7 @@ def parse_rule(spec):
             "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
             "fill_veto": "fill" in flags,
             **({f: True for f in ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv",
-                                 "breve", "fdot", "vfill", "breve2", "mpick", "mpickd") if f in flags}),
+                                 "breve", "fdot", "vfill", "breve2", "mpick") if f in flags}),
             **({"lifts": [f for f in L.LIFTS if f in flags]} if set(L.LIFTS) & flags else {}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
@@ -662,7 +660,7 @@ def decide_bar(rule, bops, checks, bar):
     (vote_lifts): the bar is accepted if it passes with them; "lifted" then says why it was open and which
     lifts it needed (each one without which it stays open).  A bar that stays open keeps its reason."""
     if rule.get("mpick"):
-        bops, checks, how = with_pick(bops, checks, rule.get("mpickd", False))
+        bops, checks, how = with_pick(bops, checks)
         d = decide_bar(dict(rule, mpick=False), bops, checks, bar)
         return dict(d, mpick=how) if how else d
     d = _decide_bar(rule, bops, checks, bar)
@@ -684,44 +682,51 @@ def decide_bar(rule, bops, checks, bar):
     return d
 
 
-def pick_sure(pk):
-    """is M9's metre pick (metre_pick) sure enough to be its word?"""
-    return pk.get("state") == "pick" and (pk["margin"] is None or pk["margin"] >= MPICK_MARGIN)
+def pick_sure(pk, word=None):
+    """is M9's metre pick (metre_pick) sure enough to be its word?  A bar of rest in the place of a word with
+    notes needs another full reading to be compared with (margin None is not enough)."""
+    if pk.get("state") != "pick":
+        return False
+    if pk["margin"] is None:
+        return pk["reading"] != "R" or word in (None, "R")
+    return pk["margin"] >= MPICK_MARGIN
 
 
-def picked(op, drop):
-    """+mpick: M9's opinion with the pick as its word -> (opinion, "used" / "dropped" / None = as it was)"""
+def picked(op):
+    """+mpick: M9's opinion with the pick as its word -> (opinion, "used" / None = as it was).  A pick with homr's
+    notes counts only where homr's own bar has the length too: words are compared by their notes, and the same
+    short bar with a rest added is no witness for it (a dot all readers lost)."""
     pk = op.get("mpick")
-    if not pk or op.get("open") or op.get("reading") is None or pk["state"].startswith("no_length"):
+    if not pk or op.get("open") or op.get("reading") is None or not pick_sure(pk, op["reading"]):
         return op, None
-    if pick_sure(pk):
-        if op.get("homr") and not pk["agrees"]:
-            return op, None
-        new = {k: v for k, v in op.items() if k not in ("homr_tc", "heads_ok", "heads_rng_ok")}
-        new.update(reading=pk["reading"], reading_t=pk["reading_t"], homr_t=pk["homr_t"], conf=pk["conf"],
-                   **({"homr": pk["agrees"]} if "homr" in op else {}),
-                   **({"fill_ok": True} if "fill_ok" in op else {}),
-                   **{k: pk[k] for k in ("homr_tc", "heads_ok", "heads_rng_ok") if k in pk})
-        return new, "used"
-    if drop and not op.get("homr"):
-        return dict(op, open="mpick_unsure"), "dropped"
-    return op, None
+    if pk["agrees"] and not pk["homr_len"] or op.get("homr") and not pk["agrees"]:
+        return op, None
+    new = {k: v for k, v in op.items() if k not in ("homr_tc", "heads_ok", "heads_rng_ok")}
+    new.update(reading=pk["reading"], reading_t=pk["reading_t"], homr_t=pk["homr_t"], conf=pk["conf"],
+               **({"homr": pk["agrees"]} if "homr" in op else {}),
+               **({"fill_ok": True} if "fill_ok" in op else {}),
+               **{k: pk[k] for k in ("homr_tc", "heads_ok", "heads_rng_ok") if k in pk})
+    if pk["tie_margin"] is not None and pk["tie_margin"] < MPICK_MARGIN:
+        new.pop("homr_tc", None)              # the ties of the pick are a guess: no witness for homr's ties
+        if new["homr_t"]:
+            new["homr_t"] = False if op.get("homr") and op.get("homr_t") is False else None
+    return new, "used"
 
 
-def with_pick(bops, checks, drop=False):
-    """+mpick / +mpickd: (opinions, checks, what was done with M9's word or None) of a bar; the opinion on
-    homr's clef (+clefw) has its own pick."""
+def with_pick(bops, checks):
+    """+mpick: (opinions, checks, "used" / "used_clefw" / None) of a bar; the opinion on homr's clef (+clefw)
+    has its own pick ("used_clefw": only that one was replaced)."""
     m9 = bops.get("m9")
     if not m9:
         return bops, checks, None
-    new, how = picked(m9, drop)
+    new, how = picked(m9)
     if how == "used":                         # M9's checks of the reading that counts
         pk = m9["mpick"]
         checks = dict(norm_checks(checks) or {}, fill=True, heads=pk.get("heads_ok"),
                       heads_rng=pk.get("heads_rng_ok"))
     if m9.get("clefw"):
-        alt, how2 = picked(m9["clefw"], drop)
-        new, how = dict(new, clefw=alt), how or how2
+        alt, how2 = picked(m9["clefw"])
+        new, how = dict(new, clefw=alt), how or how2 and "used_clefw"
     return (dict(bops, m9=new), checks, how) if how else (bops, checks, None)
 
 

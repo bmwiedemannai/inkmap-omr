@@ -35,8 +35,12 @@ def test_length_from_the_neighbours():
     assert out["P1/s1/b10"] == (F(4), "neighbours")
     assert out["P1/s1/b9"] == (None, "neighbours_differ")
     assert out["P1/s1/b1"] == out["P1/s1/b19"] == (None, "end_bar")
+    # a bar of rest beside it says nothing about the length
+    assert lens(P1=[4] * 9 + [None, 1, None] + [4] * 9)["P1/s1/b11"] == (None, "neighbours_differ")
+    # more bars of rest than notes, of another length: two answers
+    assert lens(P1=[3] * 4 + [None] * 6)["P1/s1/b2"] == (None, "usual_differs")
     # a change of metre: no usual length without other staves
-    assert lens(P1=[4] * 5 + [3] * 5)["P1/s1/b5"] == (None, "no_usual_length")
+    assert lens(P1=[4] * 5 + [3] * 5 + [4])["P1/s1/b5"] == (None, "no_usual_length")
 
 
 def test_pickup_and_rests_give_no_length():
@@ -53,7 +57,7 @@ def test_choose():
                     ("p2 d2 . p3 d4 ~".split(), -1.2, 0.3), ("p2 d2 p3 d4 r d4".split(), -2.0, 0.2)], F(4))
     assert got["toks"] == "p2 d2 . p3 d4" and got["full"] == 3
     assert got["cost"] == 0.9 and got["margin"] == 1.0      # the tie alone is no other reading
-    assert got["conf"] == 0.4
+    assert got["conf"] == 0.4 and got["tie_margin"] == 0.2
     assert P.choose([("p2 d2".split(), -0.1, 0.9)], F(4)) is None
 
 
@@ -104,7 +108,8 @@ def ops(m9, v4=GOOD, graph="0:60/4", homr=GOOD, pick=None):
                      "ctx": "treble/0", "fill_ok": w.endswith("/4")}
     if pick:
         out["m9"]["mpick"] = dict({"state": "pick", "reading": pick, "reading_t": pick, "agrees": pick == homr,
-                                   "homr_t": pick == homr, "margin": 2.0, "cost": 1.0, "conf": 0.5}, q="4", by="system")
+                                   "homr_t": pick == homr, "homr_len": homr.endswith("/4"),
+                                   "margin": 2.0, "tie_margin": None, "cost": 1.0, "conf": 0.5}, q="4", by="system")
     return out
 
 
@@ -128,26 +133,51 @@ def test_fill_veto_is_not_lost():
     # homr and M9 share a short bar; the pick reads another one: the veto of homr's bar stays
     o = ops(BAD, v4=BAD, graph=BAD, homr=BAD, pick=GOOD)
     assert run(RULE + "+mpick", o)["reason"] == "fill_bad"
-    assert run(RULE + "+mpick+mpickd", o)["reason"] == "fill_bad"
+
+
+def test_same_short_bar_with_a_rest_is_no_witness():
+    # all readers lost a dot: homr, M9, v4 and graph read a half in 3/4 ... and the pick fills it up with a rest
+    o = ops(BAD, v4=BAD, graph=BAD, homr=BAD, pick=BAD)
+    assert o["m9"]["mpick"]["agrees"] and not o["m9"]["mpick"]["homr_len"]
+    d = run(RULE + "+mpick", o)
+    assert not d["accepted"] and d["reason"] == "fill_bad" and "mpick" not in d
+
+
+def test_rest_pick_needs_a_margin():
+    o = ops(BAD, v4="R", graph="R", homr="R", pick="R")
+    o["m9"]["mpick"].update(homr_len=True, margin=None)
+    assert "mpick" not in run(RULE + "+mpick", o)
+    o["m9"]["mpick"]["margin"] = 1.0
+    assert run(RULE + "+mpick", o)["mpick"] == "used"
+
+
+def test_a_guessed_tie_is_no_witness():
+    for margin, want in ((0.01, None), (1.0, True), (None, True)):
+        o = ops(BAD, pick=GOOD)
+        o["m9"]["mpick"]["tie_margin"] = margin
+        assert V.picked(o["m9"])[0]["homr_t"] is want
+    o = ops(GOOD, pick=GOOD)                                # M9's own objection to homr's ties stays
+    o["m9"].update(homr_t=False)
+    o["m9"]["mpick"].update(tie_margin=0.01, homr_tc=True)
+    new = V.picked(o["m9"])[0]
+    assert new["homr_t"] is False and "homr_tc" not in new
 
 
 def test_unsure_pick(monkeypatch):
     monkeypatch.setattr(V, "MPICK_MARGIN", 3.0)
     o = ops(BAD, pick=GOOD)
     assert "mpick" not in run(RULE + "+mpick", o)
-    d = run(RULE + "+mpick+mpickd", o)
-    assert not d["accepted"] and d["mpick"] == "dropped" and d["status"]["m9"] == "open"
 
 
 def test_no_length_no_change():
     o = ops(BAD)
     o["m9"]["mpick"] = {"state": "no_length:end_bar"}
-    assert "mpick" not in run(RULE + "+mpick+mpickd", o)
+    assert "mpick" not in run(RULE + "+mpick", o)
 
 
 def test_rule_words():
     with pytest.raises(ValueError):
-        V.parse_rule("r6c+mpickd")
+        V.parse_rule("r6c+mv+mpick")
     with pytest.raises(ValueError):
         V.parse_rule("m9,v4+mpick")
     out = {"bars": {"b": {}}, "checks_run": []}
