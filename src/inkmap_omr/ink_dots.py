@@ -201,6 +201,29 @@ KW2 = {"x1": X1_2, "x2": X2_2, "far2": True}     # +dots2's windows (seen_dots)
 VERDICT2 = dict(KW2, guard=True, balance=True)   # +dots2: verdict(ev, **VERDICT2)
 
 
+FAR_X, FAR_DY = 8.0, 0.6   # +fdot: a first dot up to FAR_X behind the head, in its space or (a head on a line) the next one
+
+
+def far_dots(notes):
+    """+fdot (strand wrongbars2, 28 Dec 2026): the first dots beyond +dots2's window at notes homr reads without a
+    dot: [[x of the note, dx, dy, area]] in staff spaces, from evidence(..., wide=WIDE2, foreign=, barmask=).
+    The dot stands X1 to FAR_X behind the head, before the next barline and homr's next note, in the head's own
+    space or the one next to its line (FAR_DY), it is no other symbol's (guarded) and no nearer dot is seen at the note's chord."""
+    out = []
+    for n in notes:
+        near = [m for m in notes if abs(m["x"] - n["x"]) <= CHORD_DX]
+        if any(m["d"] or seen_dots(m["ev"], m["nx"], fh=m.get("fh"), **KW2) for m in near):
+            continue
+        hi = FAR_X if n["nx"] is None else min(FAR_X, n["nx"] - NEXT)
+        if n.get("bl"):
+            hi = min(hi, min(n["bl"]))
+        c = [e for e in n["ev"] if X1 < e[0] <= hi and abs(e[1]) <= FAR_DY and MIN_AREA <= e[2] <= MAX_AREA
+             and not guarded(e, n.get("fh") or [])]
+        if c:
+            out.append([n["x"]] + min(c))
+    return out
+
+
 def verdict(notes, guard=False, balance=False, **kw):
     """evidence() of a bar -> (ok, kinds): ok None without a note, True when every chord shows the
     dots homr read, else False with kinds = sorted subset of {"missed", "extra"}.
