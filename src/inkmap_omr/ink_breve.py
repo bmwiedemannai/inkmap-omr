@@ -4,10 +4,14 @@
 A breve is printed as a whole-note head between short upright strokes (one or two on each side), or, in
 19th-century prints, as a square body between two strokes.  homr has no breve: it writes a whole note, and
 readers that never learned the sign confirm it.  In a bar without a time signature nothing else shows the
-lost length.  The strokes do: a dark upright run on each side of the head the detector marks there, equally
+lost length.  The strokes do (+breve): a dark upright run on each side of the head the detector marks there, equally
 far from its middle, equally high (same top, same bottom) and short (a barline or a stem goes on).  An
 accidental or a barline beside a whole note has no such partner on the other side.  The square breve has no
-head in the detector's map: it is not looked at (its bars stay open by the vote as it is)."""
+head in the detector's map: +breve does not look at it.
+
++breve2 (strand squarebreve, 28 Dec 2026; work/squarebreve/REPORT.md) needs no head in the map: body() looks at
+homr's place of the note for a body, square or round, between two strokes that touch it and stand out over it.
+It sees the square breve, and the round one whose strokes the detector took into the head (Ricordi)."""
 from fractions import Fraction
 
 import numpy as np
@@ -167,3 +171,111 @@ def verdict(ev):
     if any(e["pair"] for e in ev):
         return False
     return True if any(e["head"] for e in ev) else None
+
+
+# ---- +breve2: a body between two strokes, from the ink alone
+BODY_DARK = 0.3              # a dark sample, as DARK
+BODY_W = (1.45, 2.5)         # the strokes stand this far apart (staff spaces)
+BODY_L = (1.4, 2.3)          # ... and are this long, without the staff lines at their ends; a chord adds its height
+BODY_DX = 1.0                # their middle is this near homr's place, and they pass within
+BODY_DY = 0.5                # ... this of its height
+EAR = (0.06, 0.5, 0.35)      # so far they stand out over the body, above and below; at most the last where a staff
+                             # line hides the other end (the ends of two ties at a whole note stand 0.4 off)
+EAR_ROW = 0.35               # a row between the strokes with less ink than this is outside the body
+FLANK = 0.3                  # at most this share of ink right outside each stroke (an accidental, a word)
+JOIN = 2                     # samples of ink in every column beside the strokes: the body touches them
+SUPPORT = 2                  # pairs of columns that must show the breve
+
+
+def body(c, span=0.0):
+    """the body between two strokes near the middle of a window (window() around homr's place of a note):
+    [dx left, dx right, top, bottom] of the strokes in staff spaces, or None.  span: height of homr's chord of
+    whole notes (their strokes may join)."""
+    h, w = c.shape
+    med = np.median(c, axis=1)
+    line = med > LINE                                       # staff and ledger lines show nothing
+    my, mx = (h - 1) // 2, (w - 1) // 2
+    ys, found = np.arange(h), []
+    at = lambda u: int(round(u * SS)) + mx                  # noqa: E731
+    for sh in SHEARS:
+        off = np.round(sh * (ys - my)).astype(int)
+        lean = np.stack([np.roll(c[r], -off[r]) for r in ys])
+        base = np.minimum(med, LINE)[:, None]
+        ink = lean - base > BODY_DARK
+        fat = (np.maximum(lean, np.roll(lean, -1, 1)) - base > BODY_DARK) & ~line[:, None]
+        on = fat | line[:, None]
+        on[1:-1] |= on[:-2] & on[2:]
+        pad = np.zeros((1, w), bool)
+        d = np.diff(np.concatenate([pad, on, pad]).astype(np.int8), axis=0)
+        rs = []                                             # (dx, first dark row, last + 1), line rows cut off
+        for u in range(w):
+            for t, e in zip(np.nonzero(d[:, u] == 1)[0], np.nonzero(d[:, u] == -1)[0]):
+                k = np.nonzero(fat[t:e, u])[0]
+                if len(k) and BODY_L[0] * SS <= k[-1] - k[0] + 1 <= (BODY_L[1] + span) * SS:
+                    rs.append(((u - mx) / SS, int(t + k[0]), int(t + k[-1] + 1)))
+        for a in rs:
+            for b in rs:
+                wd = b[0] - a[0]
+                if not BODY_W[0] <= wd <= BODY_W[1] or abs(a[0] + b[0]) / 2 > BODY_DX:
+                    continue
+                if abs(a[1] - b[1]) > SAME * SS or abs(a[2] - b[2]) > SAME * SS:
+                    continue
+                r0, r1 = max(a[1], b[1]), min(a[2], b[2])
+                if r1 - r0 < BODY_L[0] * SS or r0 - my > BODY_DY * SS or r1 - my < -BODY_DY * SS:
+                    continue
+                if _ears(ink, line, r0, r1, at(a[0] + 0.15 * wd), at(b[0] - 0.15 * wd)) and \
+                        _sides(ink, line, r0, r1, a[0], b[0], at):
+                    found.append((abs(a[1] - b[1]) + abs(a[2] - b[2]), a[0], b[0], r0, r1))
+    if len(found) < SUPPORT:
+        return None
+    _, x0, x1, r0, r1 = min(found)
+    return [round(float(v), 2) for v in (x0, x1, (r0 - my) / SS, (r1 - my) / SS)]
+
+
+def _ears(ink, line, r0, r1, x0, x1):
+    """the strokes (rows r0 .. r1 - 1) stand out over what is between them (columns x0 .. x1) at both ends; at one
+    end a staff line may hide it."""
+    h = len(line)
+    full = ink[:, x0:x1 + 1].mean(1) >= EAR_ROW
+    rows = [r for r in range(r0, r1) if not line[r]]
+    ears = []
+    for rs, beyond in ((rows, range(r0 - 1, r0 - 4, -1)), (rows[::-1], range(r1, r1 + 3))):
+        n = next((i for i, r in enumerate(rs) if full[r]), None)
+        if n is None:
+            return False                                    # nothing between the strokes
+        if n and not EAR[0] <= n / SS <= EAR[1]:
+            return False
+        if not n and not any(0 <= r < h and line[r] for r in beyond):
+            return False                                    # the body ends no lower than the strokes: a chord's side
+        if n:
+            ears.append(n / SS)
+    return len(ears) == 2 or len(ears) == 1 and ears[0] <= EAR[2]
+
+
+def _sides(ink, line, r0, r1, a, b, at):
+    """the body touches both strokes, and right outside them the paper is free."""
+    w, wd = ink.shape[1], b - a
+    rows = [r for r in range(r0, r1) if not line[r]]
+    for u, s in ((a, -1), (b, 1)):
+        x = [v for v in (at(u + s * 0.3), at(u + s * 0.4)) if 0 <= v < w]
+        if x and ink[np.ix_(rows, x)].mean() > FLANK:
+            return False
+    cut = 0.15 * (r1 - r0)
+    mid = [r for r in rows if r0 + cut <= r <= r1 - cut]
+    cols = [*range(at(a), at(a + 0.3 * wd) + 1), *range(at(b - 0.3 * wd), at(b) + 1)]
+    return bool(mid) and int(ink[np.ix_(mid, cols)].sum(0).min()) >= JOIN
+
+
+def evidence2(bar, gray, sp):
+    """+breve2, per whole note of homr's bar: body() at its place."""
+    places, out = whole_notes(bar), []
+    for x, y in places:
+        c = window(gray, x, y, sp)
+        chord = [q for p, q in places if abs(p - x) <= CHORD_DX * sp]
+        out.append(None if c is None else body(c, (max(chord) - min(chord)) / sp))
+    return out
+
+
+def verdict2(ev):
+    """evidence2() -> False: a breve stands at a note homr reads as a whole note; True: none does; None: no whole note."""
+    return None if not ev else not any(ev)

@@ -1183,6 +1183,7 @@ def main():
         key_record = KEY_RECORD or bool(vote_rule.get("keyw")) or "sysfill" in lifts
         dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
         breve, fdot, vfill = (WRONGBARS_RECORD or bool(vote_rule.get(f)) for f in ("breve", "fdot", "vfill"))
+        breve2 = bool(vote_rule.get("breve2"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
                      "not with --headread, --model graph: or --shift-check")
@@ -1256,6 +1257,7 @@ def main():
     dots2_ev = {}                       # +dots2 / INKMAP_DOTS2_RECORD: the same in the wider window, with "fh"
     fdot_ev = {}                        # +fdot: the same evidence (made once when +dots2 runs too)
     breve_ev = {}                       # +breve: bar id -> ink_breve.evidence
+    breve2_ev = {}                      # +breve2: bar id -> ink_breve.evidence2
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
     clef_starts = {}                    # +clefw: bar id -> the layout start of its line (bar_start)
@@ -1382,6 +1384,9 @@ def main():
                 hb = ink_breve.head_boxes(cls, sp)
                 for b in page["bars"]:
                     breve_ev[b["id"]] = ink_breve.evidence(b, gray, hb, sp)
+            if a.vote and breve2:
+                for b in page["bars"]:
+                    breve2_ev[b["id"]] = ink_breve.evidence2(b, gray, sp)
             if a.vote and (vote_rule.get("dots") or dots2 or fdot):
                 blobs = ink_dots.dot_blobs(cls, sp)
                 if vote_rule.get("dots"):
@@ -1783,7 +1788,7 @@ def main():
             run = sorted(run + ["keyw"])        # INKMAP_KEY_RECORD: the check ran, a later +keyw vote may use it
         if dots2:
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
-        run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill)) if on])
+        run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill), ("breve2", breve2)) if on])
         run = sorted(set(run) | lifts)          # vote_lifts / INKMAP_OPEN_RECORD
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
@@ -1820,6 +1825,13 @@ def main():
                 b["breve_ok"] = ink_breve.verdict(ev) if ev else None
                 if b["breve_ok"] is False:
                     b["breve_ev"] = ev
+        if breve2:
+            # +breve2: a square body, or a round one, between a breve's strokes at homr's whole notes
+            for k, b in outs["m9"]["bars"].items():
+                ev = breve2_ev.get(k)
+                b["breve2_ok"] = ink_breve.verdict2(ev)
+                if b["breve2_ok"] is False:
+                    b["breve2_ev"] = ev
         if fdot:
             # +fdot: a far dot at a note homr reads without one, in a bar homr reads too short
             # (None: no placed note, or no usual length to compare with)
