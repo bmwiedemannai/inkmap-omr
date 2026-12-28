@@ -124,7 +124,10 @@ DOTS_EV = os.environ.get("INKMAP_DOTS_EV") == "on"         # strand wrongbars: k
 # INKMAP_DOTS2_RECORD=1 (round 6): run the +dots2 check whatever the rule ("dots2_ok" / "dots2_why" per bar,
 # "dots2" in checks_run), so that one reading can be voted with and without +dots2
 DOTS2_RECORD = os.environ.get("INKMAP_DOTS2_RECORD", "") not in ("", "0", "off")
-from . import ink_dots  # noqa: E402
+# INKMAP_WRONGBARS_RECORD=1 (strand wrongbars2): run +breve, +fdot and +vfill whatever the rule, so that one
+# reading can be voted with and without them; the vote itself changes only with the flags
+WRONGBARS_RECORD = os.environ.get("INKMAP_WRONGBARS_RECORD", "") not in ("", "0", "off")
+from . import ink_breve, ink_dots  # noqa: E402
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
 
@@ -629,6 +632,31 @@ def homr_fills(man):
     return out
 
 
+VFILL_MIN = 3        # +vfill: at least this many other staffs with notes in the same bar of the system
+
+
+def system_fills(man, least=VFILL_MIN):
+    """reader_vote +vfill: {bar id: "ok" / "under" / "over" / None} of homr's bars against the same bar of
+    the other staffs (the ids agree behind the part): their common length, when at least `least` of them
+    and more than half of those with notes have it.  None: no such length, or a bar without notes."""
+    from .reader_vote import homr_fill
+    length, same = {}, defaultdict(dict)
+    for page in man["pages"]:
+        for b in page["bars"]:
+            key, q = homr_bar(b["notes"])
+            length[b["id"]] = None if key == ("R",) else q
+            if key != ("R",):
+                part, place = b["id"].split("/", 1)
+                same[place][part] = q
+    out = {}
+    for k, q in length.items():
+        part, place = k.split("/", 1)
+        c = Counter(v for p, v in same[place].items() if p != part)
+        usual, n = min(c.items(), key=lambda x: (-x[1], x[0])) if c else (None, 0)
+        out[k] = homr_fill(q, usual if n >= least and 2 * n > sum(c.values()) else None)
+    return out
+
+
 def reader_keys(mm, shift=0):
     k = tuple(sorted({(Fraction(e[0]), e[1] + shift, Fraction(e[2])) for e in mm
                       if e[1] is not None}))
@@ -1107,6 +1135,7 @@ def main():
         vote_rule = parse_rule(a.vote)          # a bad rule fails before any reading
         key_record = KEY_RECORD or bool(vote_rule.get("keyw"))
         dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
+        breve, fdot, vfill = (WRONGBARS_RECORD or bool(vote_rule.get(f)) for f in ("breve", "fdot", "vfill"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
                      "not with --headread, --model graph: or --shift-check")
@@ -1178,6 +1207,8 @@ def main():
     veto_dbg = {"ledger": {}, "heads": {}}   # INKMAP_VETO_DEBUG=on: what the checks saw
     dots_ev = {}                        # +dots: bar id -> ink_dots.evidence of homr's bar
     dots2_ev = {}                       # +dots2 / INKMAP_DOTS2_RECORD: the same in the wider window, with "fh"
+    fdot_ev = {}                        # +fdot: the same evidence (made once when +dots2 runs too)
+    breve_ev = {}                       # +breve: bar id -> ink_breve.evidence
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
     key_wit = {}                        # INKMAP_KEY_RECORD / +keyw: bar id -> key_witness()
@@ -1299,17 +1330,24 @@ def main():
                         ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, sp, fit=LEDGER_FIT, off=lo)
                         if lo:
                             ledger_off[b["id"]] = sorted(lo)
-            if a.vote and (vote_rule.get("dots") or dots2):
+            if a.vote and breve:
+                hb = ink_breve.head_boxes(cls, sp)
+                for b in page["bars"]:
+                    breve_ev[b["id"]] = ink_breve.evidence(b, gray, hb, sp)
+            if a.vote and (vote_rule.get("dots") or dots2 or fdot):
                 blobs = ink_dots.dot_blobs(cls, sp)
                 if vote_rule.get("dots"):
                     for b in page["bars"]:
                         dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
-                if dots2:
+                if dots2 or fdot:
                     fh = ink_dots.foreign_heads(ink_dots.head_blobs(cls, sp), page["bars"], sp)
                     bm = np.isin(cls, ink_dots.BARLINE)
                     for b in page["bars"]:
-                        dots2_ev[b["id"]] = ink_dots.evidence(b, blobs, sp, wide=ink_dots.WIDE2, foreign=fh,
-                                                              barmask=bm)
+                        ev2 = ink_dots.evidence(b, blobs, sp, wide=ink_dots.WIDE2, foreign=fh, barmask=bm)
+                        if dots2:
+                            dots2_ev[b["id"]] = ev2
+                        if fdot:
+                            fdot_ev[b["id"]] = ev2
             if a.vote and key_record:
                 kstaffs, kwhy = layout_keys(os.path.splitext(img)[0] + ".layout.json")
                 for b in page["bars"]:
@@ -1676,6 +1714,7 @@ def main():
             run = sorted(run + ["keyw"])        # INKMAP_KEY_RECORD: the check ran, a later +keyw vote may use it
         if dots2:
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
+        run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill)) if on])
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
         if vote_rule.get("dots"):
@@ -1704,6 +1743,27 @@ def main():
                         outs["m9"]["bars"][k]["dots2_why"] = kinds
                     if ev and (kinds or DOTS_EV):
                         outs["m9"]["bars"][k]["dots2_ev"] = ev
+        if breve:
+            # +breve: the strokes of a breve beside homr's whole notes (None: no whole note to look at)
+            for k, b in outs["m9"]["bars"].items():
+                ev = breve_ev.get(k)
+                b["breve_ok"] = ink_breve.verdict(ev) if ev else None
+                if b["breve_ok"] is False:
+                    b["breve_ev"] = ev
+        if fdot:
+            # +fdot: a far dot at a note homr reads without one, in a bar homr reads too short
+            # (None: no placed note, or no usual length to compare with)
+            fills = homr_fills(man)
+            for k, b in outs["m9"]["bars"].items():
+                ev, fl = fdot_ev.get(k), fills.get(k)
+                far = ink_dots.far_dots(ev) if ev else []
+                b["fdot_ok"] = None if not ev or fl is None else not (far and fl == "under")
+                if b["fdot_ok"] is False:
+                    b["fdot_ev"] = far
+        if vfill:
+            fills = system_fills(man)
+            for k, b in outs["m9"]["bars"].items():
+                b["vfill"] = fills.get(k)
         if vote_rule.get("keyd") or vote_rule.get("keyl"):
             # every bar says whether its key was checked (a bar of no page that was read: no_page)
             for k, b in sorted(outs["m9"]["bars"].items()):
