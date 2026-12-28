@@ -171,9 +171,10 @@ CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
 HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2", "mpick",
               "mpickd") + L.LIFTS
-# +mpick: the least margin (log probability) over the next reading that fills the bar with other notes.  Set on half
-# A of the gate pages: below 1 a pick is right in 21 of 82 bars, from 1 to 3 in 34 of 75, above 3 in 30 of 35 (half
-# B 31 of 109, 42 of 77, 29 of 35); without another full reading 146 of 224.  "cost" and "conf" say less.
+# +mpick: the least margin (log probability) over the next reading that fills the bar with other notes.  Gate pages,
+# three M models together, half A / half B, how often a pick is right: margin below 1 25 of 89 / 31 of 110, 1 to 3
+# 38 of 80 / 42 of 78, above 3 31 of 36 / 29 of 35, no other full reading 155 of 238 / 137 of 221.  "cost" and
+# "conf" say less.
 MPICK_MARGIN = 1.0
 # +tieg / +tie2 take M9 as a witness of homr's ties: only an M model whose labels carry the ties
 # over barlines may be one (M9's labels leave them out: it would "confirm" every bar homr gives
