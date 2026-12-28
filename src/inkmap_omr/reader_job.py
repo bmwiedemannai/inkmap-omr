@@ -127,7 +127,7 @@ DOTS2_RECORD = os.environ.get("INKMAP_DOTS2_RECORD", "") not in ("", "0", "off")
 # INKMAP_WRONGBARS_RECORD=1 (strand wrongbars2): run +breve, +fdot and +vfill whatever the rule, so that one
 # reading can be voted with and without them; the vote itself changes only with the flags
 WRONGBARS_RECORD = os.environ.get("INKMAP_WRONGBARS_RECORD", "") not in ("", "0", "off")
-from . import ink_breve, ink_dots  # noqa: E402
+from . import ink_breve, ink_clef, ink_dots  # noqa: E402
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
 
@@ -1184,6 +1184,7 @@ def main():
         dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
         breve, fdot, vfill = (WRONGBARS_RECORD or bool(vote_rule.get(f)) for f in ("breve", "fdot", "vfill"))
         breve2 = bool(vote_rule.get("breve2"))
+        clefin = bool(vote_rule.get("clefin"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
                      "not with --headread, --model graph: or --shift-check")
@@ -1258,6 +1259,7 @@ def main():
     fdot_ev = {}                        # +fdot: the same evidence (made once when +dots2 runs too)
     breve_ev = {}                       # +breve: bar id -> ink_breve.evidence
     breve2_ev = {}                      # +breve2: bar id -> ink_breve.evidence2
+    clefin_ev = {}                      # +clefin: bar id -> ink_clef.page_check
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
     clef_starts = {}                    # +clefw: bar id -> the layout start of its line (bar_start)
@@ -1387,6 +1389,8 @@ def main():
             if a.vote and breve2:
                 for b in page["bars"]:
                     breve2_ev[b["id"]] = ink_breve.evidence2(b, gray, sp)
+            if a.vote and clefin:
+                clefin_ev.update(ink_clef.page_check(page["bars"], gray, cls, found, sp))
             if a.vote and (vote_rule.get("dots") or dots2 or fdot):
                 blobs = ink_dots.dot_blobs(cls, sp)
                 if vote_rule.get("dots"):
@@ -1788,7 +1792,8 @@ def main():
             run = sorted(run + ["keyw"])        # INKMAP_KEY_RECORD: the check ran, a later +keyw vote may use it
         if dots2:
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
-        run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill), ("breve2", breve2)) if on])
+        run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill), ("breve2", breve2),
+                                 ("clefin", clefin)) if on])
         run = sorted(set(run) | lifts)          # vote_lifts / INKMAP_OPEN_RECORD
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
@@ -1832,6 +1837,13 @@ def main():
                 b["breve2_ok"] = ink_breve.verdict2(ev)
                 if b["breve2_ok"] is False:
                     b["breve2_ev"] = ev
+        if clefin:
+            # +clefin: a clef printed inside the line that homr's bars from there on do not stand in, or one only homr
+            # has (None: the bar stands on no found staff, not looked at)
+            for k, b in outs["m9"]["bars"].items():
+                b["clefin_ok"] = clefin_ev[k] is None if k in clefin_ev else None
+                if b["clefin_ok"] is False:
+                    b["clefin_ev"] = clefin_ev[k]
         if fdot:
             # +fdot: a far dot at a note homr reads without one, in a bar homr reads too short
             # (None: no placed note, or no usual length to compare with)

@@ -7,6 +7,8 @@ detector (v5 classes) marks clef glyphs by kind (18 G, 19 F, 20 C) wherever they
 the page's class map, staff by staff, without homr and without the readers.
 
   signs(cls, found, sp)   the clef-like groups of every found staff, left to right
+  looks(gray, st, sp, cuts)  the places that look like one of the clef cuts of clef_cuts.npz, for signs the detector misses
+  page_check(...)         per bar of homr's manifest: must it stay open? (reader_job +clefin)
   name(sign)              G2 / F4 / C1 / C3 / C4 ..., None where the kind or the line is not clear
 
 Deterministic; no model of its own.
@@ -287,3 +289,39 @@ def check(bars, st, sp, row, seen=(), resume=False):
             doubt = d
         out[b["id"]] = d
     return out, events
+
+
+def on_staves(bars, found, sp):
+    """homr's bars -> {index of found: [bar]}: the staff nearest to the median of the bar's notes, within 6 sp; of a staff
+    that got the bars of two parts only the part with most bars that have notes"""
+    out = {}
+    for b in bars:
+        notes = [n for n in b.get("notes", []) if n.get("x") is not None and n.get("y") is not None]
+        notes = [n for n in notes if not n.get("rest")] or notes
+        if not notes or not found:
+            continue
+        x, y = (float(np.median([float(n[k]) for n in notes])) for k in "xy")
+        d = [abs(staff_y(s, x) - y) if s[0] - 2 * sp <= x <= s[1] + 2 * sp else 1e9 for s in found]
+        k = int(np.argmin(d))
+        if d[k] <= 6 * sp:
+            out.setdefault(k, []).append(b)
+    for k, bs in out.items():
+        count = {}
+        for b in bs:
+            line = b["id"].rsplit("/", 1)[0]
+            count[line] = count.get(line, 0) + any(not n.get("rest") for n in b["notes"])
+        best = max(count, key=lambda q: count[q])
+        out[k] = [b for b in bs if b["id"].rsplit("/", 1)[0] == best]
+    return out
+
+
+def page_check(bars, gray, cls, found, sp, cuts=None, resume=True):
+    """-> {bar id: None (no doubt) | check's record} for the bars that stand on a found staff; a bar that is not here was
+    not looked at"""
+    cuts = load_cuts() if cuts is None else cuts
+    out, row = {}, None
+    for k, bs in sorted(on_staves(bars, found, sp).items()):
+        row = signs(cls, found, sp) if row is None else row
+        bad, _events = check(bs, found[k], sp, row[k], looks(gray, found[k], sp, cuts), resume)
+        out.update({b["id"]: bad.get(b["id"]) for b in bs})
+    return out
