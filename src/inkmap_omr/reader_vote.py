@@ -64,6 +64,8 @@ import json
 import os
 import sys
 
+from . import vote_lifts as L
+
 READERS = ("homr", "m9", "v4", "head", "graph")
 # presets (thresholds of r3 and the r5 candidates: chosen on NBA heldout4 + Haydn parts old test
 # split only, work/readerx/vote.md)
@@ -95,7 +97,9 @@ PRESETS = {
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
-         "dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv")
+         "dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv") + L.LIFTS
+# +sysfill, +ctie, +gconf, +clefw: narrow lifts of the checks for chord bars (vote_lifts).  They only add
+# accepted bars; such a bar says so ("vote": "lifted").
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
 # bars the vote accepted on the gate sets, the held-out Schöpfung numbers and eleven other prints.
 # Each stands on something the print or homr's own models show, not on the readers' agreement:
@@ -139,7 +143,7 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 # "not_checked:WHY") and is not refused.
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
-HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv")
+HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv") + L.LIFTS
 # +tieg / +tie2 take M9 as a witness of homr's ties: only an M model whose labels carry the ties
 # over barlines may be one (M9's labels leave them out: it would "confirm" every bar homr gives
 # no tie).  sha256 of the M models trained with them: M13 (round 3), M15 (m15bs0, round 5),
@@ -240,6 +244,7 @@ def parse_rule(spec):
             "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
             "fill_veto": "fill" in flags,
             **({f: True for f in ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv") if f in flags}),
+            **({"lifts": [f for f in L.LIFTS if f in flags]} if set(L.LIFTS) & flags else {}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
             **({"lfit": True} if "lfit" in flags else {})}
@@ -503,8 +508,13 @@ def job_opinions(out, homr=True, fill=False):
                 + (("fill_ok",) if fill else ()):
             if key in b:
                 op[key] = b[key]
+        if "homr_tc" in b:                    # +ctie
+            op["homr_tc"] = b["homr_tc"]
         if homr:
             op["homr"] = raw
+        if b.get("clefw"):                    # +clefw: the reader's bar on homr's clef
+            op["clefw"] = dict(job_opinions({"bars": {k: b["clefw"]}}, homr, True)[k],
+                               **{c: b["clefw"][c] for c in ("heads_ok", "heads_rng_ok") if c in b["clefw"]})
         ops[k] = op
     return ops
 
@@ -547,6 +557,9 @@ def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
             ch[k]["keyw"] = b["keyw"]
         if b.get("key_wit"):
             ch[k]["key_wit"] = b["key_wit"]
+        for key in ("sys_fill", "clef_wit"):  # +sysfill, +clefw (reader_job)
+            if key in b:
+                ch[k][key] = b[key]
     return ch
 
 
@@ -578,8 +591,8 @@ def check_data(rule, top, ledger_fit=None, stored=False):
         return
     run = checks_run(top, ledger_fit, stored)
     need = {"dots": "dots", "dots2": "dots2", "keyd": "keyd", "keyl": "keyd", "keyw": "keyw", "lfit": "lfit",
-            "hrange": "hrange"}
-    miss = sorted({"+" + f for f, c in need.items() if rule.get(f) and c not in run})
+            "hrange": "hrange", **{f: f for f in L.LIFTS if f != "gconf"}}
+    miss = sorted({"+" + f for f, c in need.items() if (rule.get(f) or f in rule.get("lifts", ())) and c not in run})
     msg = []
     if miss:
         msg.append("the readings were not made with " + " ".join(miss)
@@ -594,6 +607,47 @@ def check_data(rule, top, ledger_fit=None, stored=False):
 
 
 def decide_bar(rule, bops, checks, bar):
+    """the decision for a bar of a job (_decide_bar), and where that leaves the bar open the rule's lifts
+    (vote_lifts): the bar is accepted if it passes with them; "lifted" then says why it was open and which
+    lifts it needed (each one without which it stays open).  A bar that stays open keeps its reason."""
+    d = _decide_bar(rule, bops, checks, bar)
+    lifts = rule.get("lifts")
+    if d["accepted"] or not lifts:
+        return d
+
+    def attempt(use):
+        o, ch = lift(use, bops, checks)
+        return _decide_bar(rule, o, ch, bar)
+    # homr's clef for the readers last: the other lifts alone, if they do
+    for use in ([f for f in lifts if f != "clefw"], lifts):
+        if not use:
+            continue
+        d1 = attempt(use)
+        if d1["accepted"]:
+            need = [f for f in use if not attempt([g for g in use if g != f])["accepted"]]
+            return dict(d1, lifted={"was": d["reason"], "by": need or list(use)})
+    return d
+
+
+def lift(use, bops, checks):
+    """the opinions and checks of a bar as the lifts named in `use` see them (copies)."""
+    ops, ch = dict(bops), dict(norm_checks(checks) or {})
+    if "clefw" in use and (ch.get("clef_wit") or {}).get("state") == "ok":
+        ops = L.on_homr_clef(ops, CONF_MIN)
+        m9 = (bops.get("m9") or {}).get("clefw")
+        if m9:                               # M9's checks of the reading that counts
+            ch.update(fill=m9.get("fill_ok"), heads=m9.get("heads_ok"), heads_rng=m9.get("heads_rng_ok"))
+    if "gconf" in use and L.graph_conf_ok(ops.get("graph") or {}):
+        ops["graph"] = dict(ops["graph"], open=None)
+    if "ctie" in use:
+        ops = {r: dict(op, homr_t=True) if op.get("homr_tc") else op for r, op in ops.items()}
+    if "sysfill" in use and ch.get("fill") is False and ch.get("sys_fill") == "ok" \
+            and (ch.get("key_wit") or {}).get("state") == "ok":
+        ch["fill"] = None
+    return ops, ch
+
+
+def _decide_bar(rule, bops, checks, bar):
     """decide() for a bar of a job, with the two job-level rules: a word reader_job --align-check
     withdrew must not open the way for a bar the words as aligned left open, and a line without
     a trusted clef at its start stays open (no_start)."""
@@ -658,6 +712,8 @@ def vote_job(outs, rule, ledger=None, homr=True, ledger_fit=None):
                       "status": d["status"]}
         if d["accepted"] and d.get("overruled"):
             nb["vote"]["overruled"] = d["overruled"]
+        if d.get("lifted"):
+            nb["vote"]["lifted"] = d["lifted"]
         nb["checks"] = checks.get(k)
         nb["readers"] = {name: dict(sorted(op.items())) for name, op in sorted(bops.items())
                          if name != "homr"}
@@ -704,6 +760,8 @@ def rejudge(vote_out, rule):
                       "status": d["status"]}
         if d["accepted"] and d.get("overruled"):
             nb["vote"]["overruled"] = d["overruled"]
+        if d.get("lifted"):
+            nb["vote"]["lifted"] = d["lifted"]
         bars[k] = nb
     res = dict(vote_out, bars=dict(sorted(bars.items())))
     res["vote"] = dict(vote_out["vote"], rule=rule["name"], spec=rule["spec"])

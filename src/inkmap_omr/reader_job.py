@@ -502,6 +502,49 @@ def key_witness(bar, staffs):
 KEYW_P = 0.9        # +keyw: the clef/key model counts as a witness of a key from this probability
 
 
+def bar_start(bar, staffs):
+    """+clefw: the line start ("start" of the layout) of the staff a bar stands on, None without one"""
+    kw = key_witness(bar, staffs)
+    if kw is None:
+        return None
+    return next(st["start"] for st in staffs if [st["system"], st["staff"]] == kw["at"])
+
+
+def lift_records(man, outs, lifts, clef_starts):
+    """What the vote's lifts need (vote_lifts), written into the readers' outputs: +sysfill "sys_fill" and
+    +clefw "clef_wit" on M9's bars, +ctie "homr_tc" on every reader's bar.  clef_starts: bar_start of
+    every bar."""
+    from . import vote_lifts as L
+    m9 = outs["m9"]["bars"]
+    bars = L.bars_of(man)
+    if "sysfill" in lifts:
+        for k, v in L.system_fills(man, homr_bar).items():
+            if k in m9:
+                m9[k]["sys_fill"] = v
+    if "ctie" in lifts:
+        first = L.next_first(man, homr_bar)
+        for k, (b, _image) in bars.items():
+            ops = [e for o in outs.values() for e in (o["bars"].get(k), (o["bars"].get(k) or {}).get("clefw")) if e]
+            key = homr_bar_ties(b["notes"])
+            if key != ("R",):
+                L.tie_verdicts(ops, key, homr_bar(b["notes"])[1], first.get(k))
+    if "clefw" in lifts:
+        for k, e in m9.items():
+            if not any("clefw" in (o["bars"].get(k) or {}) for o in outs.values()):
+                continue
+            start = clef_starts.get(k)
+            read = (start or {}).get("read") or {}
+            lines = {}
+            for name, o in outs.items():
+                own = (o["bars"].get(k) or {}).get("ctx_line")
+                if name != "head":
+                    lines[name] = own.rsplit("/", 1)[0] if own else None
+            e["clef_wit"] = L.clef_verdict(
+                CLEF.get(bars[k][0].get("clef")),
+                start and {"state": start.get("state"), "read": CLEF.get(read.get("clef")),
+                           "p": read.get("clef_p"), "against_second": start.get("against_second")}, lines)
+
+
 def key_verdict(kw, lines, steps):
     """+keyw: is the key the bar's reading stands on confirmed by a witness of its own?  kw: key_witness(),
     lines: {"m9": key, "v4": key} the keys the two sequence readers read on the line themselves (their
@@ -548,6 +591,9 @@ def no_start(out):
 # INKMAP_KEY_RECORD=1: every reader's bar says the key the reader read on its line ("key_line"), for
 # the key witness measurements (round 6); off: the output is unchanged
 KEY_RECORD = os.environ.get("INKMAP_KEY_RECORD", "") not in ("", "0", "off")
+# INKMAP_OPEN_RECORD=1 (vote_lifts): record what +sysfill, +ctie and +clefw need, whatever the rule, so that
+# one reading can be voted with and without them; off and without the flags: the output is unchanged
+OPEN_RECORD = os.environ.get("INKMAP_OPEN_RECORD", "") not in ("", "0", "off")
 NEAR = 5.0                 # a bar's notes within this many staff spaces of a staff
 MATCH = 4.0                # a found staff and a homr staff: centres this close (spaces);
                            # staffs of a system lie 7 or more spaces apart, centre to centre
@@ -1105,7 +1151,8 @@ def main():
     if a.vote:
         from .reader_vote import parse_rule
         vote_rule = parse_rule(a.vote)          # a bad rule fails before any reading
-        key_record = KEY_RECORD or bool(vote_rule.get("keyw"))
+        lifts = {f for f in ("sysfill", "ctie", "clefw") if OPEN_RECORD or f in vote_rule.get("lifts", ())}
+        key_record = KEY_RECORD or bool(vote_rule.get("keyw")) or "sysfill" in lifts
         dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
@@ -1180,6 +1227,7 @@ def main():
     dots2_ev = {}                       # +dots2 / INKMAP_DOTS2_RECORD: the same in the wider window, with "fh"
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
+    clef_starts = {}                    # +clefw: bar id -> the layout start of its line (bar_start)
     key_wit = {}                        # INKMAP_KEY_RECORD / +keyw: bar id -> key_witness()
     key_steps_of = {}                   # ... -> the steps of homr's notes
     key_why = {}                        # ... -> why a bar has no key witness (layout_keys' reason)
@@ -1310,6 +1358,10 @@ def main():
                     for b in page["bars"]:
                         dots2_ev[b["id"]] = ink_dots.evidence(b, blobs, sp, wide=ink_dots.WIDE2, foreign=fh,
                                                               barmask=bm)
+            if a.vote and "clefw" in lifts:
+                lstaffs, _why = layout_keys(os.path.splitext(img)[0] + ".layout.json")
+                for b in page["bars"]:
+                    clef_starts[b["id"]] = bar_start(b, lstaffs)
             if a.vote and key_record:
                 kstaffs, kwhy = layout_keys(os.path.splitext(img)[0] + ".layout.json")
                 for b in page["bars"]:
@@ -1478,7 +1530,8 @@ def main():
                 clefs_of[st["part"]][st["own_clef"]] += 1
         seen, t0 = yield {"part": clefs_of,
                           "line": {st["sid"]: st["own_line"] for st in staves}}, t0
-        work = [(st, 0) for st in staves]         # (staff, its pass: clef_passes)
+        work = [(st, 0) for st in staves]         # (staff, its pass: clef_passes; -1: +clefw)
+        second = {}                               # +clefw: bar id -> the bar on homr's clef
         for st, k in work:
             mine, rb, lens = st["mine"], st["rb"], st["lens"]
             first = mine[min(mine)]
@@ -1498,8 +1551,19 @@ def main():
             passes = clef_passes(
                 told.get(st["part"]), start, own, st["clef"], a.clef, checked, st["starts"],
                 seen, st["sid"], mine)
-            clef, src, clef0, confirmed, unchecked, only = passes[k]
-            if k + 1 < len(passes):
+            if k < 0:
+                # +clefw: a line whose readers do not witness homr's clef (all or none of them) once
+                # more, its positions turned into pitches with it; up to a clef change inside the line
+                inside = clefs_inside(mine)
+                head = None if inside is None else {
+                    n for n in inside if all(plain_clef(inside[m]) == plain_clef(inside[min(inside)])
+                                             for m in inside if m <= n)}
+                passes = [(st["clef"], "homr", passes[0][2], False, "clefw", head)]
+            elif a.vote and "clefw" in lifts and k == 0 and passes[0][4] == "unconfirmed":
+                work.append((st, -1))
+            result_ = second if k < 0 else result
+            clef, src, clef0, confirmed, unchecked, only = passes[max(k, 0)]
+            if 0 <= k and k + 1 < len(passes):
                 work.append((st, k + 1))      # a clef change inside the line: its other bars
             if clef is None:
                 continue                      # a clef the reader cannot write
@@ -1536,54 +1600,54 @@ def main():
                 if n not in mine or i is None or (only is not None and n not in only):
                     continue
                 fill = T.bar_fill(rb[i][0])
-                result[mine[n]["id"]] = {
+                result_[mine[n]["id"]] = {
                     "agrees": rkeys[i] == tk, "reading": text(rkeys[i]),
                     "fill_ok": fill is None or not lens or fill in lens,
                     "conf": round(float(rb[i][1]), 4)}
                 if start is not None:
-                    result[mine[n]["id"]]["start"] = start
+                    result_[mine[n]["id"]]["start"] = start
                 if checked:
-                    result[mine[n]["id"]]["ctx_src"] = src
-                    result[mine[n]["id"]]["ctx_own"] = f"{clef0}/{key}"
+                    result_[mine[n]["id"]]["ctx_src"] = src
+                    result_[mine[n]["id"]]["ctx_own"] = f"{clef0}/{key}"
                     # the clef the reader read on this line itself (None: it read none)
-                    result[mine[n]["id"]]["ctx_line"] = \
+                    result_[mine[n]["id"]]["ctx_line"] = \
                         f"{st['own_line']}/{key}" if st["own_line"] is not None else None
                     if confirmed is not None:
-                        result[mine[n]["id"]]["ctx_confirmed"] = confirmed
+                        result_[mine[n]["id"]]["ctx_confirmed"] = confirmed
                     if unchecked is not None:
-                        result[mine[n]["id"]]["ctx_unchecked"] = unchecked
+                        result_[mine[n]["id"]]["ctx_unchecked"] = unchecked
                 if a.vote:
                     # the clef and key the staff's positions became pitches with (the head
                     # reader's are M9's): reader_vote's +ctx asks an independent reader for them
-                    result[mine[n]["id"]]["ctx"] = f"{clef}/{key}"
+                    result_[mine[n]["id"]]["ctx"] = f"{clef}/{key}"
                     if key_record:
                         # the key signature this reader read on this line itself (None: none read)
-                        result[mine[n]["id"]]["key_line"] = st["own_key"]
+                        result_[mine[n]["id"]]["key_line"] = st["own_key"]
                     j_ = numbers.index(n)
-                    result[mine[n]["id"]]["reading_t"] = text_ties(rkeys_t[i])
-                    result[mine[n]["id"]]["homr_t"] = rkeys_t[i] == template_t[j_]
+                    result_[mine[n]["id"]]["reading_t"] = text_ties(rkeys_t[i])
+                    result_[mine[n]["id"]]["homr_t"] = rkeys_t[i] == template_t[j_]
                 if st.get("hr_open") is not None:
-                    result[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
+                    result_[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
                 if st.get("gbars") is not None:
                     gb = st["gbars"][st["place"][i]]
-                    result[mine[n]["id"]]["conf"] = gb["conf"]
+                    result_[mine[n]["id"]]["conf"] = gb["conf"]
                     if gb["open"]:
-                        result[mine[n]["id"]]["open"] = gb["open"]
+                        result_[mine[n]["id"]]["open"] = gb["open"]
                     if gb.get("two"):                 # round 5: the bar went through the two-voice rule
-                        result[mine[n]["id"]]["two"] = True
+                        result_[mine[n]["id"]]["two"] = True
                     if gb.get("ev"):                  # INKMAP_GRAPH_DEBUG: the bar's events
-                        result[mine[n]["id"]]["gev"] = gb["ev"]
+                        result_[mine[n]["id"]]["gev"] = gb["ev"]
                 if st.get("ink") is not None:
-                    result[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
+                    result_[mine[n]["id"]]["ink"] = st["ink"].get(st["place"][i], [])
                 if st.get("heads") is not None and run_length(rb[i][0]) >= RUN_MIN:
-                    result[mine[n]["id"]]["heads_ok"] = \
+                    result_[mine[n]["id"]]["heads_ok"] = \
                         st["heads"][st["place"][i]] == reading_heads(rb[i][0])
                 if st.get("hrng") is not None and run_length(rb[i][0]) >= RUN_MIN:
                     from .ink_heads import heads_in_range
-                    result[mine[n]["id"]]["heads_rng_ok"] = heads_in_range(
+                    result_[mine[n]["id"]]["heads_rng_ok"] = heads_in_range(
                         st["hrng"][st["place"][i]], rb[i][0], st["hrng_h"]) \
                         == reading_heads(rb[i][0])
-                if st.get("hdbg") is not None:
+                if st.get("hdbg") is not None and k >= 0:
                     hd = st["hdbg"]
                     ps = [h_[0] for e in rb[i][0] if e.get("kind") == "note"
                           and not e.get("grace") for h_ in (e.get("heads") or [])]
@@ -1596,7 +1660,7 @@ def main():
                         "blobs": [bl_ for bl_ in hd["blobs"]
                                   if cuts[b_] <= bl_[0] < cuts[b_ + 1]] if ok_n else None}
                 if st["rbs"]:
-                    result[mine[n]["id"]]["shift_ok"] = all(
+                    result_[mine[n]["id"]]["shift_ok"] = all(
                         mv is not None and mv[i] == rkeys[i] for mv in moved)
                 if notes_al is not None:
                     fl = notes_al[numbers.index(n)]
@@ -1610,7 +1674,7 @@ def main():
                         tol = ALIGN_TOL * D.PX_SP
                         pl = "ok" if lo - tol <= cx <= hi + tol else "off"
                     unplaced = unplaced_word(fl, pl, a.align_check)
-                    e_ = result[mine[n]["id"]]
+                    e_ = result_[mine[n]["id"]]
                     e_["align"] = {"place": pl, **fl, "unplaced": unplaced}
                     if unplaced and a.align_check != "report":
                         # not the reader's bar at this place: no word (the vote: open).  "was":
@@ -1621,7 +1685,10 @@ def main():
                         if e_["agrees"]:
                             e_["agrees"] = False
                             e_["why"] = "unplaced"
-                pages[st["page"]]["bars_aligned"] += 1
+                pages[st["page"]]["bars_aligned"] += k >= 0
+        for bid, e_ in second.items():
+            if bid in result:
+                result[bid]["clefw"] = e_
         out = {"version": 1, "model": ("graph:" if graph is not None else "")
                + os.path.basename(os.path.dirname(model_path)) + "/"
                + os.path.basename(model_path), "model_sha256": sha256(model_path),
@@ -1667,6 +1734,8 @@ def main():
             for k, v in sorted(homr_fills(man).items()):
                 if k in outs["m9"]["bars"]:
                     outs["m9"]["bars"][k]["homr_fill"] = v
+        if lifts:
+            lift_records(man, outs, lifts, clef_starts)
         # the checks of the rule's flags this read ran (reader_vote.check_data: a rule must not
         # be judged on readings that lack its check); without such a flag the key is absent
         run = sorted({"dots": "dots", "keyd": "keyd", "keyl": "keyd", "keyw": "keyw", "lfit": "lfit",
@@ -1676,6 +1745,7 @@ def main():
             run = sorted(run + ["keyw"])        # INKMAP_KEY_RECORD: the check ran, a later +keyw vote may use it
         if dots2:
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
+        run = sorted(set(run) | lifts)          # vote_lifts / INKMAP_OPEN_RECORD
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
         if vote_rule.get("dots"):
