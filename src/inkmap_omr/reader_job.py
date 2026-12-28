@@ -513,6 +513,18 @@ def bar_start(bar, staffs):
     return next(st["start"] for st in staffs if [st["system"], st["staff"]] == kw["at"])
 
 
+def save_maps(cf, cls):
+    """write a page's class maps to the cache in one step: another job on the same page sees the whole file or none"""
+    tmp = f"{cf}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            np.savez_compressed(f, cls=cls)
+        os.replace(tmp, cf)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def lift_records(man, outs, lifts, clef_starts):
     """What the vote's lifts need (vote_lifts), written into the readers' outputs: +sysfill "sys_fill" and
     +clefw "clef_wit" on M9's bars, +ctie "homr_tc" on every reader's bar.  clef_starts: bar_start of
@@ -1388,7 +1400,7 @@ def main():
                     det = load_model(det_run, fine=True)
                 cls = D.predict_dev(det, gray)
                 if a.cache:
-                    np.savez_compressed(cf, cls=cls)
+                    save_maps(cf, cls)
             maps_memo[img] = cls
             t0 = tick("detector", t0)
             K = 32
