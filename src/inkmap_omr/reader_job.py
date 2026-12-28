@@ -528,6 +528,7 @@ def lift_records(man, outs, lifts, clef_starts):
         first = L.next_first(man, homr_bar)
         for k, (b, _image) in bars.items():
             ops = [e for o in outs.values() for e in (o["bars"].get(k), (o["bars"].get(k) or {}).get("clefw")) if e]
+            ops += [e["mpick"] for e in ops if (e.get("mpick") or {}).get("reading_t")]
             key = homr_bar_ties(b["notes"])
             if key != ("R",):
                 L.tie_verdicts(ops, key, homr_bar(b["notes"])[1], first.get(k))
@@ -597,6 +598,9 @@ KEY_RECORD = os.environ.get("INKMAP_KEY_RECORD", "") not in ("", "0", "off")
 # INKMAP_OPEN_RECORD=1 (vote_lifts): record what +sysfill, +ctie and +clefw need, whatever the rule, so that
 # one reading can be voted with and without them; off and without the flags: the output is unchanged
 OPEN_RECORD = os.environ.get("INKMAP_OPEN_RECORD", "") not in ("", "0", "off")
+# INKMAP_MPICK_RECORD=1 (strand metrepick): M's metre pick ("mpick" per bar, metre_pick) whatever the rule, so that
+# one reading can be voted with and without +mpick / +mpickd, or the pick shown as a suggestion on open bars
+MPICK_RECORD = os.environ.get("INKMAP_MPICK_RECORD", "") not in ("", "0", "off")
 NEAR = 5.0                 # a bar's notes within this many staff spaces of a staff
 MATCH = 4.0                # a found staff and a homr staff: centres this close (spaces);
                            # staffs of a system lie 7 or more spaces apart, centre to centre
@@ -1184,6 +1188,7 @@ def main():
         dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
         breve, fdot, vfill = (WRONGBARS_RECORD or bool(vote_rule.get(f)) for f in ("breve", "fdot", "vfill"))
         breve2 = bool(vote_rule.get("breve2"))
+        mpick = MPICK_RECORD or bool(vote_rule.get("mpick"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
                      "not with --headread, --model graph: or --shift-check")
@@ -1266,6 +1271,30 @@ def main():
     key_why = {}                        # ... -> why a bar has no key witness (layout_keys' reason)
     ledger_off = {}                     # +lfit: bar id -> misfits (staff spaces) of the notes left out
     info = {}
+    bar_len = {}                        # +mpick: bar id -> metre_pick.bar_lengths
+    if a.vote and mpick:
+        from . import metre_pick
+        bar_len = metre_pick.bar_lengths(man, homr_bar)
+
+    def metre_picks(st, i, q, why):
+        """+mpick: the pick for the staff's decoded bar i of length q (metre_pick), None where the bar fills
+        it; {"state": why there is none}: no length ("no_length:WHY"), no full reading in the beam ("none")"""
+        ev, _conf, span = st["rb"][i][:3]
+        if span is None:
+            return None
+        if q is None:
+            return {"state": f"no_length:{why}"} if why else None
+        if metre_pick.fills(ev, q):
+            return None
+        if (i, q) not in st["picks"]:
+            if n_dec != a.threads:
+                torch.set_num_threads(n_dec)
+            st["picks"][i, q] = metre_pick.choose(st["picker"].readings(span[0]), q)
+            if n_dec != a.threads:
+                torch.set_num_threads(a.threads)
+        pk = st["picks"][i, q]
+        return {"state": "none", "q": str(q), "by": why} if pk is None else \
+            dict(pk, state="pick", q=str(q), by=why)
 
     hr_models = {}                      # head reader models by path
     strip_memo = {}                     # --vote: (model, image, staff) -> decoded strip
@@ -1538,7 +1567,10 @@ def main():
                     hr_open = [b["open"] for b in r["hr"] if T.parse(["<bos>"] + b["toks"])[3][0]]
                 else:
                     hr_open = None
-                staves.append({"hr_open": hr_open, "start": staff_start(mine.values()),
+                picker = None
+                if a.vote and mpick and prod and graph is None and hr_model is None:
+                    picker = metre_pick.BarBeam(model, r)      # +mpick: M's own reading only
+                staves.append({"picker": picker, "picks": {}, "hr_open": hr_open, "start": staff_start(mine.values()),
                                "starts": page_starts,
                                "part": part, "clef": clef, "own_clef": own_clef if own_clef
                                in T.CLEF_BOTTOM else None, "own_key": own_key, "rb": rb,
@@ -1669,6 +1701,22 @@ def main():
                     j_ = numbers.index(n)
                     result_[mine[n]["id"]]["reading_t"] = text_ties(rkeys_t[i])
                     result_[mine[n]["id"]]["homr_t"] = rkeys_t[i] == template_t[j_]
+                    pk = metre_picks(st, i, *bar_len.get(mine[n]["id"], (None, None))) if st["picker"] else None
+                    if pk:
+                        # the pick in this pass's clef and key, compared with homr as the word is
+                        ev_ = pk.pop("events", None)
+                        if ev_ is not None:
+                            m_ = T.to_voices([x[0] for x in rb[:i]] + [ev_], clef, key)[0][i]
+                            kt_ = reader_keys_ties(m_, oct_shift)
+                            pk.update(reading=text(reader_keys(m_, oct_shift)), reading_t=text_ties(kt_),
+                                      agrees=reader_keys(m_, oct_shift) == tk, homr_t=kt_ == template_t[j_])
+                            if st.get("heads") is not None and run_length(ev_) >= RUN_MIN:
+                                pk["heads_ok"] = st["heads"][st["place"][i]] == reading_heads(ev_)
+                            if st.get("hrng") is not None and run_length(ev_) >= RUN_MIN:
+                                from .ink_heads import heads_in_range
+                                pk["heads_rng_ok"] = heads_in_range(
+                                    st["hrng"][st["place"][i]], ev_, st["hrng_h"]) == reading_heads(ev_)
+                        result_[mine[n]["id"]]["mpick"] = pk
                 if st.get("hr_open") is not None:
                     result_[mine[n]["id"]]["hr_open"] = st["hr_open"][i]
                 if st.get("gbars") is not None:
@@ -1789,7 +1837,7 @@ def main():
         if dots2:
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
         run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill), ("breve2", breve2)) if on])
-        run = sorted(set(run) | lifts)          # vote_lifts / INKMAP_OPEN_RECORD
+        run = sorted(set(run) | lifts | ({"mpick"} if mpick else set()))      # vote_lifts / INKMAP_OPEN_RECORD, +mpick
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
         if vote_rule.get("dots"):

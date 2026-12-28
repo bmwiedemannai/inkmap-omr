@@ -97,7 +97,8 @@ PRESETS = {
 }
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
-         "dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv", "breve", "fdot", "vfill", "breve2") + L.LIFTS
+         "dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv", "breve", "fdot", "vfill", "breve2",
+         "mpick", "mpickd") + L.LIFTS
 # +sysfill, +ctie, +gconf, +clefw: narrow lifts of the checks for chord bars (vote_lifts).  They only add
 # accepted bars; such a bar says so ("vote": "lifted").
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
@@ -154,14 +155,26 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   a head.  The square breve of the 19th-century prints has none, and a round breve's strokes may be part of it.
 #   A bar is open (reason breve2:body) when at a note homr reads as a whole note the ink shows a body between two
 #   upright strokes that touch it and stand out over it (ink_breve.body; reader_job "breve2_ok" False, "breve2_ev").
-# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2 are checks of homr's bar: only for
+# +mpick (strand metrepick, 28 Dec 2026; work/metrepick/REPORT.md), off by default: where M9's bar does not fill
+#   the bar in every voice, its most probable reading that does (metre_pick; reader_job "mpick") takes the place
+#   of its word, with that reading's confidence and its own fill and head checks.  Only a sure pick
+#   (MPICK_MARGIN); a word that agrees with homr is replaced only by a pick that agrees too
+#   (else M9's fill veto of homr's bar would be lost with the word).  The decision says so ("mpick").
+# +mpickd (with +mpick): where the pick is not sure or no reading fills the bar, M9 has no word at all (open
+#   "mpick_unsure"), again only where the word is not homr's.  Measured: no decision differs from +mpick alone.
+# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +mpick, +mpickd are checks of homr's bar: only for
 # rules anchored on homr.
 # The data of a check comes from reader_job; a vote asked for a check its input does not carry
 # is an error (vote_job), and a bar the check could not look at says so ("key_check":
 # "not_checked:WHY") and is not refused.
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
-HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2") + L.LIFTS
+HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2", "mpick",
+              "mpickd") + L.LIFTS
+# +mpick: the least margin (log probability) over the next reading that fills the bar with other notes.  Set on half
+# A of the gate pages: below 1 a pick is right in 21 of 82 bars, from 1 to 3 in 34 of 75, above 3 in 30 of 35 (half
+# B 31 of 109, 42 of 77, 29 of 35); without another full reading 146 of 224.  "cost" and "conf" say less.
+MPICK_MARGIN = 1.0
 # +tieg / +tie2 take M9 as a witness of homr's ties: only an M model whose labels carry the ties
 # over barlines may be one (M9's labels leave them out: it would "confirm" every bar homr gives
 # no tie).  sha256 of the M models trained with them: M13 (round 3), M15 (m15bs0, round 5),
@@ -222,6 +235,8 @@ def parse_rule(spec):
         raise ValueError(f"vote rule {spec!r}: +tieg / +tie2 need +tie")
     if {"tieg", "tie2"} <= flags:
         raise ValueError(f"vote rule {spec!r}: +tieg or +tie2, not both")
+    if "mpickd" in flags and "mpick" not in flags:
+        raise ValueError(f"vote rule {spec!r}: +mpickd needs +mpick")
     spec = body + "".join(f"+{f}" for f in sorted(flags))
     ctx = "ctx" in flags
 
@@ -262,7 +277,7 @@ def parse_rule(spec):
             "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
             "fill_veto": "fill" in flags,
             **({f: True for f in ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv",
-                                 "breve", "fdot", "vfill", "breve2") if f in flags}),
+                                 "breve", "fdot", "vfill", "breve2", "mpick", "mpickd") if f in flags}),
             **({"lifts": [f for f in L.LIFTS if f in flags]} if set(L.LIFTS) & flags else {}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
@@ -540,6 +555,8 @@ def job_opinions(out, homr=True, fill=False):
             op["homr_tc"] = b["homr_tc"]
         if homr:
             op["homr"] = raw
+        if "mpick" in b:                      # +mpick / INKMAP_MPICK_RECORD
+            op["mpick"] = b["mpick"]
         if b.get("clefw"):                    # +clefw: the reader's bar on homr's clef
             op["clefw"] = dict(job_opinions({"bars": {k: b["clefw"]}}, homr, True)[k],
                                **{c: b["clefw"][c] for c in ("heads_ok", "heads_rng_ok") if c in b["clefw"]})
@@ -624,7 +641,7 @@ def check_data(rule, top, ledger_fit=None, stored=False):
     run = checks_run(top, ledger_fit, stored)
     need = {"dots": "dots", "dots2": "dots2", "keyd": "keyd", "keyl": "keyd", "keyw": "keyw", "lfit": "lfit",
             "hrange": "hrange", "breve": "breve", "fdot": "fdot", "vfill": "vfill", "breve2": "breve2",
-            **{f: f for f in L.LIFTS if f != "gconf"}}
+            "mpick": "mpick", **{f: f for f in L.LIFTS if f != "gconf"}}
     miss = sorted({"+" + f for f, c in need.items() if (rule.get(f) or f in rule.get("lifts", ())) and c not in run})
     msg = []
     if miss:
@@ -643,6 +660,10 @@ def decide_bar(rule, bops, checks, bar):
     """the decision for a bar of a job (_decide_bar), and where that leaves the bar open the rule's lifts
     (vote_lifts): the bar is accepted if it passes with them; "lifted" then says why it was open and which
     lifts it needed (each one without which it stays open).  A bar that stays open keeps its reason."""
+    if rule.get("mpick"):
+        bops, checks, how = with_pick(bops, checks, rule.get("mpickd", False))
+        d = decide_bar(dict(rule, mpick=False), bops, checks, bar)
+        return dict(d, mpick=how) if how else d
     d = _decide_bar(rule, bops, checks, bar)
     lifts = rule.get("lifts")
     if d["accepted"] or not lifts:
@@ -660,6 +681,47 @@ def decide_bar(rule, bops, checks, bar):
             need = [f for f in use if not attempt([g for g in use if g != f])["accepted"]]
             return dict(d1, lifted={"was": d["reason"], "by": need or list(use)})
     return d
+
+
+def pick_sure(pk):
+    """is M9's metre pick (metre_pick) sure enough to be its word?"""
+    return pk.get("state") == "pick" and (pk["margin"] is None or pk["margin"] >= MPICK_MARGIN)
+
+
+def picked(op, drop):
+    """+mpick: M9's opinion with the pick as its word -> (opinion, "used" / "dropped" / None = as it was)"""
+    pk = op.get("mpick")
+    if not pk or op.get("open") or op.get("reading") is None or pk["state"].startswith("no_length"):
+        return op, None
+    if pick_sure(pk):
+        if op.get("homr") and not pk["agrees"]:
+            return op, None
+        new = {k: v for k, v in op.items() if k not in ("homr_tc", "heads_ok", "heads_rng_ok")}
+        new.update(reading=pk["reading"], reading_t=pk["reading_t"], homr_t=pk["homr_t"], conf=pk["conf"],
+                   **({"homr": pk["agrees"]} if "homr" in op else {}),
+                   **({"fill_ok": True} if "fill_ok" in op else {}),
+                   **{k: pk[k] for k in ("homr_tc", "heads_ok", "heads_rng_ok") if k in pk})
+        return new, "used"
+    if drop and not op.get("homr"):
+        return dict(op, open="mpick_unsure"), "dropped"
+    return op, None
+
+
+def with_pick(bops, checks, drop=False):
+    """+mpick / +mpickd: (opinions, checks, what was done with M9's word or None) of a bar; the opinion on
+    homr's clef (+clefw) has its own pick."""
+    m9 = bops.get("m9")
+    if not m9:
+        return bops, checks, None
+    new, how = picked(m9, drop)
+    if how == "used":                         # M9's checks of the reading that counts
+        pk = m9["mpick"]
+        checks = dict(norm_checks(checks) or {}, fill=True, heads=pk.get("heads_ok"),
+                      heads_rng=pk.get("heads_rng_ok"))
+    if m9.get("clefw"):
+        alt, how2 = picked(m9["clefw"], drop)
+        new, how = dict(new, clefw=alt), how or how2
+    return (dict(bops, m9=new), checks, how) if how else (bops, checks, None)
 
 
 def lift(use, bops, checks):
@@ -747,6 +809,8 @@ def vote_job(outs, rule, ledger=None, homr=True, ledger_fit=None):
             nb["vote"]["overruled"] = d["overruled"]
         if d.get("lifted"):
             nb["vote"]["lifted"] = d["lifted"]
+        if d.get("mpick"):
+            nb["vote"]["mpick"] = d["mpick"]
         nb["checks"] = checks.get(k)
         nb["readers"] = {name: dict(sorted(op.items())) for name, op in sorted(bops.items())
                          if name != "homr"}
@@ -795,6 +859,8 @@ def rejudge(vote_out, rule):
             nb["vote"]["overruled"] = d["overruled"]
         if d.get("lifted"):
             nb["vote"]["lifted"] = d["lifted"]
+        if d.get("mpick"):
+            nb["vote"]["mpick"] = d["mpick"]
         bars[k] = nb
     res = dict(vote_out, bars=dict(sorted(bars.items())))
     res["vote"] = dict(vote_out["vote"], rule=rule["name"], spec=rule["spec"])
