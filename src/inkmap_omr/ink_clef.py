@@ -98,8 +98,11 @@ def strip(gray, st, sp):
     cx = st[0] + np.arange(int(-sp), int(st[1] - st[0] + 2 * sp))
     r = np.arange(-int(6 * sp), int(6 * sp))
     yc = np.interp(cx, st[2], st[3])
-    s = cv2.remap(gray, np.broadcast_to(cx[None], (len(r), len(cx))).astype(np.float32),
-                  (yc[None] + r[:, None]).astype(np.float32), cv2.INTER_LINEAR,
+    # only the staff's part of the page: remap takes no picture of 32767 px or more
+    x0, x1 = max(0, int(cx[0]) - 2), int(cx[-1]) + 3
+    y0, y1 = max(0, int(yc.min() + r[0]) - 2), max(1, int(yc.max() + r[-1]) + 3)
+    s = cv2.remap(gray[y0:y1, x0:x1], np.broadcast_to(cx[None] - x0, (len(r), len(cx))).astype(np.float32),
+                  (yc[None] + r[:, None] - y0).astype(np.float32), cv2.INTER_LINEAR,
                   borderMode=cv2.BORDER_CONSTANT, borderValue=255)
     return cv2.resize(s, (max(1, int(len(cx) / sp * PX)), 12 * PX), interpolation=cv2.INTER_AREA)
 
@@ -210,6 +213,14 @@ def plain(c):
     return c if c in BOTTOM else None
 
 
+def bottom(c):
+    """the bottom-line step of homr's clef as its notes are written: sounding, so with the octave mark (G2-8 = 23)"""
+    base, _, mark = (c or "").replace("+", "-").partition("-")
+    if base not in BOTTOM:
+        return None
+    return BOTTOM[base] + (1 if "+" in c else -1) * {"": 0, "8": 7, "15": 14}.get(mark, 0)
+
+
 def stands_on(notes, st, sp):
     """the bottom-line step homr's pitches stand on by their places on the staff (median over the notes), None with too few"""
     v = [n["octave"] * 7 + "CDEFGAB".index(n["step"]) - (4 - 2 * (float(n["y"]) - staff_y(st, float(n["x"]))) / sp)
@@ -218,12 +229,23 @@ def stands_on(notes, st, sp):
 
 
 def fits(notes, st, sp, clef, other):
-    """do homr's pitches stand on `clef` rather than on `other` by the notes' places? (None: cannot say)"""
+    """do homr's pitches stand on `clef` rather than on `other`, homr's clef with its octave mark, by the notes' places?
+    (None: cannot say)"""
     b = stands_on(notes, st, sp)
     if b is None or clef not in BOTTOM:
         return None
-    d = abs(b - BOTTOM[clef])
-    return d <= 1.0 and (other not in BOTTOM or d < abs(b - BOTTOM[other]))
+    d, o = abs(b - BOTTOM[clef]), bottom(other)
+    return d <= 1.0 and (o is None or d < abs(b - o))
+
+
+def in_line(bars):
+    """the bars that have notes, in their order on the staff: [(first x, last x, bar)]; a bar of rests has no pitch to get wrong"""
+    bs = []
+    for b in bars:
+        xs = [float(n["x"]) for n in b.get("notes", []) if n.get("x") is not None]
+        if xs and any(not n.get("rest") for n in b["notes"]):
+            bs.append((min(xs), max(xs), b))
+    return sorted(bs, key=lambda t: (t[0] + t[1], t[2]["id"]))
 
 
 def check(bars, st, sp, row, seen=(), resume=False, only=True):
@@ -232,14 +254,11 @@ def check(bars, st, sp, row, seen=(), resume=False, only=True):
     why: missed    the ink shows a clef homr's bars after it do not stand in (from the sign's bar on)
          only_homr homr changes the clef where the ink shows none (from that bar on)
          last      a sign inside the last bar with notes after it, homr's clef there not known (that bar only)
+    A sign inside a bar opens only that bar where homr's next bar has the sign's clef.  Known limit: of two signs inside
+    one bar only the notes after the last are looked at.
     From the first such place to the end of the line; resume: only up to the bar where a new sign, or a new clef of
     homr's, brings the two together again; only: False = no only_homr, a change only homr has is believed."""
-    bs = []
-    for b in bars:
-        xs = [float(n["x"]) for n in b.get("notes", []) if n.get("x") is not None]
-        if xs and any(not n.get("rest") for n in b["notes"]):      # a bar of rests has no pitch to get wrong
-            bs.append((min(xs), max(xs), b))
-    bs.sort(key=lambda t: (t[0] + t[1], t[2]["id"]))
+    bs = in_line(bars)
     if not bs or plain(bs[0][2].get("clef")) is None:
         return {}, []
     sg = places(row, st, sp, seen, plain(bs[0][2].get("clef")))
@@ -256,7 +275,7 @@ def check(bars, st, sp, row, seen=(), resume=False, only=True):
             used += 1
         if i == 0 and new is not None:                      # a second clef before the first note: homr's bar has it or not
             homr_before = None
-        agree = homr == ink or fits(b.get("notes", []), st, sp, ink, homr) is True
+        agree = homr == ink or fits(b.get("notes", []), st, sp, ink, b.get("clef")) is True
         if agree:
             if doubt is not None and resume and (new is not None or homr != homr_before):
                 doubt = None
@@ -279,16 +298,18 @@ def check(bars, st, sp, row, seen=(), resume=False, only=True):
         if not here:
             continue
         ink, c_ink, by = here[-1][1:]
+        nxt = plain(bs[i + 1][2].get("clef")) if i + 1 < len(bs) else None
         if doubt is not None:
+            if resume and nxt == ink:                       # the way back is printed inside this bar: it stays open, the next is right
+                doubt = None
             continue
         after = [n for n in b["notes"] if n.get("x") is not None and float(n["x"]) > here[-1][0]]
-        ok = fits(after, st, sp, ink, homr)
-        nxt = plain(bs[i + 1][2].get("clef")) if i + 1 < len(bs) else None
-        if ink == homr or ok is True or nxt == ink or all(n.get("rest") for n in after):
+        ok = fits(after, st, sp, ink, b.get("clef"))
+        if ink == homr or ok is True or (nxt == ink and ok is None) or all(n.get("rest") for n in after):
             continue
         d = {"why": "missed" if nxt is not None else "last", "ink": ink, "homr": homr, "x": round(here[-1][0], 1), "conf": c_ink, "by": by}
         events.append(dict(d, bar=b["id"]))
-        if nxt is not None and not (fits(bs[i + 1][2].get("notes", []), st, sp, ink, nxt) is True):
+        if nxt not in (None, ink) and fits(bs[i + 1][2].get("notes", []), st, sp, ink, bs[i + 1][2].get("clef")) is not True:
             doubt = d
         out[b["id"]] = d
     return out, events
@@ -324,6 +345,9 @@ def page_check(bars, gray, cls, found, sp, cuts=None, resume=True, only=False):
     cuts = load_cuts() if cuts is None else cuts
     out, row = {}, None
     for k, bs in sorted(on_staves(bars, found, sp).items()):
+        line = in_line(bs)
+        if (line and plain(line[0][2].get("clef")) is None) or found[k][1] - found[k][0] > 32000:
+            continue                                        # a clef check() does not know, or a staff too wide for strip()
         row = signs(cls, found, sp) if row is None else row
         bad, _events = check(bs, found[k], sp, row[k], looks(gray, found[k], sp, cuts), resume, only)
         out.update({b["id"]: bad.get(b["id"]) for b in bs})

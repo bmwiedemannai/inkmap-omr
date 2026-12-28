@@ -57,6 +57,48 @@ def test_check():
     assert run(f, [first, sign(960, "C4", 0.55)])[0] == {}
 
 
+def test_way_back_inside_a_bar():
+    first = sign(130, "F4")
+    f = [bar(k, 100 + 300 * k, "F4") for k in range(1, 6)]
+    # C4 before bar 3, F4 again between the notes of bar 4: bar 5 stands right
+    seen = [first, sign(960, "C4"), sign(1360, "F4")]
+    assert run(f, seen)[0] == {"3": "missed", "4": "missed"}
+    assert set(run(f, seen, False)[0]) == {"3", "4", "5"}
+
+
+def test_change_inside_a_bar_homr_has_only_in_the_next():
+    first = sign(130, "F4")
+    f = [bar(k, 100 + 300 * k, "C4" if k > 2 else "F4") for k in range(1, 6)]
+    assert run(f, [first, sign(730, "C4")])[0] == {"2": "missed"}
+    f[1]["notes"][1:] = bar(2, 700, "F4", "C4")["notes"][1:]      # its notes already stand in the new clef
+    assert run(f, [first, sign(730, "C4")])[0] == {}
+
+
+def test_octave_clef_is_written_as_it_sounds():
+    assert [C.bottom(c) for c in ("G2", "G2-8", "F4+8", "G2-15", "C4", "G1", None, "")] == [30, 23, 25, 16, 22, None, None, None]
+    g = [bar(k, 100 + 300 * k, "G2") for k in range(1, 6)]
+    for b in g:
+        b["clef"] = "G2-8"
+        for n in b["notes"]:
+            n["octave"] -= 1
+    for clef in ("C4", "C3"):
+        assert run(g, [sign(130, "G2"), sign(960, clef)])[0] == {"3": "missed", "4": "missed", "5": "missed"}
+    assert run(g, [sign(130, "G2")])[0] == {}
+
+
+def test_not_looked_at_and_big_pages():
+    found = [ST]
+    gray, cls = np.full((400, 1800), 255, np.uint8), np.zeros((400, 1800), np.uint8)
+    bars = [bar(k, 100 + 300 * k, "F4") for k in range(1, 6)]
+    assert set(C.page_check(bars, gray, cls, found, SP).values()) == {None}
+    bars[0]["clef"] = "G1"
+    assert C.page_check(bars, gray, cls, found, SP) == {}
+    # a page over remap's limit gives the same strip as the small one
+    big = np.full((400, 33000), 255, np.uint8)
+    gray[190:210, 900:960] = big[190:210, 900:960] = 0
+    assert np.array_equal(C.strip(gray, ST, SP), C.strip(big, ST, SP))
+
+
 def test_page():
     """a clef cut pasted into an empty staff is found at its place, and page_check opens the bars after it"""
     import cv2
@@ -103,6 +145,10 @@ def test_vote():
 
 if __name__ == "__main__":
     test_check()
+    test_way_back_inside_a_bar()
+    test_change_inside_a_bar_homr_has_only_in_the_next()
+    test_octave_clef_is_written_as_it_sounds()
+    test_not_looked_at_and_big_pages()
     test_page()
     test_vote()
     print("ok")
