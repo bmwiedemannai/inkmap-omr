@@ -133,7 +133,7 @@ The vote (`read --vote RULE`, 21 Dec 2026: homr, M9, v4 and two more readers per
 production rule is passed by partitur's `e11c_jobread`: `r6c+tie`, since 26 Dec 2026
 `r6c+tie+fill`, then `r6c+tie+fill+hrange+lfit+tieg`, since 27 Dec `...+dots2`, since
 28 Dec `...+dots2+sysfill+ctie+gconf+clefw+breve+breve2+mpick`, since 29 Dec
-`...+mpick+clefin` with reader M20) also needs the head and
+`...+mpick+clefin` with reader M20, then `...+clefin+hstem+tupl`) also needs the head and
 graph readers; `read --vote` checks the head and graph readers against their sha256 here:
 
 ```sh
