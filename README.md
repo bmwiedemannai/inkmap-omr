@@ -284,3 +284,7 @@ staff.
 
 GNU Affero General Public License, version 3 or later (`LICENSE`).
 `third_party/sheetscan/degrade.py` is from sheetscan (AGPL-3.0).
+
+The reader weights to download (see "Models"; not the detectors in git) are under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/); a `.license` file lies next to each.
+Reader v4 and the M readers keep the credit for IMSLP 12032 (CC BY 3.0) given above.
