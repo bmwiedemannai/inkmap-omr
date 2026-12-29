@@ -98,7 +98,7 @@ PRESETS = {
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
          "dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv", "breve", "fdot", "vfill", "breve2",
-         "mpick", "clefin") + L.LIFTS
+         "mpick", "clefin", "hstem", "tupl", "halfb") + L.LIFTS
 # +sysfill, +ctie, +gconf, +clefw: narrow lifts of the checks for chord bars (vote_lifts).  They only add
 # accepted bars; such a bar says so ("vote": "lifted").
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
@@ -164,14 +164,24 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 #   homr's clef; where homr misses the change they agree on wrong pitches.  A bar is open (reason clefin:missed or
 #   clefin:last) from the place where the ink's clef and the clef homr's notes stand in part, to
 #   where a later clef brings them together again (ink_clef.page_check; reader_job "clefin_ok" False, "clefin_ev").
-# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +mpick, +clefin are checks of homr's bar: only for
+# +hstem (strand sharederr, 29 Dec 2026; work/sharederr/REPORT.md), off by default: homr writes a half note where the print has a
+#   whole one (the two heads of old engravings look alike).  A bar is open (reason hstem:none) when at a note homr reads as a
+#   half note, dotted or not, the ink shows a head and no stem, and with that note as a whole one the bar has the length of
+#   another staff of the system (ink_stem; reader_job "hstem_ok" False, "hstem_ev").
+# +tupl (the same strand), off by default: homr's bar is longer than the same bar of the system's other staffs by exactly
+#   what triplets take away from its notes: a triplet read at full value (often printed without a figure), or a tremolo of three or
+#   six written as one dotted note.  Reason tupl:over (reader_job.tuplet_over; "tupl_ok" False, "tupl_ev": both lengths).
+# +halfb (the same strand), off by default: homr's bar is exactly half as long as the same bar of the other staffs: whole notes read
+#   as halves, eighths with a tremolo stroke read as 16ths.  Reason halfb:half (reader_job.half_bars; "halfb_ok" False, "halfb_ev").
+# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +mpick, +clefin, +hstem, +tupl, +halfb are checks of homr's bar: only for
 # rules anchored on homr.
 # The data of a check comes from reader_job; a vote asked for a check its input does not carry
 # is an error (vote_job), and a bar the check could not look at says so ("key_check":
 # "not_checked:WHY") and is not refused.
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
-HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2", "mpick", "clefin") + L.LIFTS
+HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2", "mpick", "clefin",
+              "hstem", "tupl", "halfb") + L.LIFTS
 # +mpick: the least margin (log probability) over the next reading that fills the bar with other notes.  Gate pages,
 # three M models together, half A / half B, how often a pick is right: margin below 1 25 of 89 / 31 of 110, 1 to 3
 # 38 of 80 / 42 of 78, above 3 31 of 36 / 29 of 35, no other full reading 155 of 238 / 137 of 221.  "cost" and
@@ -284,7 +294,8 @@ def parse_rule(spec):
             "fill": "fill" in flags or "ufill" in flags, "fillc": "fillc" in flags,
             "fill_veto": "fill" in flags,
             **({f: True for f in ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv",
-                                 "breve", "fdot", "vfill", "breve2", "mpick", "clefin") if f in flags}),
+                                 "breve", "fdot", "vfill", "breve2", "mpick", "clefin", "hstem",
+                                 "tupl", "halfb") if f in flags}),
             **({"lifts": [f for f in L.LIFTS if f in flags]} if set(L.LIFTS) & flags else {}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
@@ -516,6 +527,12 @@ def decide(rule, ops, checks=None):
             accepted, reasons = False, ["breve:strokes"]
         elif rule.get("breve2") and checks.get("breve2") is False:
             accepted, reasons = False, ["breve2:body"]
+        elif rule.get("hstem") and checks.get("hstem") is False:
+            accepted, reasons = False, ["hstem:none"]
+        elif rule.get("tupl") and checks.get("tupl") is False:
+            accepted, reasons = False, ["tupl:over"]
+        elif rule.get("halfb") and checks.get("halfb") is False:
+            accepted, reasons = False, ["halfb:half"]
         elif rule.get("clefin") and checks.get("clefin") is False:
             accepted, reasons = False, ["clefin:" + (checks.get("clefin_ev") or {}).get("why", "clef")]
         elif rule.get("fdot") and checks.get("fdot") is False:
@@ -612,7 +629,8 @@ def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
         if b.get("key_wit"):
             ch[k]["key_wit"] = b["key_wit"]
         for key, name in (("breve_ok", "breve"), ("fdot_ok", "fdot"), ("vfill", "vfill"), ("breve2_ok", "breve2"),
-                          ("clefin_ok", "clefin")):
+                          ("clefin_ok", "clefin"), ("hstem_ok", "hstem"), ("tupl_ok", "tupl"),
+                          ("halfb_ok", "halfb")):
             if key in b:                      # +breve / +fdot / +vfill / +breve2, INKMAP_WRONGBARS_RECORD (reader_job)
                 ch[k][name] = b[key]
         if b.get("clefin_ev"):                # +clefin: why, the ink's clef and homr's, the sign's place and score
@@ -634,11 +652,12 @@ def checks_run(top, ledger_fit=None, stored=False):
         chs = [norm_checks(b.get("checks")) or {} for b in bars]
         keys = {"dots": "dots", "dots2": "dots2", "keyd": "key_check", "keyw": "keyw", "hrange": "heads_rng",
                 "lfit": "ledger_fit", "breve": "breve", "fdot": "fdot", "vfill": "vfill", "breve2": "breve2",
-                "clefin": "clefin"}
+                "clefin": "clefin", "hstem": "hstem", "tupl": "tupl", "halfb": "halfb"}
         return {name for name, key in keys.items() if any(key in ch for ch in chs)}
     run = {name for name, key in (("dots", "dots_ok"), ("dots2", "dots2_ok"), ("keyd", "key_check"), ("keyw", "keyw"),
                                   ("hrange", "heads_rng_ok"), ("breve", "breve_ok"), ("fdot", "fdot_ok"),
-                                  ("vfill", "vfill"), ("breve2", "breve2_ok"), ("clefin", "clefin_ok"))
+                                  ("vfill", "vfill"), ("breve2", "breve2_ok"), ("clefin", "clefin_ok"),
+                                  ("hstem", "hstem_ok"), ("tupl", "tupl_ok"), ("halfb", "halfb_ok"))
            if any(key in b for b in bars)}
     if not any("heads_ok" in b for b in bars):
         run.add("hrange")                     # no bar has a head count at all: nothing is missing
@@ -654,7 +673,8 @@ def check_data(rule, top, ledger_fit=None, stored=False):
     run = checks_run(top, ledger_fit, stored)
     need = {"dots": "dots", "dots2": "dots2", "keyd": "keyd", "keyl": "keyd", "keyw": "keyw", "lfit": "lfit",
             "hrange": "hrange", "breve": "breve", "fdot": "fdot", "vfill": "vfill", "breve2": "breve2",
-            "mpick": "mpick", "clefin": "clefin", **{f: f for f in L.LIFTS if f != "gconf"}}
+            "mpick": "mpick", "clefin": "clefin", "hstem": "hstem", "tupl": "tupl", "halfb": "halfb",
+            **{f: f for f in L.LIFTS if f != "gconf"}}
     miss = sorted({"+" + f for f, c in need.items() if (rule.get(f) or f in rule.get("lifts", ())) and c not in run})
     msg = []
     if miss:

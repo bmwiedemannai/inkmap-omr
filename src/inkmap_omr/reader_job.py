@@ -128,7 +128,9 @@ DOTS2_RECORD = os.environ.get("INKMAP_DOTS2_RECORD", "") not in ("", "0", "off")
 # INKMAP_WRONGBARS_RECORD=1 (strand wrongbars2): run +breve, +fdot and +vfill whatever the rule, so that one
 # reading can be voted with and without them; the vote itself changes only with the flags
 WRONGBARS_RECORD = os.environ.get("INKMAP_WRONGBARS_RECORD", "") not in ("", "0", "off")
-from . import ink_breve, ink_clef, ink_dots  # noqa: E402
+# INKMAP_SHAREDERR_RECORD=1 (strand sharederr): the same for +hstem, +tupl and +halfb
+SHAREDERR_RECORD = os.environ.get("INKMAP_SHAREDERR_RECORD", "") not in ("", "0", "off")
+from . import ink_breve, ink_clef, ink_dots, ink_stem  # noqa: E402
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
 
@@ -731,6 +733,92 @@ def system_fills(man, least=VFILL_MIN):
     return out
 
 
+TUPL_MIN = 3         # +tupl: at least this many other staffs with notes have one length in this bar of the system ...
+TUPL_OWN = 4         # ... and this many times as many as have homr's length
+
+
+def tuplet_values(notes):
+    """per voice of a manifest bar what a triplet could stand in for: the length of every three equal values in a
+    row (one of them may be a rest) and of every dotted note (a tremolo of three or six written as one note)."""
+    voices = defaultdict(dict)
+    for on, n in _timed(notes)[0]:
+        v, has = voices[n.get("voice") or "1"], not n.get("rest")
+        if on not in v or (has and not v[on][1]):
+            v[on] = (Fraction(n["dur"]), has)
+    out = {}
+    for name, v in voices.items():
+        ons, i, got = sorted(v), 0, []
+        while i < len(ons):
+            d, has = v[ons[i]]
+            three = ons[i:i + 3]
+            if len(three) == 3 and all(v[o][0] == d for o in three) and three[1] == three[0] + d \
+                    and three[2] == three[1] + d and sum(v[o][1] for o in three) >= 2:
+                got.append(3 * d)
+                i += 3
+                continue
+            if has and d.numerator == 3:
+                got.append(d)
+            i += 1
+        out[name] = got
+    return out
+
+
+def other_lengths(man):
+    """{bar id: (homr's length of the bar, Counter of the lengths of the same bar in the system's other staffs)}, bars
+    with notes only."""
+    length, same = {}, defaultdict(Counter)
+    for page in man["pages"]:
+        for b in page["bars"]:
+            key, q = homr_bar(b["notes"])
+            if key != ("R",):
+                length[b["id"]] = q
+                same[b["id"].split("/", 1)[1]][q] += 1
+    return {k: (q, same[k.split("/", 1)[1]] - Counter([q])) for k, q in length.items()}
+
+
+def system_length(q, others):
+    """the length of a bar in the system's other staffs where it is clear and not homr's q: at least TUPL_MIN staffs and
+    more than half share it, few have homr's; None else."""
+    if not others:
+        return None
+    usual, n = min(others.items(), key=lambda x: (-x[1], x[0]))
+    ok = n >= TUPL_MIN and 2 * n > sum(others.values()) and (usual.denominator == 1 or usual == Fraction(3, 2))
+    return usual if ok and (q == usual or TUPL_OWN * others[q] <= n) else None
+
+
+def tuplet_over(man):
+    """reader_vote +tupl: {bar id: [homr's length, the system's] / False / None}: homr's bar is longer than the
+    same bar of the other staffs by exactly what triplets take away from its notes (a third of some groups of
+    tuplet_values()), and its last note ends beyond that length.  None: no clear length of the system."""
+    out = {b["id"]: None for page in man["pages"] for b in page["bars"]}
+    bars = {b["id"]: b["notes"] for page in man["pages"] for b in page["bars"]}
+    for k, (q, others) in other_lengths(man).items():
+        usual = system_length(q, others)
+        if usual is None:
+            continue
+        out[k] = False
+        if q <= usual or max(on + d for on, _, d in homr_bar(bars[k])[0]) <= usual:
+            continue
+        for got in tuplet_values(bars[k]).values():
+            sums = {Fraction(0)}
+            for x in got:
+                sums |= {x + y for y in sums}
+            if 3 * (q - usual) in sums:
+                out[k] = [str(q), str(usual)]
+    return out
+
+
+def half_bars(man):
+    """reader_vote +halfb: {bar id: [homr's length, the system's] / False / None}: homr's bar has exactly half the
+    length of the same bar of the other staffs.  None: no clear length of the system."""
+    out = {b["id"]: None for page in man["pages"] for b in page["bars"]}
+    for k, (q, others) in other_lengths(man).items():
+        usual = system_length(q, others)
+        if usual is not None:
+            out[k] = [str(q), str(usual)] if 0 < 2 * q == usual else False
+    return out
+
+
 def reader_keys(mm, shift=0):
     k = tuple(sorted({(Fraction(e[0]), e[1] + shift, Fraction(e[2])) for e in mm
                       if e[1] is not None}))
@@ -1212,6 +1300,7 @@ def main():
         dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
         breve, fdot, vfill = (WRONGBARS_RECORD or bool(vote_rule.get(f)) for f in ("breve", "fdot", "vfill"))
         breve2 = bool(vote_rule.get("breve2"))
+        hstem, tupl, halfb = (SHAREDERR_RECORD or bool(vote_rule.get(f)) for f in ("hstem", "tupl", "halfb"))
         mpick = MPICK_RECORD or bool(vote_rule.get("mpick"))
         clefin = bool(vote_rule.get("clefin"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
@@ -1288,6 +1377,7 @@ def main():
     fdot_ev = {}                        # +fdot: the same evidence (made once when +dots2 runs too)
     breve_ev = {}                       # +breve: bar id -> ink_breve.evidence
     breve2_ev = {}                      # +breve2: bar id -> ink_breve.evidence2
+    hstem_ev = {}                       # +hstem: bar id -> ink_stem.evidence
     clefin_ev = {}                      # +clefin: bar id -> ink_clef.page_check
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
@@ -1442,6 +1532,9 @@ def main():
             if a.vote and breve2:
                 for b in page["bars"]:
                     breve2_ev[b["id"]] = ink_breve.evidence2(b, gray, sp)
+            if a.vote and hstem:
+                for b in page["bars"]:
+                    hstem_ev[b["id"]] = ink_stem.evidence(b, gray, sp)
             if a.vote and clefin:
                 clefin_ev.update(ink_clef.page_check(page["bars"], gray, cls, found, sp))
             if a.vote and (vote_rule.get("dots") or dots2 or fdot):
@@ -1867,7 +1960,8 @@ def main():
         if dots2:
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
         run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill), ("breve2", breve2),
-                                 ("clefin", clefin)) if on])
+                                 ("clefin", clefin), ("hstem", hstem), ("tupl", tupl),
+                                 ("halfb", halfb)) if on])
         run = sorted(set(run) | lifts | ({"mpick"} if mpick else set()))      # vote_lifts / INKMAP_OPEN_RECORD, +mpick
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
@@ -1911,6 +2005,23 @@ def main():
                 b["breve2_ok"] = ink_breve.verdict2(ev)
                 if b["breve2_ok"] is False:
                     b["breve2_ev"] = ev
+        if hstem:
+            # +hstem: a head without a stem where homr reads a half note, and the length of another staff if it is a
+            # whole one (None: nothing to look at or to compare with)
+            lengths = other_lengths(man)
+            for k, b in outs["m9"]["bars"].items():
+                b["hstem_ok"] = ink_stem.verdict(hstem_ev.get(k), *lengths.get(k, (None, {})))
+                if b["hstem_ok"] is False:
+                    b["hstem_ev"] = hstem_ev[k]
+        for on, name, find in ((tupl, "tupl", tuplet_over), (halfb, "halfb", half_bars)):
+            # +tupl, +halfb: homr's bar too long by what triplets take away, or half as long as the other staffs'
+            # (None: no other staffs to compare with)
+            if on:
+                off = find(man)
+                for k, b in outs["m9"]["bars"].items():
+                    b[name + "_ok"] = None if off.get(k) is None else not off[k]
+                    if b[name + "_ok"] is False:
+                        b[name + "_ev"] = off[k]
         if clefin:
             # +clefin: a clef printed inside the line that homr's bars from there on do not stand in
             # (None: the bar stands on no found staff, not looked at)
