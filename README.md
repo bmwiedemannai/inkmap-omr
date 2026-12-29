@@ -114,6 +114,7 @@ on.
 | `synth/e11c/model_head_t2f0s0/model.pt` | head reader t2f0s0 (one answer per detected note head; `read --vote --vote-head`) | detector maps of real and synthetic staves, ties from the checked BWV 248 text |
 | `synth/e11c/model_graph_r3c0/graph.pt` | notation-graph reader r3c0 (0.6 M parameters; `read --vote --vote-graph`) | as the head reader |
 | `synth/e11c/model_m13/reader.pt` | map reader M13, the M reader of the vote from round 3 (`read --vote --model`) | M9's recipe on the relabelled real staves (ties as printed) |
+| `synth/e11c/model_m20/reader.pt` | map reader M20, the M reader of the production vote since 29 Dec 2026 (before it M16, `model_m16`; `read --vote --model`) | M13's recipe with checked bars of 14 public-domain prints, two-voice bars included |
 | `synth/e11c/model_head_r3s1/model.pt` | head reader r3s1 (round 3; `read --vote --vote-head`) | as t2f0s0, relabelled staves |
 | `synth/e11c/model_graph_r4c0/graph.pt` | notation-graph reader r4c0 (round 3; `read --vote --vote-graph`) | as r3c0, relabelled staves |
 
@@ -131,7 +132,8 @@ sha256sum models/synth/e11c/model_*/reader.pt     # compare with models/MODELS.j
 The vote (`read --vote RULE`, 21 Dec 2026: homr, M9, v4 and two more readers per bar; the
 production rule is passed by partitur's `e11c_jobread`: `r6c+tie`, since 26 Dec 2026
 `r6c+tie+fill`, then `r6c+tie+fill+hrange+lfit+tieg`, since 27 Dec `...+dots2`, since
-28 Dec `...+dots2+sysfill+ctie+gconf+clefw+breve`) also needs the head and
+28 Dec `...+dots2+sysfill+ctie+gconf+clefw+breve+breve2+mpick`, since 29 Dec
+`...+mpick+clefin` with reader M20) also needs the head and
 graph readers; `read --vote` checks the head and graph readers against their sha256 here:
 
 ```sh
@@ -161,7 +163,7 @@ on). The detectors have seen no scan at all.
 
 Credit: one of the two Gloria scores (IMSLP 12032) is by the Kreuznacher Diakonie Kantorei,
 Bad Kreuznach (http://www.kantoreiarchiv.de), licensed CC BY 3.0
-(https://creativecommons.org/licenses/by/3.0/). The M readers fine-tuned from v4 (M7 to M16)
+(https://creativecommons.org/licenses/by/3.0/). The M readers fine-tuned from v4 (M7 to M20)
 use the same Gloria staves.
 
 Reader M7 (16 Dec 2026) is reader v4 fine-tuned in eight more rounds on staves of
