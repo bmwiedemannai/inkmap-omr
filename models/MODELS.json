@@ -107,6 +107,16 @@
    "trained_on": "M15's recipe (reader M7 fine-tuned 4,000 steps, seed 0, the -r5 label sets of M13 with the verified Peters full-score bars of Haydn, Die Schoepfung) with the checked bars of 14 other prints as real staves (24,741 bars on 6,818 staves, ties as printed; pages kept for testing and the three Brahms prints left out): Dvorak, Stabat mater (Novello and Simrock vocal scores); Mendelssohn, Elias (Novello and Peters vocal scores); Faure, Requiem (vocal score); Haydn, Die Schoepfung (Breitkopf & Haertel chorus parts); Handel, Messiah (Litolff and Peters vocal scores); Mozart, Requiem (Alte Mozart-Ausgabe and Breitkopf & Haertel full scores); Verdi, Requiem (Escudier vocal score). Without the homr-labelled Requiem rows of M13 / M15. Synthetic LilyPond staves as M15 plus double- and triple-dotted values, breves between double strokes (msyn9) and square breves (msyn9q). Vivaldi, Gloria RV 589, as reader v4; one of its two scores (IMSLP 12032) is by the Kreuznacher Diakonie Kantorei (http://www.kantoreiarchiv.de), CC BY 3.0. The checkpoint holds the weights and the fine-tuning statistics, no image."
   },
   {
+   "path": "synth/e11c/model_m20/reader.pt",
+   "kind": "reader",
+   "in_git": false,
+   "bytes": 62828003,
+   "sha256": "7f3c0b9c52e5bceba5d39fe9ea9454bff463c713ae1e0b79f9f623e96b406d9b",
+   "what": "Map reader M20, seed 0 (15.7 M parameters, vocabulary v7), reads the maps of unet_det_N_v9gen2. Round 10 (28 Dec 2026): the M reader of the read vote since 29 Dec 2026, with +mpick+clefin.",
+   "url": "https://www.zq1.de/~bernhard/music/omr/tools/inkmap-omr/models/model_m20/reader.pt",
+   "trained_on": "M16's recipe (reader M7 fine-tuned 4,000 steps, seed 0) with checked two-voice and chord bars of the same public-domain prints, NBA orchestra staves of BWV 248 and rendered breves added; no Taize, Ricordi or Brahms page."
+  },
+  {
    "path": "synth/e11c/model_head_r3s1/model.pt",
    "kind": "reader",
    "in_git": false,
