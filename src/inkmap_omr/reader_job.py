@@ -1092,6 +1092,36 @@ def shift_rows(xin, dy):
     return out
 
 
+def fit_width(xin):
+    """A strip wider than the readers were trained on (D.MAX_W), squeezed to that width: on a cut
+    strip the end of the line gets no reading, and on the full width the readers stop early too."""
+    if xin.shape[2] <= D.MAX_W:
+        return xin
+    import torch
+    return torch.nn.functional.interpolate(xin[None].float(), size=(xin.shape[1], D.MAX_W),
+                                           mode="bilinear", align_corners=False)[0].to(xin.dtype)
+
+
+def size_groups(bars, found, sps, sp):
+    """[(staff space, its bars, its staves)]: every bar with the staff size of the staff nearest to
+    its notes.  One size on the page: one group of everything, as before there were two."""
+    if len(set(sps)) < 2:
+        return [(sp, bars, found)]
+    out = {s: (s, [], [f for f, q in zip(found, sps) if q == s]) for s in dict.fromkeys([sp] + sps)}
+    for b in bars:
+        pts = [(n["x"], n["y"]) for n in b["notes"] if n.get("x") is not None]
+        pts = [(n["x"], n["y"]) for n in b["notes"] if n.get("x") is not None and not n.get("rest")] or pts
+        s = sp
+        if pts:
+            x, y = (float(np.median(v)) for v in zip(*pts))
+            d = [abs(staff_y(st, x) - y) if st[0] - 2 * q <= x <= st[1] + 2 * q else float("inf")
+                 for st, q in zip(found, sps)]
+            if min(d) < float("inf"):
+                s = sps[int(np.argmin(d))]
+        out[s][1].append(b)
+    return list(out.values())
+
+
 def staff_y(st, x):
     return float(np.interp(x, st[2], st[3]))
 
@@ -1286,6 +1316,12 @@ def main():
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
+    ap.add_argument("--long-lines", choices=("cut", "squeeze"),
+                    default=os.environ.get("INKMAP_LONG_LINES", "cut"),
+                    help="lines wider than the readers' strip: cut at its end, or squeezed to its width")
+    ap.add_argument("--staff-sizes", choices=("one", "two"),
+                    default=os.environ.get("INKMAP_STAFF_SIZES", "one"),
+                    help="two: also find the staves of a second size on the page")
     ap.add_argument("--cache", default=None,
                     help="directory for the detector's class maps (by image hash)")
     ap.add_argument("files", nargs="*",
@@ -1511,46 +1547,52 @@ def main():
             staff = cls == 1
             sp = D.refine_sp(staff, staffspace.estimate(gray)[0] or 20.0)
             found = D.find_staves(staff, sp)
-            if a.ledger_check == "on":
-                for b in page["bars"]:
-                    if VETO_DEBUG:
-                        ld = []
-                        ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp, dbg=ld)
-                        if ld:
-                            veto_dbg["ledger"][b["id"]] = ld
-                    else:
-                        ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, sp)
-                    if a.vote and vote_rule.get("lfit"):
-                        lo = []
-                        ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, sp, fit=LEDGER_FIT, off=lo)
-                        if lo:
-                            ledger_off[b["id"]] = sorted(lo)
-            if a.vote and breve:
-                hb = ink_breve.head_boxes(cls, sp)
-                for b in page["bars"]:
-                    breve_ev[b["id"]] = ink_breve.evidence(b, gray, hb, sp)
-            if a.vote and breve2:
-                for b in page["bars"]:
-                    breve2_ev[b["id"]] = ink_breve.evidence2(b, gray, sp)
-            if a.vote and hstem:
-                for b in page["bars"]:
-                    hstem_ev[b["id"]] = ink_stem.evidence(b, gray, sp)
-            if a.vote and clefin:
-                clefin_ev.update(ink_clef.page_check(page["bars"], gray, cls, found, sp))
-            if a.vote and (vote_rule.get("dots") or dots2 or fdot):
-                blobs = ink_dots.dot_blobs(cls, sp)
-                if vote_rule.get("dots"):
-                    for b in page["bars"]:
-                        dots_ev[b["id"]] = ink_dots.evidence(b, blobs, sp)
-                if dots2 or fdot:
-                    fh = ink_dots.foreign_heads(ink_dots.head_blobs(cls, sp), page["bars"], sp)
-                    bm = np.isin(cls, ink_dots.BARLINE)
-                    for b in page["bars"]:
-                        ev2 = ink_dots.evidence(b, blobs, sp, wide=ink_dots.WIDE2, foreign=fh, barmask=bm)
-                        if dots2:
-                            dots2_ev[b["id"]] = ev2
-                        if fdot:
-                            fdot_ev[b["id"]] = ev2
+            sps = [sp] * len(found)
+            if a.staff_sizes == "two":
+                more, sp2 = D.second_size(staff, sp, found)
+                found, sps = found + more, sps + [sp2] * len(more)
+            sized = size_groups(page["bars"], found, sps, sp)
+            for ssp, sbars, sfound in sized:
+                if a.ledger_check == "on":
+                    for b in sbars:
+                        if VETO_DEBUG:
+                            ld = []
+                            ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, ssp, dbg=ld)
+                            if ld:
+                                veto_dbg["ledger"][b["id"]] = ld
+                        else:
+                            ledger_bad[b["id"]] = ledger_mismatch(b, cls, found, ssp)
+                        if a.vote and vote_rule.get("lfit"):
+                            lo = []
+                            ledger_fit[b["id"]] = ledger_mismatch(b, cls, found, ssp, fit=LEDGER_FIT, off=lo)
+                            if lo:
+                                ledger_off[b["id"]] = sorted(lo)
+                if a.vote and breve:
+                    hb = ink_breve.head_boxes(cls, ssp)
+                    for b in sbars:
+                        breve_ev[b["id"]] = ink_breve.evidence(b, gray, hb, ssp)
+                if a.vote and breve2:
+                    for b in sbars:
+                        breve2_ev[b["id"]] = ink_breve.evidence2(b, gray, ssp)
+                if a.vote and hstem:
+                    for b in sbars:
+                        hstem_ev[b["id"]] = ink_stem.evidence(b, gray, ssp)
+                if a.vote and clefin:
+                    clefin_ev.update(ink_clef.page_check(sbars, gray, cls, sfound, ssp))
+                if a.vote and (vote_rule.get("dots") or dots2 or fdot):
+                    blobs = ink_dots.dot_blobs(cls, ssp)
+                    if vote_rule.get("dots"):
+                        for b in sbars:
+                            dots_ev[b["id"]] = ink_dots.evidence(b, blobs, ssp)
+                    if dots2 or fdot:
+                        fh = ink_dots.foreign_heads(ink_dots.head_blobs(cls, ssp), page["bars"], ssp)
+                        bm = np.isin(cls, ink_dots.BARLINE)
+                        for b in sbars:
+                            ev2 = ink_dots.evidence(b, blobs, ssp, wide=ink_dots.WIDE2, foreign=fh, barmask=bm)
+                            if dots2:
+                                dots2_ev[b["id"]] = ev2
+                            if fdot:
+                                fdot_ev[b["id"]] = ev2
             if a.vote and "clefw" in lifts:
                 lstaffs, _why = layout_keys(os.path.splitext(img)[0] + ".layout.json")
                 for b in page["bars"]:
@@ -1585,10 +1627,10 @@ def main():
                     continue
                 x = float(np.median([p[0] for p in pts]))
                 y = float(np.median([p[1] for p in pts]))
-                d = [abs(staff_y(st, x) - y) if st[0] - 2 * sp <= x <= st[1] + 2 * sp
-                     else float("inf") for st in found]
+                d = [abs(staff_y(st, x) - y) if st[0] - 2 * q <= x <= st[1] + 2 * q
+                     else float("inf") for st, q in zip(found, sps)]
                 k = int(np.argmin(d))
-                if d[k] <= NEAR * sp:
+                if d[k] <= NEAR * sps[k]:
                     placed[k].append(b)
                     n_placed += 1
             placed_staves = 0
@@ -1606,8 +1648,9 @@ def main():
                 if clef is None and a.clef == "reading" and part not in told:
                     continue
                 lens = {usual[part]} if usual.get(part) else None
-                maps, grey = D.strip(cls, gray, found[k], sp, K=K)
-                xin = strip_input(maps, grey, mode_in)[:, :, :D.MAX_W]
+                maps, grey = D.strip(cls, gray, found[k], sps[k], K=K)
+                xin = strip_input(maps, grey, mode_in)
+                xin = fit_width(xin) if a.long_lines == "squeeze" else xin[:, :, :D.MAX_W]
                 t0 = tick("staves", t0)
                 gbars = None
                 g_clef = True                 # the graph reader found a clef (else "treble" by default)
@@ -1649,8 +1692,8 @@ def main():
                 if a.align_check != "off":
                     # the strip's columns on the page (reader_data.strip): x = xa + column / xk
                     spans = bar_spans(maps, n_all, gbars)
-                    xa = max(0, int(found[k][0] - 1.5 * sp))
-                    xb = min(cls.shape[1], int(found[k][1] + 1.5 * sp))
+                    xa = max(0, int(found[k][0] - 1.5 * sps[k]))
+                    xb = min(cls.shape[1], int(found[k][1] + 1.5 * sps[k]))
                     sx = (xa, maps.shape[2] / max(1, xb - xa))
                 hc = head_counts(maps, n_all) if a.head_check == "on" and prod else None
                 hrng = None
@@ -1917,6 +1960,10 @@ def main():
                "key": a.key, "bars": dict(sorted(result.items())), "pages": pages}
         if a.align_check != "off":
             out["align_check"] = a.align_check
+        if a.long_lines != "cut":
+            out["long_lines"] = a.long_lines
+        if a.staff_sizes != "one":
+            out["staff_sizes"] = a.staff_sizes
         yield out, t0
 
     if a.vote:

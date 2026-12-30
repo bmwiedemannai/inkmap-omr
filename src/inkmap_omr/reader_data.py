@@ -2364,6 +2364,41 @@ def find_staves(staff, sp, trace=None):
     return [s[:5] for s in uniq]
 
 
+SIZE_RATIO = 1.1           # staff spaces of two sizes on one page differ at least by this factor
+SIZE_LEFT = 0.08           # share of the staff ink outside the found staves that is worth a second look
+
+
+def second_size(staff, sp, found):
+    """The staves of a second size (small voices above a larger piano, or the other way round):
+    ([(x0, x1, xs, ycs, y)], their staff space), or ([], None).  Looked for in the staff ink that
+    is left when the staves already found are taken out."""
+    if not found:
+        return [], None
+    left = staff.copy()
+    H, W = staff.shape
+    rows = np.arange(H)[:, None]
+    for x0, x1, xs, ycs, _y in found:
+        cols = np.arange(max(0, int(x0 - 2 * sp)), min(W, int(x1 + 2 * sp)))
+        yc = np.interp(cols, xs, ycs)
+        a, b = max(0, int(yc.min() - 3 * sp)), min(H, int(yc.max() + 3 * sp) + 1)
+        left[a:b, cols[0]:cols[-1] + 1] &= np.abs(rows[a:b] - yc[None, :]) > 2.6 * sp
+    if left.sum() < SIZE_LEFT * max(1, staff.sum()):
+        return [], None
+    usual = float(np.median([f[1] - f[0] for f in found]))
+    best, best_sp, best_len = [], None, 0.0
+    for seed in (sp / 1.3, sp * 1.3):
+        s = refine_sp(left, seed)
+        if max(s / sp, sp / s) < SIZE_RATIO:
+            continue
+        new = [f for f in find_staves(left, s)
+               if f[1] - f[0] >= 0.5 * usual
+               and all(abs(f[4] - g[4]) >= 2 * (sp + s) or min(f[1], g[1]) <= max(f[0], g[0]) for g in found)]
+        n = float(sum(f[1] - f[0] for f in new))
+        if n > best_len:
+            best, best_sp, best_len = new, s, n
+    return best, best_sp
+
+
 def _strip_check(maps, lo, hi):
     w = maps.shape[2]
     cs = []
