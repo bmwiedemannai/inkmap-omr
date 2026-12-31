@@ -808,6 +808,29 @@ def tuplet_over(man):
     return out
 
 
+def dot_hole(notes):
+    """[onset, value, the short note's value] where a double dot was read as one dot, None else: in one voice a dotted value (a rest
+    too) is followed by a note of a sixth of it (dotted eighth and 32nd), and nothing starts or ends where the two would end with
+    a second dot.  With two short notes, or one and two shorter ones, something does."""
+    voices = defaultdict(set)
+    for on, n in _timed(notes)[0]:
+        voices[n.get("voice") or "1"].add((on, Fraction(n["dur"]), bool(n.get("rest"))))
+    for name in sorted(voices):
+        v = voices[name]
+        short = {(on, d) for on, d, rest in v if not rest}
+        edges = {x for on, d, _ in v for x in (on, on + d)}
+        for on, d, _ in sorted(v):
+            if d.numerator == 3 and (on + d, d / 6) in short and on + d * Fraction(4, 3) not in edges:
+                return [str(on), str(d), str(d / 6)]
+    return None
+
+
+def dot_holes(man):
+    """reader_vote +ddot: {bar id: dot_hole() / False}, None for a bar without notes."""
+    return {b["id"]: None if homr_bar(b["notes"])[0] == ("R",) else dot_hole(b["notes"]) or False
+            for page in man["pages"] for b in page["bars"]}
+
+
 def half_bars(man):
     """reader_vote +halfb: {bar id: [homr's length, the system's] / False / None}: homr's bar has exactly half the
     length of the same bar of the other staffs.  None: no clear length of the system."""
@@ -1337,6 +1360,7 @@ def main():
         breve, fdot, vfill = (WRONGBARS_RECORD or bool(vote_rule.get(f)) for f in ("breve", "fdot", "vfill"))
         breve2 = bool(vote_rule.get("breve2"))
         hstem, tupl, halfb = (SHAREDERR_RECORD or bool(vote_rule.get(f)) for f in ("hstem", "tupl", "halfb"))
+        ddot = bool(vote_rule.get("ddot"))
         mpick = MPICK_RECORD or bool(vote_rule.get("mpick"))
         clefin = bool(vote_rule.get("clefin"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
@@ -2008,7 +2032,7 @@ def main():
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
         run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill), ("breve2", breve2),
                                  ("clefin", clefin), ("hstem", hstem), ("tupl", tupl),
-                                 ("halfb", halfb)) if on])
+                                 ("halfb", halfb), ("ddot", ddot)) if on])
         run = sorted(set(run) | lifts | ({"mpick"} if mpick else set()))      # vote_lifts / INKMAP_OPEN_RECORD, +mpick
         if run:
             outs["m9"]["checks_run"] = sorted(set(run))
@@ -2060,9 +2084,9 @@ def main():
                 b["hstem_ok"] = ink_stem.verdict(hstem_ev.get(k), *lengths.get(k, (None, {})))
                 if b["hstem_ok"] is False:
                     b["hstem_ev"] = hstem_ev[k]
-        for on, name, find in ((tupl, "tupl", tuplet_over), (halfb, "halfb", half_bars)):
+        for on, name, find in ((tupl, "tupl", tuplet_over), (halfb, "halfb", half_bars), (ddot, "ddot", dot_holes)):
             # +tupl, +halfb: homr's bar too long by what triplets take away, or half as long as the other staffs'
-            # (None: no other staffs to compare with)
+            # (None: no other staffs to compare with); +ddot: a hole behind a dotted value and its short note
             if on:
                 off = find(man)
                 for k, b in outs["m9"]["bars"].items():
