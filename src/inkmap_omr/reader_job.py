@@ -130,7 +130,7 @@ DOTS2_RECORD = os.environ.get("INKMAP_DOTS2_RECORD", "") not in ("", "0", "off")
 WRONGBARS_RECORD = os.environ.get("INKMAP_WRONGBARS_RECORD", "") not in ("", "0", "off")
 # INKMAP_SHAREDERR_RECORD=1 (strand sharederr): the same for +hstem, +tupl and +halfb
 SHAREDERR_RECORD = os.environ.get("INKMAP_SHAREDERR_RECORD", "") not in ("", "0", "off")
-from . import ink_breve, ink_clef, ink_dots, ink_stem  # noqa: E402
+from . import dot_repair, ink_breve, ink_clef, ink_dots, ink_stem  # noqa: E402
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
 
@@ -1339,6 +1339,9 @@ def main():
     ap.add_argument("--det-runtime", choices=("onnx", "torch"), default="onnx",
                     help="detector runtime: onnx (default; torch if there is no matching "
                          "export) or torch")
+    ap.add_argument("--repair", choices=("off", "ddot"), default=os.environ.get("INKMAP_REPAIR", "off"),
+                    help="ddot (needs a rule with +ddot): a bar left open for the hole of a double dot read as one gets "
+                    "\"repair\", homr's bar with the hole filled, or why not (dot_repair.py); the bar stays open")
     ap.add_argument("--long-lines", choices=("cut", "squeeze"),
                     default=os.environ.get("INKMAP_LONG_LINES", "cut"),
                     help="lines wider than the readers' strip: cut at its end, or squeezed to its width")
@@ -1368,6 +1371,8 @@ def main():
                      "not with --headread, --model graph: or --shift-check")
     elif a.vote_head or a.vote_graph:
         ap.error("--vote-head / --vote-graph need --vote")
+    if a.repair == "ddot" and not (a.vote and vote_rule.get("ddot")):
+        ap.error("--repair ddot needs a --vote rule with +ddot")
     if a.checked_clef not in ("off", "on", "confirmed"):
         # argparse does not check a default against the choices: an unknown $INKMAP_CHECKED_CLEF
         # ("", "0", "Confirmed") must not mean "on"
@@ -2143,6 +2148,10 @@ def main():
             out["ledger_check"] = True
         if a.head_check == "on":
             out["head_check"] = True
+        if a.repair == "ddot":
+            for k, rep in dot_repair.repairs(man, out["bars"], vote_rule).items():
+                out["bars"][k]["repair"] = dot_repair.record(rep)
+            out["repair"] = "ddot"
         if VETO_DEBUG:
             out["veto_debug"] = {k: dict(sorted(v.items())) for k, v in veto_dbg.items()}
     else:
