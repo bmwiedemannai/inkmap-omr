@@ -98,7 +98,7 @@ PRESETS = {
 STATUS = ("agrees", "differs", "open", "low_conf", "missing", "ctx_unconfirmed")
 FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2", "hrange", "lfit",
          "dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv", "breve", "fdot", "vfill", "breve2",
-         "mpick", "clefin", "hstem", "tupl", "halfb", "ddot") + L.LIFTS
+         "mpick", "clefin", "hstem", "tupl", "halfb", "ddot", "keyc", "keyin") + L.LIFTS
 # +sysfill, +ctie, +gconf, +clefw: narrow lifts of the checks for chord bars (vote_lifts).  They only add
 # accepted bars; such a bar says so ("vote": "lifted").
 # Strand wrongbars (26 Dec 2026; work/wrongbars/REPORT.md): four refusals for the classes of wrong
@@ -176,7 +176,14 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 # +ddot (31 Dec 2026; work/ddot/REPORT.md), off by default: homr reads a double dot as one dot, the readers confirm it, and +fill is
 #   blind where the whole part does so.  A bar is open (reason ddot:hole) when a dotted value, a rest too, and the short note after it
 #   leave a hole of that short note (dotted eighth, 32nd, hole of a 32nd).  reader_job.dot_hole; "ddot_ok" False, "ddot_ev".
-# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +mpick, +clefin, +hstem, +tupl, +halfb, +ddot are checks of homr's bar: only for
+# +keyc (strand b9wrong, 1 Jan 2027; work/b9wrong/REPORT.md), off by default: the strict form of +keyw.  homr gives a staff the key of
+#   the others of its system where its own signature differs (transposing parts), the readers take it over and agree on wrong signs.
+#   A bar is open (reason key_against) when the clef/key model (p >= 0.9) and both sequence readers read the same other key on the
+#   line, and a note of the bar stands on a step the two keys alter differently.  The data of +keyw (key_against()).
+# +keyin (the same strand), off by default: a signature printed inside the line that homr does not take over: every bar after it is read
+#   in the old key by all.  A bar is open (reason keyin:missed) from there to the next signature or the line's end when a note of it
+#   takes its sign from the old key (ink_key.page_check; reader_job "keyin_ok" False, "keyin_ev").
+# +dots, +keyd, +keyl, +keyw, +ufill, +mv, +breve, +fdot, +vfill, +breve2, +mpick, +clefin, +hstem, +tupl, +halfb, +ddot, +keyc, +keyin are checks of homr's bar: only for
 # rules anchored on homr.
 # The data of a check comes from reader_job; a vote asked for a check its input does not carry
 # is an error (vote_job), and a bar the check could not look at says so ("key_check":
@@ -184,7 +191,7 @@ FLAGS = ("ctx", "tie", "tie1", "tiem", "tieall", "fill", "fillc", "tieg", "tie2"
 CONF_MIN = 0.1
 DOTS_KINDS = ("missed",)
 HOMR_FLAGS = ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "mv", "breve", "fdot", "vfill", "breve2", "mpick", "clefin",
-              "hstem", "tupl", "halfb", "ddot") + L.LIFTS
+              "hstem", "tupl", "halfb", "ddot", "keyc", "keyin") + L.LIFTS
 # +mpick: the least margin (log probability) over the next reading that fills the bar with other notes.  Gate pages,
 # three M models together, half A / half B, how often a pick is right: margin below 1 25 of 89 / 31 of 110, 1 to 3
 # 38 of 80 / 42 of 78, above 3 31 of 36 / 29 of 35, no other full reading 155 of 238 / 137 of 221.  "cost" and
@@ -298,7 +305,7 @@ def parse_rule(spec):
             "fill_veto": "fill" in flags,
             **({f: True for f in ("dots", "dots2", "keyd", "keyl", "keyw", "ufill", "cmin", "mv",
                                  "breve", "fdot", "vfill", "breve2", "mpick", "clefin", "hstem",
-                                 "tupl", "halfb", "ddot") if f in flags}),
+                                 "tupl", "halfb", "ddot", "keyc", "keyin") if f in flags}),
             **({"lifts": [f for f in L.LIFTS if f in flags]} if set(L.LIFTS) & flags else {}),
             **({"tie_over": over} if over else {}),
             **({"hrange": True} if "hrange" in flags else {}),
@@ -378,6 +385,16 @@ def _status(anchor, ops, reader, thr):
         h = op.get("homr")
         return "missing" if h is None else ("agrees" if h else "differs")
     return "agrees" if op["reading"] == ops[anchor]["reading"] else "differs"
+
+
+def key_against(kw):
+    """+keyc: the key that the clef/key model (p >= 0.9) and both sequence readers read on the bar's line, where it is not the key the
+    bar stands on and a note of the bar stands on a step the two alter differently; else None.  kw: reader_job.key_verdict"""
+    kw = kw or {}
+    k, ln = kw.get("read"), kw.get("lines") or {}
+    if kw.get("state") != "doubt" or not kw.get("hit") or k is None or k == kw.get("key") or (kw.get("p") or 0) < 0.9:
+        return None
+    return k if ln.get("m9") == k and ln.get("v4") == k else None
 
 
 def decide(rule, ops, checks=None):
@@ -525,6 +542,8 @@ def decide(rule, ops, checks=None):
         kw = checks.get("key_wit")
         if kw and kw.get("state") == "doubt" and kw.get("hit"):
             accepted, reasons = False, ["key_unconfirmed"]
+    if accepted and rule.get("keyc") and anchor == "homr" and checks and key_against(checks.get("key_wit")) is not None:
+        accepted, reasons = False, ["key_against"]
     if accepted and anchor == "homr" and checks:
         if rule.get("breve") and checks.get("breve") is False:
             accepted, reasons = False, ["breve:strokes"]
@@ -540,6 +559,8 @@ def decide(rule, ops, checks=None):
             accepted, reasons = False, ["ddot:hole"]
         elif rule.get("clefin") and checks.get("clefin") is False:
             accepted, reasons = False, ["clefin:" + (checks.get("clefin_ev") or {}).get("why", "clef")]
+        elif rule.get("keyin") and checks.get("keyin") is False:
+            accepted, reasons = False, ["keyin:missed"]
         elif rule.get("fdot") and checks.get("fdot") is False:
             accepted, reasons = False, ["fdot:missed"]
         elif rule.get("vfill") and checks.get("vfill") in ("over", "under"):
@@ -635,11 +656,13 @@ def job_checks(m9out, ledger=None, fill=False, hrange=False, ledger_fit=None):
             ch[k]["key_wit"] = b["key_wit"]
         for key, name in (("breve_ok", "breve"), ("fdot_ok", "fdot"), ("vfill", "vfill"), ("breve2_ok", "breve2"),
                           ("clefin_ok", "clefin"), ("hstem_ok", "hstem"), ("tupl_ok", "tupl"),
-                          ("halfb_ok", "halfb"), ("ddot_ok", "ddot")):
+                          ("halfb_ok", "halfb"), ("ddot_ok", "ddot"), ("keyin_ok", "keyin")):
             if key in b:                      # +breve / +fdot / +vfill / +breve2, INKMAP_WRONGBARS_RECORD (reader_job)
                 ch[k][name] = b[key]
         if b.get("clefin_ev"):                # +clefin: why, the ink's clef and homr's, the sign's place and score
             ch[k]["clefin_ev"] = b["clefin_ev"]
+        if b.get("keyin_ev"):                 # +keyin: the signature's place, its key and homr's
+            ch[k]["keyin_ev"] = b["keyin_ev"]
         for key in ("sys_fill", "clef_wit"):  # +sysfill, +clefw (reader_job)
             if key in b:
                 ch[k][key] = b[key]
@@ -657,12 +680,14 @@ def checks_run(top, ledger_fit=None, stored=False):
         chs = [norm_checks(b.get("checks")) or {} for b in bars]
         keys = {"dots": "dots", "dots2": "dots2", "keyd": "key_check", "keyw": "keyw", "hrange": "heads_rng",
                 "lfit": "ledger_fit", "breve": "breve", "fdot": "fdot", "vfill": "vfill", "breve2": "breve2",
-                "clefin": "clefin", "hstem": "hstem", "tupl": "tupl", "halfb": "halfb", "ddot": "ddot"}
+                "clefin": "clefin", "hstem": "hstem", "tupl": "tupl", "halfb": "halfb", "ddot": "ddot",
+                "keyin": "keyin"}
         return {name for name, key in keys.items() if any(key in ch for ch in chs)}
     run = {name for name, key in (("dots", "dots_ok"), ("dots2", "dots2_ok"), ("keyd", "key_check"), ("keyw", "keyw"),
                                   ("hrange", "heads_rng_ok"), ("breve", "breve_ok"), ("fdot", "fdot_ok"),
                                   ("vfill", "vfill"), ("breve2", "breve2_ok"), ("clefin", "clefin_ok"),
-                                  ("hstem", "hstem_ok"), ("tupl", "tupl_ok"), ("halfb", "halfb_ok"), ("ddot", "ddot_ok"))
+                                  ("hstem", "hstem_ok"), ("tupl", "tupl_ok"), ("halfb", "halfb_ok"), ("ddot", "ddot_ok"),
+                                  ("keyin", "keyin_ok"))
            if any(key in b for b in bars)}
     if not any("heads_ok" in b for b in bars):
         run.add("hrange")                     # no bar has a head count at all: nothing is missing
@@ -679,7 +704,7 @@ def check_data(rule, top, ledger_fit=None, stored=False):
     need = {"dots": "dots", "dots2": "dots2", "keyd": "keyd", "keyl": "keyd", "keyw": "keyw", "lfit": "lfit",
             "hrange": "hrange", "breve": "breve", "fdot": "fdot", "vfill": "vfill", "breve2": "breve2",
             "mpick": "mpick", "clefin": "clefin", "hstem": "hstem", "tupl": "tupl", "halfb": "halfb", "ddot": "ddot",
-            **{f: f for f in L.LIFTS if f != "gconf"}}
+            "keyc": "keyw", "keyin": "keyin", **{f: f for f in L.LIFTS if f != "gconf"}}
     miss = sorted({"+" + f for f, c in need.items() if (rule.get(f) or f in rule.get("lifts", ())) and c not in run})
     msg = []
     if miss:

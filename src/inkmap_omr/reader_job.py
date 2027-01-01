@@ -130,7 +130,7 @@ DOTS2_RECORD = os.environ.get("INKMAP_DOTS2_RECORD", "") not in ("", "0", "off")
 WRONGBARS_RECORD = os.environ.get("INKMAP_WRONGBARS_RECORD", "") not in ("", "0", "off")
 # INKMAP_SHAREDERR_RECORD=1 (strand sharederr): the same for +hstem, +tupl and +halfb
 SHAREDERR_RECORD = os.environ.get("INKMAP_SHAREDERR_RECORD", "") not in ("", "0", "off")
-from . import dot_repair, ink_breve, ink_clef, ink_dots, ink_stem  # noqa: E402
+from . import dot_repair, ink_breve, ink_clef, ink_dots, ink_key, ink_stem  # noqa: E402
 from .ink_heads import bar_places, head_counts, reading_heads, run_length, RUN_MIN, \
     repair_runs, repair_32nds  # noqa: E402
 
@@ -1358,7 +1358,7 @@ def main():
         from .reader_vote import parse_rule
         vote_rule = parse_rule(a.vote)          # a bad rule fails before any reading
         lifts = {f for f in ("sysfill", "ctie", "clefw") if OPEN_RECORD or f in vote_rule.get("lifts", ())}
-        key_record = KEY_RECORD or bool(vote_rule.get("keyw")) or "sysfill" in lifts
+        key_record = KEY_RECORD or bool(vote_rule.get("keyw") or vote_rule.get("keyc")) or "sysfill" in lifts
         dots2 = DOTS2_RECORD or bool(vote_rule.get("dots2"))
         breve, fdot, vfill = (WRONGBARS_RECORD or bool(vote_rule.get(f)) for f in ("breve", "fdot", "vfill"))
         breve2 = bool(vote_rule.get("breve2"))
@@ -1366,6 +1366,7 @@ def main():
         ddot = bool(vote_rule.get("ddot"))
         mpick = MPICK_RECORD or bool(vote_rule.get("mpick"))
         clefin = bool(vote_rule.get("clefin"))
+        keyin = bool(vote_rule.get("keyin"))
         if a.headread or a.model.startswith("graph:") or a.shift_check:
             ap.error("--vote reads M9 (--model), v4 (--confirm), --vote-head and --vote-graph; "
                      "not with --headread, --model graph: or --shift-check")
@@ -1444,6 +1445,7 @@ def main():
     breve2_ev = {}                      # +breve2: bar id -> ink_breve.evidence2
     hstem_ev = {}                       # +hstem: bar id -> ink_stem.evidence
     clefin_ev = {}                      # +clefin: bar id -> ink_clef.page_check
+    keyin_ev = {}                       # +keyin: bar id -> ink_key.page_check
     key_dbt = {}                        # +keyd: bar id -> key_doubt()
     key_chk = {}                        # +keyd: bar id -> ok / doubt / not_checked:WHY
     clef_starts = {}                    # +clefw: bar id -> the layout start of its line (bar_start)
@@ -1608,6 +1610,8 @@ def main():
                         hstem_ev[b["id"]] = ink_stem.evidence(b, gray, ssp)
                 if a.vote and clefin:
                     clefin_ev.update(ink_clef.page_check(sbars, gray, cls, sfound, ssp))
+                if a.vote and keyin:
+                    keyin_ev.update(ink_key.page_check(sbars, cls, sfound, ssp))
                 if a.vote and (vote_rule.get("dots") or dots2 or fdot):
                     blobs = ink_dots.dot_blobs(cls, ssp)
                     if vote_rule.get("dots"):
@@ -2036,7 +2040,7 @@ def main():
         if dots2:
             run = sorted(run + ["dots2"])       # +dots2 / INKMAP_DOTS2_RECORD
         run = sorted(run + [f for f, on in (("breve", breve), ("fdot", fdot), ("vfill", vfill), ("breve2", breve2),
-                                 ("clefin", clefin), ("hstem", hstem), ("tupl", tupl),
+                                 ("clefin", clefin), ("keyin", keyin), ("hstem", hstem), ("tupl", tupl),
                                  ("halfb", halfb), ("ddot", ddot)) if on])
         run = sorted(set(run) | lifts | ({"mpick"} if mpick else set()))      # vote_lifts / INKMAP_OPEN_RECORD, +mpick
         if run:
@@ -2105,6 +2109,12 @@ def main():
                 b["clefin_ok"] = clefin_ev[k] is None if k in clefin_ev else None
                 if b["clefin_ok"] is False:
                     b["clefin_ev"] = clefin_ev[k]
+        if keyin:
+            # +keyin: a signature printed inside the line that homr does not take over (None: not looked at)
+            for k, b in outs["m9"]["bars"].items():
+                b["keyin_ok"] = keyin_ev[k] is None if k in keyin_ev else None
+                if b["keyin_ok"] is False:
+                    b["keyin_ev"] = keyin_ev[k]
         if fdot:
             # +fdot: a far dot at a note homr reads without one, in a bar homr reads too short
             # (None: no placed note, or no usual length to compare with)
